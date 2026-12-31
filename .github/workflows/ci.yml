@@ -15,8 +15,9 @@ env:
   MAC_ONLY_PKG_REGEX: '^posse/(cmd/posse|internal/(agent|app|battery|cli|client|daemon|desk|deskclient|devicemedia|files|lark|media|procmem|sandbox|spawn|term)|plugins/ios(/.*)?|plugins/android/(cmd/posse-plugin-android|internal/androidvideo)|mobile/packages/posse_quic/go)$'
 
 jobs:
-  # 3 台 Ubuntu（秒启、4 核：go-linux + mobile 2 分片）+ 2 台错池 macOS（macos-latest + macos-15，各单机 3 进程分片）：
+  # 3 台 Ubuntu（秒启、4 核：go-linux + mobile 2 分片）+ 2 台错池 macOS（macos-latest + macos-15，各单机 2 进程分片）：
   # 避免 2 个 Mac job 争抢同一紧缺 Runner 池排队，同时保留 100% macOS 与移动端覆盖。
+  # GOMODCACHE 按 go.sum 全局共享，GOCACHE 按 job + commit 滚动缓存，避免 setup-go 默认不可变缓存锁死。
   go-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -25,6 +26,19 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-go-linux-${{ github.sha }}
+          restore-keys: |
+            go-build-${{ runner.os }}-go-linux-
       - run: |
           git config --global init.defaultBranch main
           git config --global user.name "Posse CI"
@@ -42,6 +56,19 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/go-build
+          key: go-build-${{ runner.os }}-go-app-${{ github.sha }}
+          restore-keys: |
+            go-build-${{ runner.os }}-go-app-
       # libghostty-vt 由 mygo 第一次运行时下载到这里
       - uses: actions/cache@v5
         with:
@@ -65,6 +92,19 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/go-build
+          key: go-build-${{ runner.os }}-go-mac-${{ github.sha }}
+          restore-keys: |
+            go-build-${{ runner.os }}-go-mac-
       - uses: actions/cache@v5
         with:
           path: ~/Library/Caches/mygo
@@ -82,7 +122,7 @@ jobs:
       - run: go tool mygo i18n check
 
   mobile:
-    # 拆为 2 台 4 核 Ubuntu 并行跑单测（shard 1 兼跑 flutter analyze），既秒启又能压到 ~2.5 分钟
+    # 拆为 2 台 4 核 Ubuntu 并行跑单测（shard 1 兼跑 flutter analyze），既秒启又能压到 ~3.5 分钟
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -98,6 +138,19 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-posse-quic-${{ hashFiles('mobile/packages/posse_quic/go/**') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-posse-quic-
       # Flutter 版本以 fvm 固定的为准
       - id: fvm
         run: echo "flutter=$(jq -r .flutter .fvmrc)" >> "$GITHUB_OUTPUT"

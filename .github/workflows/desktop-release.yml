@@ -115,12 +115,38 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+
+      - name: Cache Go module cache
+        uses: actions/cache@v5
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+
+      - name: Cache Go build cache
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/go-build
+          key: go-build-${{ runner.os }}-desktop-release-${{ github.sha }}
+          restore-keys: |
+            go-build-${{ runner.os }}-desktop-release-
+            go-build-${{ runner.os }}-go-app-
 
       - name: Cache mygo native libraries
         uses: actions/cache@v5
         with:
           path: ~/Library/Caches/mygo
           key: mygo-natives-${{ runner.os }}-${{ hashFiles('go.sum', 'third_party/mygo/go.mod') }}
+
+      - name: Cache delta base archives
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/posse-delta-archives
+          key: desktop-delta-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            desktop-delta-${{ runner.os }}-
 
       - name: Prepare macOS signing and notarization credentials
         shell: bash
@@ -210,6 +236,7 @@ jobs:
         shell: bash
         env:
           GOPROXY: https://proxy.golang.org,direct
+          MYGO_DELTA_CACHE_DIR: ${{ runner.os == 'macOS' && '/Users/runner/Library/Caches/posse-delta-archives' || '' }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -220,12 +247,26 @@ jobs:
           FORCE_SERVER: ${{ inputs.force_server }}
         run: |
           set -euo pipefail
+          mkdir -p "$HOME/Library/Caches/posse-delta-archives"
+          export MYGO_DELTA_CACHE_DIR="$HOME/Library/Caches/posse-delta-archives"
           args=(--ci --skip-homebrew)
           [ "$ARM64_ONLY" = "true" ] && args+=(--arm64-only)
           [ "$FORCE_PLUGINS" = "true" ] && args+=(--force-plugins)
           [ "$FORCE_SERVER" = "true" ] && args+=(--force-server)
           [ -n "$TARGET_VERSION" ] && args+=("$TARGET_VERSION")
           scripts/release.sh "${args[@]}"
+          # 将本次生成的 .tar.gz 写入 delta 缓存目录（最多保留最近 2 个版本，控制 10 GB 缓存配额）
+          ver="${TARGET_VERSION:-$(plutil -extract version raw mygo.json)}"
+          for arch in arm64 amd64; do
+            src_dir="build/release/${ver}/darwin-${arch}"
+            if [ -d "$src_dir" ]; then
+              mkdir -p "${MYGO_DELTA_CACHE_DIR}/${ver}/darwin-${arch}"
+              cp -f "$src_dir"/*.tar.gz "${MYGO_DELTA_CACHE_DIR}/${ver}/darwin-${arch}/" 2>/dev/null || true
+            fi
+          done
+          ls -1dt "${MYGO_DELTA_CACHE_DIR}"/* 2>/dev/null | tail -n +3 | while IFS= read -r old_dir; do
+            [ -n "$old_dir" ] && rm -rf "$old_dir"
+          done || true
 
       - name: Publish GitHub Release
         if: inputs.dry_run != true
