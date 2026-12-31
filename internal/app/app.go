@@ -456,6 +456,8 @@ type app struct {
 	linkOpenSeq uint64 // 每次点击终端链接递增，丢弃同一主机上迟到的远端路径查询回调
 	// linkChecks 缓存终端里的链接能不能打开（文件还在不在），悬停时每帧都要问
 	linkChecks map[string]linkCheck
+	// chatFileChecks 缓存对话 Markdown 里本地文件路径是否存在，避免每帧重复 os.Stat
+	chatFileChecks map[string]linkCheck
 	// viewed 按终端记 Codex 会话看过的图片路径，终端里只打印了文件名时靠它找到文件，见 viewed.go
 	viewed map[string]*viewedImages
 	// 悬停在终端里的图片链接上时预览：hoverImage 是图片路径，previews 是解码好的预览

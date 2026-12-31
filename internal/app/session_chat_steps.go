@@ -1443,11 +1443,12 @@ func (a *app) renderChatStepReasoning(termID string, cv *sessionCardView, item c
 				style.TextColor(style.Palette.TextMuted),
 			).Selectable().Children(func() {
 				mdView{
-					words:    cv.effectiveFindWords(),
-					size:     fsSmall,
-					thinRule: true,
-					fileLink: a.chatMarkdownFileLinkFor(termID, cv),
-					imgs:     a.chatImagesFor(termID, cv),
+					words:        cv.effectiveFindWords(),
+					size:         fsSmall,
+					thinRule:     true,
+					fileLink:     a.chatMarkdownFileLinkFor(termID, cv),
+					codeFileLink: a.chatMarkdownCodeFileLinkFor(termID, cv),
+					imgs:         a.chatImagesFor(termID, cv),
 				}.page(cv.chatMarkdown(thinkKey, item.Text))
 			})
 		}

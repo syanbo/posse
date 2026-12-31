@@ -2001,7 +2001,13 @@ func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Messa
 			}
 			box.Children(func() {
 				ui.Column().Selectable().Children(func() {
-					mdView{words: ns, size: a.mdSize(), imgs: a.historyImagesFor(d, s, imageReq)}.page(markdownOf(d, m))
+					mdView{
+						words:        ns,
+						size:         a.mdSize(),
+						fileLink:     a.historyMarkdownFileLink(d),
+						codeFileLink: a.historyMarkdownCodeFileLink(d),
+						imgs:         a.historyImagesFor(d, s, imageReq),
+					}.page(markdownOf(d, m))
 				})
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					if s.Agent != "" {

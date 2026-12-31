@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -777,6 +778,46 @@ func splitTrailingColonLine(s string) (string, int) {
 	return head, n1
 }
 
+func (a *app) localChatFileExists(absPath string) bool {
+	if absPath == "" || a.remoteHost() {
+		return false
+	}
+	if c, ok := a.chatFileChecks[absPath]; ok && time.Since(c.at) < linkCheckTTL {
+		return c.ok
+	}
+	fi, err := os.Stat(absPath)
+	ok := err == nil && !fi.IsDir()
+	if a.chatFileChecks == nil || len(a.chatFileChecks) > 512 {
+		a.chatFileChecks = map[string]linkCheck{}
+	}
+	a.chatFileChecks[absPath] = linkCheck{ok: ok, at: time.Now()}
+	return ok
+}
+
+// looksLikeChatCodeFilePath 判断反引号里的片段是否像本地文件路径，先在内存里过滤掉命令、ID 和普通标识符，避免无谓 stat。
+func looksLikeChatCodeFilePath(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 260 || strings.HasPrefix(s, "-") || strings.Contains(s, "://") {
+		return false
+	}
+	if strings.ContainsAny(s, " \t\n\r") {
+		return false
+	}
+	relOrAbs, _, ok := parseChatFileLinkTarget(s)
+	if !ok || relOrAbs == "" || relOrAbs == "." || relOrAbs == ".." {
+		return false
+	}
+	if strings.ContainsAny(relOrAbs, "/\\") {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(relOrAbs))
+	if _, known := kindByName[base]; known {
+		return true
+	}
+	ext := filepath.Ext(base)
+	return ext != "" && ext != base
+}
+
 func (a *app) chatMarkdownFileLink(termID string) func(string) func() {
 	return a.chatMarkdownFileLinkFor(termID, nil)
 }
@@ -791,10 +832,59 @@ func (a *app) chatMarkdownFileLinkFor(termID string, cv *sessionCardView) func(s
 		if abs == "" {
 			return nil
 		}
+		if !a.remoteHost() && !a.localChatFileExists(abs) {
+			return nil
+		}
 		return func() {
 			a.openChangedChatFileFor(termID, cv, abs, line)
 		}
 	}
+}
+
+// chatMarkdownCodeFileLinkFor 识别反引号中的本机真实文件路径（覆盖 Claude Code / Codex / Grok 的纯路径引用），
+// 远端主机不发起额外 stat RPC，仅保留显式 Markdown 链接。
+func (a *app) chatMarkdownCodeFileLinkFor(termID string, cv *sessionCardView) func(string) (string, func()) {
+	if a.remoteHost() {
+		return nil
+	}
+	return func(raw string) (string, func()) {
+		if !looksLikeChatCodeFilePath(raw) {
+			return "", nil
+		}
+		relOrAbs, line, ok := parseChatFileLinkTarget(raw)
+		if !ok {
+			return "", nil
+		}
+		abs := a.resolveChatFilePathFor(termID, cv, relOrAbs)
+		if abs == "" || !a.localChatFileExists(abs) {
+			return "", nil
+		}
+		return abs, func() {
+			a.openChangedChatFileFor(termID, cv, abs, line)
+		}
+	}
+}
+
+func (a *app) historyMarkdownFileLink(d *historyDetail) func(string) func() {
+	if d == nil {
+		return nil
+	}
+	cv := d.chatView
+	if cv == nil {
+		cv = &sessionCardView{historyDetail: d}
+	}
+	return a.chatMarkdownFileLinkFor("", cv)
+}
+
+func (a *app) historyMarkdownCodeFileLink(d *historyDetail) func(string) (string, func()) {
+	if d == nil {
+		return nil
+	}
+	cv := d.chatView
+	if cv == nil {
+		cv = &sessionCardView{historyDetail: d}
+	}
+	return a.chatMarkdownCodeFileLinkFor("", cv)
 }
 
 // --- Composer 发送历史（↑/↓ 按光标行边界回溯已发提示词，不干扰多行光标移动与斜杠菜单）

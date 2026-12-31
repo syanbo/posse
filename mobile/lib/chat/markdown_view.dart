@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import '../l10n/l10n.dart';
+import '../ui/file_icons.dart';
 import '../ui/highlight.dart';
 import '../ui/mermaid.dart';
 import '../ui/theme.dart';
@@ -217,12 +218,43 @@ Widget _block(
   return Text(node.textContent, style: base);
 }
 
+/// 提取 Markdown 显式链接里的本地文件路径（用于展示文件类型图标），网页或锚点链接返回空。
+String? _fileLinkPath(String? href) {
+  if (href == null) return null;
+  final raw = href.trim();
+  if (raw.isEmpty || raw.startsWith('#')) return null;
+  final lower = raw.toLowerCase();
+  if (lower.startsWith('http://') ||
+      lower.startsWith('https://') ||
+      lower.startsWith('mailto:') ||
+      lower.startsWith('tel:') ||
+      lower.startsWith('javascript:') ||
+      lower.startsWith('data:')) {
+    return null;
+  }
+  var path = raw;
+  if (lower.startsWith('file://')) {
+    final u = Uri.tryParse(raw);
+    if (u == null || u.path.isEmpty) return null;
+    path = u.path;
+  } else {
+    if (raw.contains('://')) return null;
+    final hash = path.indexOf('#');
+    if (hash >= 0) path = path.substring(0, hash);
+    final query = path.indexOf('?');
+    if (query >= 0) path = path.substring(0, query);
+  }
+  path = path.replaceFirst(RegExp(r':\d+(?::\d+)?$'), '').trim();
+  return path.isEmpty ? null : path;
+}
+
 List<InlineSpan> _inline(
   BuildContext context,
   md.Node node,
   TextStyle base,
   _LinkGesture? links, [
   GestureRecognizer? gesture,
+  bool inFileLink = false,
 ]) {
   if (node is md.Text) {
     return [TextSpan(text: node.text, style: base, recognizer: gesture)];
@@ -237,34 +269,64 @@ List<InlineSpan> _inline(
       ),
     ];
   }
+  final c = PosseColors.of(context);
+  String? filePath;
+  if (node.tag == 'a') {
+    filePath = _fileLinkPath(node.attributes['href']);
+    gesture = links?.call(node);
+  }
   final style = switch (node.tag) {
     'strong' => base.copyWith(fontWeight: Fw.bold),
     'em' => base.copyWith(fontStyle: FontStyle.italic),
-    'code' => base.copyWith(
-      fontFamily: monoFamily,
-      fontFamilyFallback: monoFallback,
-      fontSize: Fs.small,
-      color: _accent(context),
-      backgroundColor: _codeBg(context),
-    ),
-    'a' => base.copyWith(
-      color: _accent(context),
-      decoration: TextDecoration.underline,
-      decorationColor: _accent(context),
-    ),
+    'code' => inFileLink
+        ? base
+        : base.copyWith(
+            fontFamily: monoFamily,
+            fontFamilyFallback: monoFallback,
+            fontSize: Fs.small,
+            color: c.inlineCodeFg,
+            backgroundColor: c.inlineCodeBg,
+          ),
+    'a' => filePath != null
+        ? base.copyWith(color: c.sky)
+        : base.copyWith(
+            color: c.accent,
+            decoration: TextDecoration.underline,
+            decorationColor: c.accent.withValues(alpha: 0.4),
+          ),
     _ => base,
   };
-  if (node.tag == 'a') gesture = links?.call(node);
   final children = node.children;
-  if (node.tag == 'code' || children == null || children.isEmpty) {
+  final inner = (node.tag == 'code' || children == null || children.isEmpty)
+      ? <InlineSpan>[
+          TextSpan(text: node.textContent, style: style, recognizer: gesture),
+        ]
+      : <InlineSpan>[
+          for (final child in children)
+            ..._inline(
+              context,
+              child,
+              style,
+              links,
+              gesture,
+              inFileLink || filePath != null,
+            ),
+        ];
+  if (filePath != null) {
     return [
-      TextSpan(text: node.textContent, style: style, recognizer: gesture),
+      WidgetSpan(
+        alignment: PlaceholderAlignment.middle,
+        child: SelectionContainer.disabled(
+          child: Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: FileIconView(filePath, size: Ic.inline),
+          ),
+        ),
+      ),
+      ...inner,
     ];
   }
-  return [
-    for (final child in children)
-      ..._inline(context, child, style, links, gesture),
-  ];
+  return inner;
 }
 
 Future<void> _copyMarkdownText(BuildContext context, String text) async {
@@ -372,8 +434,6 @@ Widget _codeBody(String code, String lang, TextStyle base) =>
         },
       ),
     );
-
-Color _accent(BuildContext context) => PosseColors.of(context).accent;
 
 Color _muted(BuildContext context) => PosseColors.of(context).muted;
 

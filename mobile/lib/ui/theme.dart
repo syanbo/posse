@@ -209,7 +209,7 @@ class PosseColors extends ThemeExtension<PosseColors> {
   static const darkColors = PosseColors(
     dark: true,
     accent: Color(0xFFD97757),
-    text: Color(0xFFECEBE8),
+    text: Color(0xFFF8F8F6),
     muted: Color(0xFFB4B2AC),
     faint: Color(0xFF7D7B76),
     honey: Color(0xFFF2AA2E),
@@ -231,6 +231,11 @@ class PosseColors extends ThemeExtension<PosseColors> {
     cyan: Color(0xFF4BB3B3),
     shadow: Color(0x66000000),
   );
+
+  /// 行内代码与文件芯片的派生色，与桌面端 `palette.derive` 保持一致。
+  Color get inlineCodeFg => Color.lerp(sky, text, dark ? 0.30 : 0.15)!;
+  Color get inlineCodeBg => text.withValues(alpha: dark ? 0.08 : 0.06);
+  Color get inlineFileBg => sky.withValues(alpha: dark ? 0.14 : 0.10);
 
   /// 没装 Posse 主题（比如测试里的裸 MaterialApp）时按明暗取默认色板。
   static PosseColors of(BuildContext context) {

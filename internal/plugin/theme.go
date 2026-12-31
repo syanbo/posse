@@ -183,7 +183,7 @@ func DefaultResolvedTheme(dark bool) ResolvedTheme {
 				SurfaceHover: mustRGBA("#31312E"),
 				SurfacePress: mustRGBA("#383835"),
 				Border:       mustRGBA("#3A3936"),
-				Text:         mustRGBA("#ECEBE8"),
+				Text:         mustRGBA("#F8F8F6"),
 				TextMuted:    mustRGBA("#B4B2AC"),
 				Accent:       mustRGBA("#D97757"),
 				AccentHover:  mustRGBA("#E38C70"),
@@ -218,7 +218,7 @@ func DefaultResolvedTheme(dark bool) ResolvedTheme {
 			},
 			Terminal: ResolvedTerminalColors{
 				Background: mustRGBA("#20201E"),
-				Foreground: mustRGBA("#ECEBE8"),
+				Foreground: mustRGBA("#F8F8F6"),
 				Cursor:     mustRGBA("#D97757"),
 				CursorText: mustRGBA("#20201E"),
 				Selection:  RGBA{217, 119, 87, 89},

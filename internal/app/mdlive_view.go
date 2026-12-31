@@ -818,7 +818,8 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 							if info.kind == liveLineHeading {
 								codeSize = mt.headingSize(info.headingLevel) * 0.85
 							}
-							r.Font, r.Size, r.Background, r.Radius = monoFont, codeSize, codeBackground(t), rRow
+							pal := colors(t)
+							r.Font, r.Size, r.Color, r.Background, r.Radius = monoFont, codeSize, pal.inlineCodeFg, pal.inlineCodeBg, rSmall
 						case inlineBoldItalic:
 							r.Weight, r.Italic = s.Weight(fwBold), true
 						case inlineBold:
@@ -1692,7 +1693,8 @@ func liveCellSpans(t *ui.Theme, cell []mdInline, header bool, mt mdLiveMetrics) 
 			attrs = append(attrs, s.Strikethrough(true))
 		}
 		if in.style&(mdMono|mdKbd) != 0 {
-			attrs = append(attrs, s.Font(monoFont), s.FontSize(mt.monoSize), s.Background(codeBackground(t)), s.Radius(rRow))
+			pal := colors(t)
+			attrs = append(attrs, s.Font(monoFont), s.FontSize(mt.monoSize), s.TextColor(pal.inlineCodeFg), s.Background(pal.inlineCodeBg), s.Padding(2, 4), s.Margin(0, 2), s.Radius(rSmall))
 		}
 		if in.url != "" {
 			attrs = append(attrs, s.TextColor(t.Accent), s.Underline(true))

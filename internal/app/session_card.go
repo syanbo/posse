@@ -2245,11 +2245,12 @@ func (a *app) renderChatStoreRow(termID string, cv *sessionCardView, it cardTran
 				if text != "" {
 					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0)).Selectable().Children(func() {
 						mdView{
-							words:    findWords,
-							size:     a.mdSize(),
-							thinRule: true,
-							fileLink: a.chatMarkdownFileLinkFor(termID, cv),
-							imgs:     a.chatImagesFor(termID, cv),
+							words:        findWords,
+							size:         a.mdSize(),
+							thinRule:     true,
+							fileLink:     a.chatMarkdownFileLinkFor(termID, cv),
+							codeFileLink: a.chatMarkdownCodeFileLinkFor(termID, cv),
+							imgs:         a.chatImagesFor(termID, cv),
 						}.page(cv.chatMarkdown(it.origID, text))
 					})
 				}

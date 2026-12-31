@@ -411,20 +411,21 @@ func wikiLinks(ins []mdInline) []mdInline {
 
 // mdView 把解析好的 Markdown 搭成界面，words 是要标出来的搜索词。
 type mdView struct {
-	words      []string
-	depth      int                   // 列表嵌套层数
-	inset      float32               // 引用块/列表嵌套带来的水平缩进，首帧估算表格可用宽时扣减
-	availWidth func() float32        // 外层稳定版心宽度（Peek），首帧表格尚无自身尺寸时避免按 360px 限宽闪跳
-	theme      *ui.Theme             // 非空时优先使用调用方在隔离键内已跟踪的主题，避免非跟踪构建期读取信号
-	msg        *locales.Messages     // 非空时优先使用调用方在隔离键内已跟踪的译文集
-	find       *docFind              // 文件预览的查找栏：命中按搭界面的顺序编号，当前那个换深底色、滚进视野
-	size       float32               // 正文字号（编辑器字号），0 跟界面字号；标题、代码按它的倍数
-	mentions   *discMentionHighlight // 讨论消息内联 @提及 高亮（非 nil 时仅作用于普通正文）
-	text       float32               // 当前这段文字的字号（标题里是标题字号），行内代码这类按它的倍数；0 是正文
-	wiki       func(target string)   // 点 [[名字]] 时打开它；为空时只上色、点不了
-	fileLink   func(string) func()   // 文件阅读区可接管文档里的相对路径。
-	imgs       *mdImages             // 文件预览载入图片；为空时图片只显示说明文字
-	thinRule   bool                  // 聊天气泡/卡片内用 1px hairline 细线替代 4px GitHub 粗横线
+	words        []string
+	depth        int                           // 列表嵌套层数
+	inset        float32                       // 引用块/列表嵌套带来的水平缩进，首帧估算表格可用宽时扣减
+	availWidth   func() float32                // 外层稳定版心宽度（Peek），首帧表格尚无自身尺寸时避免按 360px 限宽闪跳
+	theme        *ui.Theme                     // 非空时优先使用调用方在隔离键内已跟踪的主题，避免非跟踪构建期读取信号
+	msg          *locales.Messages             // 非空时优先使用调用方在隔离键内已跟踪的译文集
+	find         *docFind                      // 文件预览的查找栏：命中按搭界面的顺序编号，当前那个换深底色、滚进视野
+	size         float32                       // 正文字号（编辑器字号），0 跟界面字号；标题、代码按它的倍数
+	mentions     *discMentionHighlight         // 讨论消息内联 @提及 高亮（非 nil 时仅作用于普通正文）
+	text         float32                       // 当前这段文字的字号（标题里是标题字号），行内代码这类按它的倍数；0 是正文
+	wiki         func(target string)           // 点 [[名字]] 时打开它；为空时退回普通文字
+	fileLink     func(string) func()           // 接管 Markdown 显式本地文件链接 [name](path)
+	codeFileLink func(string) (string, func()) // 可选：识别反引号中的本机真实文件路径并升格为可点击文件芯片
+	imgs         *mdImages                     // 文件预览载入图片；为空时图片只显示说明文字
+	thinRule     bool                          // 聊天气泡/卡片内用 1px hairline 细线替代 4px GitHub 粗横线
 }
 
 func (r mdView) themeOf(c *ui.Context) *ui.Theme {
@@ -1026,6 +1027,23 @@ func (r mdView) inline(ins []mdInline) ui.Element {
 	return r.inlineEl(ins)
 }
 
+type mdLinkKind uint8
+
+const (
+	mdLinkNone mdLinkKind = iota
+	mdLinkWeb
+	mdLinkWiki
+	mdLinkFile     // 显式 Markdown 本地文件链接 [name](path)
+	mdLinkCodeFile // 反引号纯路径命中真实文件 `path/to/file.go:12`
+)
+
+type mdResolvedLink struct {
+	kind     mdLinkKind
+	url      string // 仅网页外链保留 URL；本地链接置空并走 OnClick
+	iconPath string // 文件图标按此路径识别类型
+	open     func()
+}
+
 func (r mdView) localLink(url string) func() {
 	if target, ok := strings.CutPrefix(url, "wiki:"); ok && r.wiki != nil {
 		return func() { r.wiki(target) }
@@ -1036,41 +1054,111 @@ func (r mdView) localLink(url string) func() {
 	return nil
 }
 
-func (r mdView) inlineEl(ins []mdInline) ui.Element {
-	for _, in := range ins {
-		if webURL(in.url) || r.localLink(in.url) != nil {
-			return ui.RichText(func() {
-				for _, in := range ins {
-					spans := r.spans(in)
-					open := r.localLink(in.url)
-					if open == nil && !webURL(in.url) {
-						ui.Spans(spans)
-						continue
-					}
-					url := in.url
-					if open != nil {
-						url = "" // 本地链接交给当前阅读器处理。
-					}
-					for _, sp := range spans {
-						link := ui.Link(sp.Text, url).Label(in.text).Style(sp.Style, mygostyle.Underline(true))
-						if open != nil {
-							link.OnClick(open)
-						}
-					}
-				}
-			})
+func fileLinkIconPath(target, label string) string {
+	if p, _, ok := parseChatFileLinkTarget(target); ok && p != "" {
+		return p
+	}
+	if p, _, ok := parseChatFileLinkTarget(label); ok && p != "" {
+		return p
+	}
+	return cmp.Or(target, label)
+}
+
+func (r mdView) resolveInlineLink(in mdInline) mdResolvedLink {
+	if in.url != "" {
+		if webURL(in.url) {
+			return mdResolvedLink{kind: mdLinkWeb, url: in.url}
+		}
+		if target, ok := strings.CutPrefix(in.url, "wiki:"); ok {
+			if r.wiki != nil {
+				return mdResolvedLink{kind: mdLinkWiki, open: func() { r.wiki(target) }}
+			}
+			return mdResolvedLink{}
+		}
+		if r.fileLink != nil {
+			if open := r.fileLink(in.url); open != nil {
+				return mdResolvedLink{kind: mdLinkFile, iconPath: fileLinkIconPath(in.url, in.text), open: open}
+			}
+		}
+		return mdResolvedLink{}
+	}
+	if in.style&mdMono != 0 && r.codeFileLink != nil {
+		if path, open := r.codeFileLink(in.text); open != nil {
+			return mdResolvedLink{kind: mdLinkCodeFile, iconPath: path, open: open}
 		}
 	}
+	return mdResolvedLink{}
+}
+
+func (r mdView) inlineEl(ins []mdInline) ui.Element {
+	links := make([]mdResolvedLink, len(ins))
+	hasLink := false
+	for i, in := range ins {
+		links[i] = r.resolveInlineLink(in)
+		if links[i].kind != mdLinkNone {
+			hasLink = true
+		}
+	}
+	if hasLink {
+		c := ui.Current()
+		t := r.themeOf(c)
+		return ui.RichText(func() {
+			for i, in := range ins {
+				lk := links[i]
+				spans := r.spansFor(in, lk)
+				if lk.kind == mdLinkNone {
+					ui.Spans(spans)
+					continue
+				}
+				if lk.kind == mdLinkFile || lk.kind == mdLinkCodeFile {
+					ic, icCol := fileIcon(t, lk.iconPath)
+					marginRight := float32(4)
+					if lk.kind == mdLinkCodeFile {
+						marginRight = 2
+					}
+					iconEl := ui.Icon(ic).Style(
+						mygostyle.FontSize(r.textSize()),
+						mygostyle.TextColor(icCol),
+						mygostyle.Margin(0, marginRight, 0, 2),
+						mygostyle.BaselineShift(-2),
+						mygostyle.Cursor(mygostyle.CursorPointer),
+					).AccessHidden(true)
+					if lk.open != nil {
+						iconEl.OnClick(lk.open)
+					}
+				}
+				for _, sp := range spans {
+					el := ui.Link(sp.Text, lk.url).Label(in.text).Style(sp.Style, mygostyle.Hover(mygostyle.Underline(true)))
+					if lk.open != nil {
+						el.OnClick(lk.open)
+					}
+				}
+				if lk.kind == mdLinkWeb {
+					ui.Icon(iconOpen).Style(
+						mygostyle.FontSize(r.small()),
+						mygostyle.TextColor(t.Accent),
+						mygostyle.Margin(0, 2, 0, 2),
+						mygostyle.BaselineShift(-2),
+					).AccessHidden(true)
+				}
+			}
+		})
+	}
 	var spans []ui.Span
-	for _, in := range ins {
-		spans = append(spans, r.spans(in)...)
+	for i, in := range ins {
+		spans = append(spans, r.spansFor(in, links[i])...)
 	}
 	return ui.Spans(spans)
 }
 
 func (r mdView) inlineSpan(in mdInline) ui.Span {
+	return r.inlineSpanFor(in, r.resolveInlineLink(in))
+}
+
+func (r mdView) inlineSpanFor(in mdInline, lk mdResolvedLink) ui.Span {
 	c := ui.Current()
 	t := r.themeOf(c)
+	p := colors(t)
 	var attrs []mygostyle.Attr
 	if in.style&mdBold != 0 {
 		attrs = append(attrs, mygostyle.FontWeight(mygostyle.Weight(fwBold)))
@@ -1081,26 +1169,61 @@ func (r mdView) inlineSpan(in mdInline) ui.Span {
 	if in.style&mdStrike != 0 {
 		attrs = append(attrs, mygostyle.Strikethrough(true))
 	}
-	switch {
-	case in.style&mdMono != 0, in.style&mdKbd != 0:
-		// <kbd> 在 GitHub 是 11px 带边框的键帽，span 画不了边框，按行内代码画，不然太小认不出
-		// 圆角让底色只包住字、比字略宽，不铺满行高：几段代码挨着时不连成竖条
-		attrs = append(attrs, mygostyle.Font(monoFont), mygostyle.FontSize(r.textSize()*0.85), mygostyle.Background(codeBackground(t)), mygostyle.Radius(rRow))
-	case in.style&mdSup != 0:
-		attrs = append(attrs, mygostyle.FontSize(r.textSize()*0.75))
-	case in.style&mdSmall != 0:
-		attrs = append(attrs, mygostyle.FontSize(r.textSize()*0.9))
-	}
-	// 下划线由可点击的 Link 绘制。
-	if in.url != "" {
-		attrs = append(attrs, mygostyle.TextColor(mygostyle.Palette.Accent))
+	switch lk.kind {
+	case mdLinkFile:
+		// 显式文件链接套反引号（[`a.go`](file://...)）统一收口为无底文件链接，避免暗底与链接色叠层。
+		attrs = append(attrs, mygostyle.TextColor(p.sky))
+	case mdLinkCodeFile:
+		attrs = append(attrs,
+			mygostyle.Font(monoFont),
+			mygostyle.FontSize(r.textSize()*0.85),
+			mygostyle.TextColor(p.sky),
+			mygostyle.Background(p.inlineFileBg),
+			mygostyle.Padding(2, 4),
+			mygostyle.Margin(0, 2, 0, 0),
+			mygostyle.Radius(rSmall),
+		)
+	case mdLinkWeb, mdLinkWiki:
+		if in.style&(mdMono|mdKbd) != 0 {
+			attrs = append(attrs,
+				mygostyle.Font(monoFont),
+				mygostyle.FontSize(r.textSize()*0.85),
+				mygostyle.Background(p.inlineCodeBg),
+				mygostyle.Padding(2, 4),
+				mygostyle.Margin(0, 2),
+				mygostyle.Radius(rSmall),
+			)
+		}
+		attrs = append(attrs, mygostyle.TextColor(t.Accent))
+	default:
+		switch {
+		case in.style&mdMono != 0, in.style&mdKbd != 0:
+			// <kbd> 在 GitHub 是 11px 带边框的键帽，span 画不了边框，同行内代码用主题派生的轻胶囊呈现。
+			attrs = append(attrs,
+				mygostyle.Font(monoFont),
+				mygostyle.FontSize(r.textSize()*0.85),
+				mygostyle.TextColor(p.inlineCodeFg),
+				mygostyle.Background(p.inlineCodeBg),
+				mygostyle.Padding(2, 4),
+				mygostyle.Margin(0, 2),
+				mygostyle.Radius(rSmall),
+			)
+		case in.style&mdSup != 0:
+			attrs = append(attrs, mygostyle.FontSize(r.textSize()*0.75))
+		case in.style&mdSmall != 0:
+			attrs = append(attrs, mygostyle.FontSize(r.textSize()*0.9))
+		}
 	}
 	return ui.Span{Style: mygostyle.Of(attrs...)}
 }
 
 func (r mdView) spans(in mdInline) []ui.Span {
-	base := r.inlineSpan(in)
-	if r.mentions == nil || in.url != "" || in.style&(mdMono|mdKbd) != 0 || !strings.ContainsAny(in.text, "@＠") {
+	return r.spansFor(in, r.resolveInlineLink(in))
+}
+
+func (r mdView) spansFor(in mdInline, lk mdResolvedLink) []ui.Span {
+	base := r.inlineSpanFor(in, lk)
+	if r.mentions == nil || lk.kind != mdLinkNone || in.url != "" || in.style&(mdMono|mdKbd) != 0 || !strings.ContainsAny(in.text, "@＠") {
 		return r.marked(in.text, base)
 	}
 	parts := discMentionSpans(in.text, base, r.mentions)

@@ -538,27 +538,30 @@ func full(h float32) float32 { return h / 2 }
 
 // palette 是在系统主题之外 Posse 自己的颜色。颜色只在这里和 posseTheme、agentIcon 里定义，别处用名字（docs/design.md）。
 type palette struct {
-	honey  style.Color   // 等你处理
-	sage   style.Color   // 本轮完成、新增
-	sky    style.Color   // 信息：传入的提交、MCP
-	side   style.Color   // 侧栏、窗口底
-	canvas style.Color   // 主区域的底，卡片放在上面
-	card   style.Color   // 卡片，和主题的 Background、终端底色一致
-	band   style.Color   // 窗口主区域的顶栏、状态栏及内容区工具条
-	raised style.Color   // 浮层：比卡片再高一层
-	code   style.Color   // 代码块的底
-	line   style.Color   // 分隔线；深色下也是卡片、浮层的内高光
-	guide  style.Color   // 侧栏 worker 连线：分隔线叠在侧栏底上的不透明色，相邻两行的线接头处不叠深
-	tint   style.Color   // 选中项的底：强调色淡底（soft）
-	mark   style.Color   // 搜索命中的底
-	markOn style.Color   // 查找栏当前所在的那个命中
-	wash   style.Color   // 悬停的底
-	fill   style.Color   // 框里的次级按钮的底
-	fillHi style.Color   // 次级按钮悬停
-	faint  style.Color   // 最弱的文字：占位、禁用、不重要的计数
-	shadow style.Color   // 浮层、提示的投影
-	scrim  style.Color   // 压在图片、视频上的深色底
-	data   []style.Color // 数据色：提交图的线、分支比较的两边、用量的分类；依次取
+	honey        style.Color   // 等你处理
+	sage         style.Color   // 本轮完成、新增
+	sky          style.Color   // 信息：传入的提交、MCP
+	side         style.Color   // 侧栏、窗口底
+	canvas       style.Color   // 主区域的底，卡片放在上面
+	card         style.Color   // 卡片，和主题的 Background、终端底色一致
+	band         style.Color   // 窗口主区域的顶栏、状态栏及内容区工具条
+	raised       style.Color   // 浮层：比卡片再高一层
+	code         style.Color   // 代码块的底
+	inlineCodeFg style.Color   // 行内代码前景色（随当前主题 p.sky 与正文色派生）
+	inlineCodeBg style.Color   // 行内代码轻抬升胶囊底色（与下沉代码块区分）
+	inlineFileBg style.Color   // 反引号真实文件路径芯片的柔和底色
+	line         style.Color   // 分隔线；深色下也是卡片、浮层的内高光
+	guide        style.Color   // 侧栏 worker 连线：分隔线叠在侧栏底上的不透明色，相邻两行的线接头处不叠深
+	tint         style.Color   // 选中项的底：强调色淡底（soft）
+	mark         style.Color   // 搜索命中的底
+	markOn       style.Color   // 查找栏当前所在的那个命中
+	wash         style.Color   // 悬停的底
+	fill         style.Color   // 框里的次级按钮的底
+	fillHi       style.Color   // 次级按钮悬停
+	faint        style.Color   // 最弱的文字：占位、禁用、不重要的计数
+	shadow       style.Color   // 浮层、提示的投影
+	scrim        style.Color   // 压在图片、视频上的深色底
+	data         []style.Color // 数据色：提交图的线、分支比较的两边、用量的分类；依次取
 
 	gitUntracked style.Color // WebStorm themes/expUI/expUI_{dark,light}Scheme.xml 的 FILESTATUS_UNKNOWN
 }
@@ -584,6 +587,15 @@ func (p palette) derive(t *ui.Theme) palette {
 	p.tint = soft(t, t.Accent)
 	p.mark = p.honey.Alpha(0.28)
 	p.markOn = p.honey.Alpha(0.65)
+	if t != nil && t.Dark {
+		p.inlineCodeFg = p.sky.Mix(t.Text, 0.30)
+		p.inlineCodeBg = t.Text.Alpha(0.08)
+		p.inlineFileBg = p.sky.Alpha(0.14)
+	} else {
+		p.inlineCodeFg = p.sky.Mix(t.Text, 0.15)
+		p.inlineCodeBg = t.Text.Alpha(0.06)
+		p.inlineFileBg = p.sky.Alpha(0.10)
+	}
 	return p
 }
 

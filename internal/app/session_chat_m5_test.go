@@ -48,6 +48,28 @@ func TestChatM5FindMatchesFileLinkParserAndCommandFolding(t *testing.T) {
 		}
 	}
 
+	// 1b. looksLikeChatCodeFilePath 区分反引号路径与命令/ID/参数
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"internal/media/media.go", true},
+		{"handler.go:3", true},
+		{"Makefile", true},
+		{"README.md", true},
+		{"k_d895feba", false},
+		{"t_8c702d90", false},
+		{"chatTasksBar", false},
+		{"30 → 27", false},
+		{"go test ./...", false},
+		{"-race", false},
+		{"https://example.com/a.go", false},
+	} {
+		if got := looksLikeChatCodeFilePath(tc.in); got != tc.want {
+			t.Fatalf("looksLikeChatCodeFilePath(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+
 	// 2. foldChatCommandLines 超过 12 行默认折叠，展开后完整输出
 	lines := make([]string, 16)
 	for i := range lines {
@@ -285,10 +307,26 @@ func TestSessionChatM5PermKeyboardPeekFindHistoryTimelineAndFileLink(t *testing.
 	cv.comp.textSig.Set("")
 	cv.bumpComp()
 
-	// 4. 正文 Markdown 本地文件链接解析并回调打开目标文件第 3 行，并记录返回源终端 t1
+	// 4. 正文 Markdown 本地文件链接与反引号纯路径解析：存在文件可跳第 3 行，不存在文件与普通 ID 不误亮
 	linkFn := a.chatMarkdownFileLink("t1")("handler.go:3")
 	if linkFn == nil {
 		t.Fatal("expected chatMarkdownFileLink to resolve handler.go:3")
+	}
+	if deadFn := a.chatMarkdownFileLink("t1")("nonexistent.go:9"); deadFn != nil {
+		t.Fatal("expected chatMarkdownFileLink to return nil for missing local file")
+	}
+	codeResolver := a.chatMarkdownCodeFileLinkFor("t1", cv)
+	if codeResolver == nil {
+		t.Fatal("expected chatMarkdownCodeFileLinkFor non-nil on local host")
+	}
+	if abs, fn := codeResolver("handler.go:3"); abs != targetFile || fn == nil {
+		t.Fatalf("codeResolver(handler.go:3) = (%q, %v), want (%q, non-nil)", abs, fn != nil, targetFile)
+	}
+	if abs, fn := codeResolver("nonexistent.go"); abs != "" || fn != nil {
+		t.Fatalf("codeResolver(nonexistent.go) = (%q, %v), want empty/nil", abs, fn != nil)
+	}
+	if abs, fn := codeResolver("t_8c702d90"); abs != "" || fn != nil {
+		t.Fatalf("codeResolver(t_8c702d90) = (%q, %v), want empty/nil", abs, fn != nil)
 	}
 	linkFn()
 	fv := a.files[w.ID]

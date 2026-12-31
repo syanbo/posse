@@ -17,7 +17,7 @@ import (
 // Codex 只在启动时查一次背景色，查不到就把用户消息画成 ANSI 深灰底。
 const (
 	LightForeground, LightBackground = "#1F1E1D", "#FFFFFF"
-	DarkForeground, DarkBackground   = "#ECEBE8", "#20201E"
+	DarkForeground, DarkBackground   = "#F8F8F6", "#20201E"
 )
 
 // LightPalette、DarkPalette 是终端的 16 色（照 Visual Studio Code，和 mygo 终端插件的默认一样），

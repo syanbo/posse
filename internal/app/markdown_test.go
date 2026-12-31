@@ -487,6 +487,124 @@ func TestDiscExternalCardMarkdownCacheAndTrim(t *testing.T) {
 	}
 }
 
+func TestMarkdownInlineHighlightAndFileLinks(t *testing.T) {
+	// 默认深色主文字已提亮至 #F8F8F6，且行内代码前景色/底色均从当前主题动态派生。
+	lt, dt := posseThemePair()
+	if got := dt.Text; got != mygostyle.Hex("#F8F8F6") {
+		t.Fatalf("default dark text = %+v, want #F8F8F6", got)
+	}
+	lp, dp := colors(lt), colors(dt)
+	if dp.inlineCodeFg == (mygostyle.Color{}) || dp.inlineCodeBg == (mygostyle.Color{}) || dp.inlineFileBg == (mygostyle.Color{}) {
+		t.Fatalf("dark inline code palette not derived: %+v", dp)
+	}
+	if lp.inlineCodeFg == (mygostyle.Color{}) || lp.inlineCodeBg == (mygostyle.Color{}) || lp.inlineFileBg == (mygostyle.Color{}) {
+		t.Fatalf("light inline code palette not derived: %+v", lp)
+	}
+	if dp.inlineCodeFg == dt.Text || dp.inlineCodeBg == dp.code {
+		t.Fatalf("dark inline code should differ from body text and block code bg: fg=%+v bg=%+v code=%+v", dp.inlineCodeFg, dp.inlineCodeBg, dp.code)
+	}
+
+	var opened []string
+	bs := parseMarkdown(strings.Join([]string{
+		"任务 `k_d895feba` 改动见 [parked.go](internal/app/parked.go:18)、[`markdown.go`](internal/app/markdown.go:1085)、`internal/media/media.go`、[已删文件](missing.go)、[[未接入]] 与 [PR #412](https://example.com/pr/412)。",
+	}, "\n"))
+
+	v := mdView{
+		theme: dt,
+		size:  14,
+		fileLink: func(target string) func() {
+			if strings.Contains(target, "missing.go") {
+				return nil
+			}
+			return func() { opened = append(opened, "link:"+target) }
+		},
+		codeFileLink: func(raw string) (string, func()) {
+			if raw == "internal/media/media.go" {
+				return "/repo/internal/media/media.go", func() { opened = append(opened, "code:"+raw) }
+			}
+			return "", nil
+		},
+	}
+
+	// 验证 resolveInlineLink 精确区分五类行内语义（普通代码 / 显式文件 / 反引号真文件 / 网页外链 / 不可达退化）
+	var kinds []mdLinkKind
+	for _, in := range bs[0].inlines {
+		lk := v.resolveInlineLink(in)
+		if lk.kind != mdLinkNone {
+			kinds = append(kinds, lk.kind)
+		}
+		if in.text == "已删文件" || in.text == "未接入" {
+			if lk.kind != mdLinkNone {
+				t.Fatalf("unresolved link %q should degrade to mdLinkNone, got %v", in.text, lk.kind)
+			}
+		}
+	}
+	wantKinds := []mdLinkKind{mdLinkFile, mdLinkFile, mdLinkCodeFile, mdLinkWeb}
+	if !slices.Equal(kinds, wantKinds) {
+		t.Fatalf("resolved link kinds = %v, want %v", kinds, wantKinds)
+	}
+
+	// 离屏渲染并点击显式文件链接、套反引号的文件链接及反引号真路径，校验均可触发回调
+	tt := newTester(func() {
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(dt.Background), mygostyle.TextColor(dt.Text), mygostyle.Padding(16)).Children(func() {
+			v.page(bs)
+		})
+	}, 720, 220)
+	tt.SetScale(2)
+	tt.SetDark(true)
+	tt.Frame()
+
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		demo := parseMarkdown(strings.Join([]string{
+			"已将本次「对话视图后台任务（/tasks）展示」改动派发给 **agy Carbon high** 做只读代码审查：",
+			"",
+			"- 任务：`k_d895feba`（终端 `t_8c702d90`，模型 `antigravity:gemini-4-carbon/high`）",
+			"- 审查范围：桌面 `chatTasksBar` UI 与双语目录，详见 [PR #412 审查清单](https://github.com/egoist/posse/pull/412)",
+			"- 彻底还原（3 个）：`internal/media/media.go`、`internal/app/app.go`、`internal/app/chat_store.go`",
+			"- 压回极简接入：[parked.go](internal/app/parked.go:18)（`41 → 1`）、[`markdown.go:1085`](internal/app/markdown.go:1085)（`16 → 3`）、[markdown_view.dart](mobile/lib/chat/markdown_view.dart:236)（`2 → 1`）",
+			"- 已删旧文件 [old_removed.go](missing.go) 与 [[未接入]] 不再误染强调色。",
+		}, "\n"))
+		for _, dark := range []bool{true, false} {
+			th := lt
+			if dark {
+				th = dt
+			}
+			dv := v
+			dv.theme = th
+			dv.codeFileLink = func(raw string) (string, func()) {
+				if strings.HasPrefix(raw, "internal/") {
+					return "/repo/" + raw, func() {}
+				}
+				return "", nil
+			}
+			pt := newTester(func() {
+				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(th.Background), mygostyle.TextColor(th.Text), mygostyle.Padding(20)).Children(func() {
+					dv.page(demo)
+				})
+			}, 760, 320)
+			pt.SetScale(2)
+			pt.SetDark(dark)
+			pt.Frame()
+			suffix := map[bool]string{true: "dark", false: "light"}[dark]
+			savePNG(t, pt, "chat-highlight-"+suffix+".png")
+		}
+	}
+
+	for _, target := range []string{"parked.go", "markdown.go", "internal/media/media.go"} {
+		if err := tt.Click(target); err != nil {
+			t.Fatalf("click %q failed: %v", target, err)
+		}
+	}
+	wantOpened := []string{
+		"link:internal/app/parked.go:18",
+		"link:internal/app/markdown.go:1085",
+		"code:internal/media/media.go",
+	}
+	if !slices.Equal(opened, wantOpened) {
+		t.Fatalf("opened = %v, want %v", opened, wantOpened)
+	}
+}
+
 func BenchmarkMarkdownTableMeasure(b *testing.B) {
 	var sb strings.Builder
 	sb.WriteString("| 指标 | 服务 | 中位 | 峰值 | 状态 | 备注 |\n")
