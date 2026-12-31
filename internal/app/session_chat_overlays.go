@@ -323,6 +323,317 @@ func (a *app) chatTodoBar(c *ui.Context, termID string, cv *sessionCardView) {
 	})
 }
 
+// --- 会话后台任务条（/tasks：后台命令、守护进程、定时器与子代理，默认收起为单行胶囊，全部结束后自动折起）
+
+func chatTasksFingerprint(st rpc.SessionChatTasksState) uint64 {
+	if st.RunningCount == 0 && len(st.Items) == 0 {
+		return 0
+	}
+	h := fnv.New64a()
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], uint64(st.RunningCount))
+	_, _ = h.Write(buf[:])
+	for _, it := range st.Items {
+		_, _ = h.Write([]byte(it.ID))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(it.Kind))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(it.Status))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(it.Command))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(it.Description))
+		binary.LittleEndian.PutUint64(buf[:], uint64(it.StartedAtMs))
+		_, _ = h.Write(buf[:])
+		if it.ExitCode != nil {
+			binary.LittleEndian.PutUint64(buf[:], uint64(*it.ExitCode))
+			_, _ = h.Write([]byte{1})
+			_, _ = h.Write(buf[:])
+		} else {
+			_, _ = h.Write([]byte{0})
+		}
+	}
+	return h.Sum64()
+}
+
+func chatTaskKindLabel(m locales.Messages, kind string) string {
+	switch kind {
+	case "daemon":
+		return m.ChatTaskKindDaemon()
+	case "shell":
+		return m.ChatTaskKindShell()
+	case "cron":
+		return m.ChatTaskKindCron()
+	case "subagent":
+		return m.ChatTaskKindSubagent()
+	case "monitor":
+		return m.ChatTaskKindMonitor()
+	default:
+		return m.ChatTaskKindUnknown()
+	}
+}
+
+func chatTaskStatusLabel(m locales.Messages, it rpc.SessionChatTask) string {
+	switch it.Status {
+	case "running":
+		return m.ChatTaskStatusRunning()
+	case "failed":
+		if it.ExitCode != nil {
+			return m.ChatTaskStatusExitCode(*it.ExitCode)
+		}
+		return m.ChatTaskStatusFailed()
+	case "stopped":
+		return m.ChatTaskStatusStopped()
+	default:
+		return m.ChatTaskStatusCompleted()
+	}
+}
+
+func (a *app) chatTasksBar(c *ui.Context, termID string, cv *sessionCardView) {
+	type bgTasksKey struct {
+		running   int
+		count     int
+		sig       uint64
+		collapsed bool
+		dismissed bool
+		theme     *ui.Theme
+		locale    string
+	}
+	ui.DynamicOn(func() bgTasksKey {
+		a.sigs.track()
+		a.sigs.cardViewSig().Get()
+		k := bgTasksKey{
+			collapsed: cv.bgTasksCollapsed,
+			theme:     currentTheme(c),
+			locale:    clockLocale(c.Locale(), c.Region().Get().HourCycle),
+		}
+		if !cv.usingChatStore() {
+			return k
+		}
+		tasks := cv.store.State().Tasks
+		k.running = tasks.RunningCount
+		k.count = len(tasks.Items)
+		k.sig = chatTasksFingerprint(tasks)
+		if k.sig == 0 {
+			cv.resetBGTasksState()
+			k.collapsed = true
+			return k
+		}
+		allDone := tasks.RunningCount == 0
+		if cv.bgTasksDismissedSig != 0 && cv.bgTasksDismissedSig != k.sig {
+			cv.bgTasksDismissedSig = 0
+		}
+		if !cv.bgTasksSeen {
+			cv.bgTasksSeen = true
+			cv.bgTasksAllDone = allDone
+			cv.bgTasksCollapsed = true // 默认收起为单行，避免多后台进程挤占阅读高度
+		} else if !cv.bgTasksAllDone && allDone {
+			cv.bgTasksAllDone = true
+			cv.bgTasksCollapsed = true // 全部结束后自动折起
+		} else {
+			cv.bgTasksAllDone = allDone
+		}
+		cv.bgTasksLastSig = k.sig
+		k.collapsed = cv.bgTasksCollapsed
+		k.dismissed = cv.bgTasksDismissedSig == k.sig
+		return k
+	}, func(k bgTasksKey) {
+		if (k.running == 0 && k.count == 0) || k.dismissed || !cv.usingChatStore() {
+			return
+		}
+		tasks := cv.store.State().Tasks
+		if tasks.RunningCount == 0 && len(tasks.Items) == 0 {
+			return
+		}
+		t, p := k.theme, colors(k.theme)
+		m := locales.In(k.locale)
+		allDone := tasks.RunningCount == 0
+
+		firstCmd := ""
+		visibleRunning := 0
+		for _, it := range tasks.Items {
+			if it.Status == "running" {
+				visibleRunning++
+				if firstCmd == "" {
+					firstCmd = oneLine(cmp.Or(it.Command, it.Description, it.ID))
+				}
+			}
+		}
+		var summary string
+		if !allDone {
+			summary = m.ChatTasksRunningSummary(tasks.RunningCount)
+			if firstCmd != "" {
+				summary += " · " + firstCmd
+			}
+		} else {
+			summary = m.ChatTasksAllEnded(len(tasks.Items))
+		}
+		pillText := m.ChatTasksEndedBadge(len(tasks.Items))
+		pillBg, pillFg := p.wash, style.Palette.TextMuted
+		if !allDone {
+			pillText = m.ChatTasksRunningBadge(tasks.RunningCount)
+			pillBg, pillFg = soft(t, p.sage), p.sage
+		}
+
+		a.transcriptColumn(func() {
+			box := ui.Column().Key("chat-tasks-bar").Style(
+				style.Background(p.raised),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+				style.Radius(rCard),
+				style.Overflow(style.Clip),
+			)
+			elevCard(box)
+			box.Children(func() {
+				ui.Row().Key("chat-tasks-head-wrap").Style(style.Padding(4, 6), style.Gap(4), style.Align(style.Center)).Children(func() {
+					head := ui.Row().Key("chat-tasks-header").Style(
+						style.Grow(1),
+						style.Shrink(1),
+						style.MinWidth(0),
+						style.Gap(8),
+						style.Align(style.Center),
+						style.Padding(4, 6),
+						style.Radius(rRow),
+						style.Background(style.Transparent),
+						style.Hover(style.Background(p.wash)),
+						hoverColorTransition,
+					).Role(ui.RoleButton).Label(summary)
+					head.Children(func() {
+						if allDone {
+							styledIcon(iconCheck, fsSmall, p.faint)
+						} else {
+							ui.Box().Style(
+								style.Width(sz(7)),
+								style.Height(sz(7)),
+								style.Radius(full(sz(7))),
+								style.Background(p.sage),
+								style.NoShrink(true),
+							)
+						}
+						txtCol := style.Palette.Text
+						fw := fwMedium
+						if allDone {
+							txtCol = style.Palette.TextMuted
+							fw = fwBody
+						}
+						smallText(summary, txtCol, style.FontWeight(style.Weight(fw)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						ui.Row().Style(
+							style.Padding(2, 6),
+							style.Radius(full(sz(18))),
+							style.Background(pillBg),
+							style.Align(style.Center),
+							style.NoShrink(true),
+						).Children(func() {
+							smallText(pillText, pillFg, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
+						})
+						a.chevronIcon("chat-tasks-chev", !k.collapsed, fsSmall, p.faint)
+					})
+					head.OnClick(func() {
+						cv.bgTasksCollapsed = !cv.bgTasksCollapsed
+						a.markCardViewDirty()
+					})
+
+					pressable(iconButtonSized(iconTerminal, m.ChatTasksOpenInTerminal(), compactBox(), fsSmall)).Key("chat-tasks-terminal").OnClick(func() {
+						a.setCardMode(termID, false)
+					})
+					pressable(iconButtonSized(iconClose, m.ChatTasksDismiss(), compactBox(), fsSmall)).Key("chat-tasks-dismiss").OnClick(func() {
+						cv.bgTasksDismissedSig = k.sig
+						cv.bgTasksCollapsed = true
+						a.markCardViewDirty()
+					})
+				})
+
+				if !k.collapsed {
+					hline()
+					ui.ScrollView().Style(style.MaxHeight(sz(220))).Children(func() {
+						ui.Column().Style(style.Gap(2), style.Padding(6, 8)).Children(func() {
+							for i, it := range tasks.Items {
+								cmd := oneLine(cmp.Or(it.Command, it.Description, it.ID))
+								copyText := strings.TrimSpace(cmp.Or(it.Command, it.Description, it.ID))
+								dotCol := p.faint
+								statusCol := p.faint
+								rowTxtCol := style.Palette.TextMuted
+								switch it.Status {
+								case "running":
+									dotCol = p.sage
+									statusCol = p.sage
+									rowTxtCol = style.Palette.Text
+								case "failed":
+									dotCol = style.Palette.Danger
+									statusCol = style.Palette.Danger
+								}
+								tagBg, tagFg := p.wash, style.Palette.TextMuted
+								switch it.Kind {
+								case "daemon":
+									tagBg, tagFg = soft(t, p.sky), p.sky
+								case "cron":
+									tagBg, tagFg = soft(t, p.honey), p.honey
+								case "subagent":
+									tagBg, tagFg = soft(t, style.Palette.Accent), style.Palette.Accent
+								}
+								row := ui.Row().Key("chat-task-item-"+strconv.Itoa(i)).Style(
+									style.Gap(8),
+									style.Padding(4, 6),
+									style.Radius(rRow),
+									style.Background(style.Transparent),
+									style.Hover(style.Background(p.wash)),
+									hoverColorTransition,
+									style.Align(style.Center),
+								).Role(ui.RoleButton).Label(cmd).Tooltip(copyText)
+								row.Children(func() {
+									ui.Box().Style(
+										style.Width(sz(6)),
+										style.Height(sz(6)),
+										style.Radius(full(sz(6))),
+										style.Background(dotCol),
+										style.NoShrink(true),
+									)
+									if it.StartedAtMs > 0 {
+										ts := "[" + m.AppTimeSeconds(time.UnixMilli(it.StartedAtMs)) + "]"
+										smallText(ts, p.faint, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
+									}
+									ui.Row().Style(
+										style.Padding(1, 5),
+										style.Radius(rRow),
+										style.Background(tagBg),
+										style.Align(style.Center),
+										style.NoShrink(true),
+									).Children(func() {
+										smallText(chatTaskKindLabel(m, it.Kind), tagFg, style.SingleLine(true))
+									})
+									smallText(cmd, rowTxtCol, style.Font(monoFont), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+									smallText(chatTaskStatusLabel(m, it), statusCol, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
+								})
+								if copyText != "" {
+									row.OnClick(func() {
+										c.WriteClipboard(copyText)
+									})
+								}
+							}
+							if extra := tasks.RunningCount - visibleRunning; extra > 0 {
+								ui.Row().Key("chat-task-untracked").Style(
+									style.Gap(8),
+									style.Padding(4, 6),
+									style.Align(style.Center),
+								).Children(func() {
+									ui.Box().Style(
+										style.Width(sz(6)),
+										style.Height(sz(6)),
+										style.Radius(full(sz(6))),
+										style.Background(p.sage),
+										style.NoShrink(true),
+									)
+									smallText(m.ChatTasksMoreUntracked(extra), style.Palette.TextMuted, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+								})
+							}
+						})
+					})
+				}
+			})
+		})
+	})
+}
+
 // --- 权限审批卡片（严格正交区分 allow_round 与 allow_session，外层限高滚动不挤掉输入框）
 
 func chatPermsFingerprint(perms []rpc.SessionChatPerm) uint64 {
@@ -1587,6 +1898,15 @@ func (cv *sessionCardView) resetTodoState() {
 	cv.todoDismissedSig = 0
 }
 
+// resetBGTasksState 在彻底释放视图或切换会话时重置后台任务栏折叠态。
+func (cv *sessionCardView) resetBGTasksState() {
+	cv.bgTasksSeen = false
+	cv.bgTasksAllDone = false
+	cv.bgTasksCollapsed = true
+	cv.bgTasksLastSig = 0
+	cv.bgTasksDismissedSig = 0
+}
+
 // cancelAllChatTimers 在释放视图时收尾 Composer 与覆盖层全部定时器。
 func (cv *sessionCardView) cancelAllChatTimers() {
 	cv.cancelComposerTimers()
@@ -1595,6 +1915,7 @@ func (cv *sessionCardView) cancelAllChatTimers() {
 	cv.queueThumbPending = nil
 	cv.queueBusy = nil
 	cv.resetTodoState()
+	cv.resetBGTasksState()
 }
 
 // dropChatDraft 删除已关闭终端在 ui.json 里保存的文本草稿。

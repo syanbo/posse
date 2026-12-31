@@ -47,6 +47,13 @@ func (s *session) resetAntigravityTransientLocked() {
 	s.agyStatuslineSeen, s.agyStatuslinePG, s.agyStatuslineSID, s.agyStatuslineAt = false, 0, "", time.Time{}
 	s.agyStatuslineClearToken++
 	s.agyTaskCount, s.agyRunningSubagents = 0, 0
+	s.agySubagents = nil
+}
+
+type antigravitySubagentInfo struct {
+	ID     string
+	Role   string
+	Status string
 }
 
 type antigravityStatus struct {
@@ -73,7 +80,11 @@ type antigravityStatus struct {
 	AgentState string                                  `json:"agent_state"`
 	TaskCount  int                                     `json:"task_count"`
 	Subagents  []struct {
-		Status string `json:"status"`
+		ID             string `json:"id"`
+		ConversationID string `json:"conversation_id"`
+		Role           string `json:"role"`
+		Name           string `json:"name"`
+		Status         string `json:"status"`
 	} `json:"subagents"`
 }
 
@@ -213,18 +224,28 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 	s.agyReportMu.Unlock()
 
 	runningSubagents := 0
-	for _, sub := range p.Payload.Subagents {
-		if strings.EqualFold(strings.TrimSpace(sub.Status), "running") {
-			runningSubagents++
+	var subs []antigravitySubagentInfo
+	if len(p.Payload.Subagents) > 0 {
+		subs = make([]antigravitySubagentInfo, 0, len(p.Payload.Subagents))
+		for _, sub := range p.Payload.Subagents {
+			st := strings.ToLower(strings.TrimSpace(sub.Status))
+			if st == "running" {
+				runningSubagents++
+			}
+			subs = append(subs, antigravitySubagentInfo{
+				ID:     cmp.Or(strings.TrimSpace(sub.ConversationID), strings.TrimSpace(sub.ID)),
+				Role:   cmp.Or(strings.TrimSpace(sub.Role), strings.TrimSpace(sub.Name)),
+				Status: st,
+			})
 		}
 	}
-	d.updateAntigravityStatuslineState(s, gen, pg, id, p.At, p.Payload.TaskCount, runningSubagents)
+	d.updateAntigravityStatuslineState(s, gen, pg, id, p.At, p.Payload.TaskCount, runningSubagents, subs)
 	return nil, nil
 }
 
 // updateAntigravityStatuslineState 在释放 agyReportMu 后独立获取 s.mu 更新后台任务/子 agent 状态，
 // 避免与 antigravityStopHook 等路径形成 agyReportMu <-> s.mu 锁序反转。
-func (d *Daemon) updateAntigravityStatuslineState(s *session, gen uint64, pg int, sid string, at time.Time, taskCount, runningSubagents int) {
+func (d *Daemon) updateAntigravityStatuslineState(s *session, gen uint64, pg int, sid string, at time.Time, taskCount, runningSubagents int, subs []antigravitySubagentInfo) {
 	var prev, next host.AgentState
 	var notifyAfter, changed bool
 	var scheduleClear bool
@@ -259,6 +280,7 @@ func (d *Daemon) updateAntigravityStatuslineState(s *session, gen uint64, pg int
 	s.agyStatuslineAt = at
 	s.agyTaskCount = taskCount
 	s.agyRunningSubagents = runningSubagents
+	s.agySubagents = subs
 	if taskCount > 0 || runningSubagents > 0 {
 		s.agyStatuslineClearToken++
 	}

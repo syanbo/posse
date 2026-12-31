@@ -52681,6 +52681,308 @@ func (msgs Messages) ChatTodoDismiss() string {
 	return Catalog.Format(msgs.locale, "chatTodoDismiss", nil)
 }
 
+// ChatTasksRunningSummary says "{count, plural, one {1 background task running} other {{count} background tasks running}}"
+// in the language the app shows.
+//
+// Summary shown on the collapsible background tasks bar in chat view when
+// tasks are running.
+func ChatTasksRunningSummary(count int) string {
+	return Catalog.Say("chatTasksRunningSummary", map[string]any{"count": count})
+}
+
+// ChatTasksRunningSummary says "{count, plural, one {1 background task running} other {{count} background tasks running}}"
+// in the language of msgs.
+//
+// Summary shown on the collapsible background tasks bar in chat view when
+// tasks are running.
+func (msgs Messages) ChatTasksRunningSummary(count int) string {
+	return Catalog.Format(msgs.locale, "chatTasksRunningSummary", map[string]any{"count": count})
+}
+
+// ChatTasksAllEnded says "Background tasks finished ({count})"
+// in the language the app shows.
+//
+// Summary shown on the collapsible background tasks bar in chat view when
+// all tasks have ended.
+func ChatTasksAllEnded(count int) string {
+	return Catalog.Say("chatTasksAllEnded", map[string]any{"count": count})
+}
+
+// ChatTasksAllEnded says "Background tasks finished ({count})"
+// in the language of msgs.
+//
+// Summary shown on the collapsible background tasks bar in chat view when
+// all tasks have ended.
+func (msgs Messages) ChatTasksAllEnded(count int) string {
+	return Catalog.Format(msgs.locale, "chatTasksAllEnded", map[string]any{"count": count})
+}
+
+// ChatTasksRunningBadge says "{count} running"
+// in the language the app shows.
+//
+// Badge count on the collapsible background tasks bar showing how many
+// tasks are currently running.
+func ChatTasksRunningBadge(count int) string {
+	return Catalog.Say("chatTasksRunningBadge", map[string]any{"count": count})
+}
+
+// ChatTasksRunningBadge says "{count} running"
+// in the language of msgs.
+//
+// Badge count on the collapsible background tasks bar showing how many
+// tasks are currently running.
+func (msgs Messages) ChatTasksRunningBadge(count int) string {
+	return Catalog.Format(msgs.locale, "chatTasksRunningBadge", map[string]any{"count": count})
+}
+
+// ChatTasksEndedBadge says "{count} ended"
+// in the language the app shows.
+//
+// Badge count on the collapsible background tasks bar when no tasks are
+// running.
+func ChatTasksEndedBadge(count int) string {
+	return Catalog.Say("chatTasksEndedBadge", map[string]any{"count": count})
+}
+
+// ChatTasksEndedBadge says "{count} ended"
+// in the language of msgs.
+//
+// Badge count on the collapsible background tasks bar when no tasks are
+// running.
+func (msgs Messages) ChatTasksEndedBadge(count int) string {
+	return Catalog.Format(msgs.locale, "chatTasksEndedBadge", map[string]any{"count": count})
+}
+
+// ChatTasksDismiss says "Hide background tasks"
+// in the language the app shows.
+//
+// Tooltip for dismissing the collapsible background tasks bar above the
+// chat composer.
+func ChatTasksDismiss() string {
+	return Catalog.Say("chatTasksDismiss", nil)
+}
+
+// ChatTasksDismiss says "Hide background tasks"
+// in the language of msgs.
+//
+// Tooltip for dismissing the collapsible background tasks bar above the
+// chat composer.
+func (msgs Messages) ChatTasksDismiss() string {
+	return Catalog.Format(msgs.locale, "chatTasksDismiss", nil)
+}
+
+// ChatTasksOpenInTerminal says "Manage in terminal"
+// in the language the app shows.
+//
+// Action button on the background tasks bar to switch to terminal view and
+// manage tasks.
+func ChatTasksOpenInTerminal() string {
+	return Catalog.Say("chatTasksOpenInTerminal", nil)
+}
+
+// ChatTasksOpenInTerminal says "Manage in terminal"
+// in the language of msgs.
+//
+// Action button on the background tasks bar to switch to terminal view and
+// manage tasks.
+func (msgs Messages) ChatTasksOpenInTerminal() string {
+	return Catalog.Format(msgs.locale, "chatTasksOpenInTerminal", nil)
+}
+
+// ChatTasksMoreUntracked says "{count, plural, one {1 more running background task} other {{count} more running background tasks}}"
+// in the language the app shows.
+//
+// Fallback row shown when live agent status reports more running background
+// tasks than transcript entries.
+func ChatTasksMoreUntracked(count int) string {
+	return Catalog.Say("chatTasksMoreUntracked", map[string]any{"count": count})
+}
+
+// ChatTasksMoreUntracked says "{count, plural, one {1 more running background task} other {{count} more running background tasks}}"
+// in the language of msgs.
+//
+// Fallback row shown when live agent status reports more running background
+// tasks than transcript entries.
+func (msgs Messages) ChatTasksMoreUntracked(count int) string {
+	return Catalog.Format(msgs.locale, "chatTasksMoreUntracked", map[string]any{"count": count})
+}
+
+// ChatTaskKindDaemon says "Daemon"
+// in the language the app shows.
+//
+// Short tag for a daemon background task in chat view.
+func ChatTaskKindDaemon() string {
+	return Catalog.Say("chatTaskKindDaemon", nil)
+}
+
+// ChatTaskKindDaemon says "Daemon"
+// in the language of msgs.
+//
+// Short tag for a daemon background task in chat view.
+func (msgs Messages) ChatTaskKindDaemon() string {
+	return Catalog.Format(msgs.locale, "chatTaskKindDaemon", nil)
+}
+
+// ChatTaskKindShell says "Shell"
+// in the language the app shows.
+//
+// Short tag for a background shell command task in chat view.
+func ChatTaskKindShell() string {
+	return Catalog.Say("chatTaskKindShell", nil)
+}
+
+// ChatTaskKindShell says "Shell"
+// in the language of msgs.
+//
+// Short tag for a background shell command task in chat view.
+func (msgs Messages) ChatTaskKindShell() string {
+	return Catalog.Format(msgs.locale, "chatTaskKindShell", nil)
+}
+
+// ChatTaskKindCron says "Schedule"
+// in the language the app shows.
+//
+// Short tag for a scheduled or timer background task in chat view.
+func ChatTaskKindCron() string {
+	return Catalog.Say("chatTaskKindCron", nil)
+}
+
+// ChatTaskKindCron says "Schedule"
+// in the language of msgs.
+//
+// Short tag for a scheduled or timer background task in chat view.
+func (msgs Messages) ChatTaskKindCron() string {
+	return Catalog.Format(msgs.locale, "chatTaskKindCron", nil)
+}
+
+// ChatTaskKindSubagent says "Subagent"
+// in the language the app shows.
+//
+// Short tag for a background subagent task in chat view.
+func ChatTaskKindSubagent() string {
+	return Catalog.Say("chatTaskKindSubagent", nil)
+}
+
+// ChatTaskKindSubagent says "Subagent"
+// in the language of msgs.
+//
+// Short tag for a background subagent task in chat view.
+func (msgs Messages) ChatTaskKindSubagent() string {
+	return Catalog.Format(msgs.locale, "chatTaskKindSubagent", nil)
+}
+
+// ChatTaskKindMonitor says "Monitor"
+// in the language the app shows.
+//
+// Short tag for a background monitor task in chat view.
+func ChatTaskKindMonitor() string {
+	return Catalog.Say("chatTaskKindMonitor", nil)
+}
+
+// ChatTaskKindMonitor says "Monitor"
+// in the language of msgs.
+//
+// Short tag for a background monitor task in chat view.
+func (msgs Messages) ChatTaskKindMonitor() string {
+	return Catalog.Format(msgs.locale, "chatTaskKindMonitor", nil)
+}
+
+// ChatTaskKindUnknown says "Task"
+// in the language the app shows.
+//
+// Fallback short tag for a background task of unknown kind in chat view.
+func ChatTaskKindUnknown() string {
+	return Catalog.Say("chatTaskKindUnknown", nil)
+}
+
+// ChatTaskKindUnknown says "Task"
+// in the language of msgs.
+//
+// Fallback short tag for a background task of unknown kind in chat view.
+func (msgs Messages) ChatTaskKindUnknown() string {
+	return Catalog.Format(msgs.locale, "chatTaskKindUnknown", nil)
+}
+
+// ChatTaskStatusRunning says "running"
+// in the language the app shows.
+//
+// Status label for a running background task in chat view.
+func ChatTaskStatusRunning() string {
+	return Catalog.Say("chatTaskStatusRunning", nil)
+}
+
+// ChatTaskStatusRunning says "running"
+// in the language of msgs.
+//
+// Status label for a running background task in chat view.
+func (msgs Messages) ChatTaskStatusRunning() string {
+	return Catalog.Format(msgs.locale, "chatTaskStatusRunning", nil)
+}
+
+// ChatTaskStatusCompleted says "done"
+// in the language the app shows.
+//
+// Status label for a completed background task in chat view.
+func ChatTaskStatusCompleted() string {
+	return Catalog.Say("chatTaskStatusCompleted", nil)
+}
+
+// ChatTaskStatusCompleted says "done"
+// in the language of msgs.
+//
+// Status label for a completed background task in chat view.
+func (msgs Messages) ChatTaskStatusCompleted() string {
+	return Catalog.Format(msgs.locale, "chatTaskStatusCompleted", nil)
+}
+
+// ChatTaskStatusStopped says "stopped"
+// in the language the app shows.
+//
+// Status label for a stopped or cancelled background task in chat view.
+func ChatTaskStatusStopped() string {
+	return Catalog.Say("chatTaskStatusStopped", nil)
+}
+
+// ChatTaskStatusStopped says "stopped"
+// in the language of msgs.
+//
+// Status label for a stopped or cancelled background task in chat view.
+func (msgs Messages) ChatTaskStatusStopped() string {
+	return Catalog.Format(msgs.locale, "chatTaskStatusStopped", nil)
+}
+
+// ChatTaskStatusFailed says "failed"
+// in the language the app shows.
+//
+// Status label for a failed background task in chat view.
+func ChatTaskStatusFailed() string {
+	return Catalog.Say("chatTaskStatusFailed", nil)
+}
+
+// ChatTaskStatusFailed says "failed"
+// in the language of msgs.
+//
+// Status label for a failed background task in chat view.
+func (msgs Messages) ChatTaskStatusFailed() string {
+	return Catalog.Format(msgs.locale, "chatTaskStatusFailed", nil)
+}
+
+// ChatTaskStatusExitCode says "exit {code}"
+// in the language the app shows.
+//
+// Status label for a failed background task with a non-zero exit code.
+func ChatTaskStatusExitCode(code int) string {
+	return Catalog.Say("chatTaskStatusExitCode", map[string]any{"code": code})
+}
+
+// ChatTaskStatusExitCode says "exit {code}"
+// in the language of msgs.
+//
+// Status label for a failed background task with a non-zero exit code.
+func (msgs Messages) ChatTaskStatusExitCode(code int) string {
+	return Catalog.Format(msgs.locale, "chatTaskStatusExitCode", map[string]any{"code": code})
+}
+
 // ChatQuoteHeader says "Quoted"
 // in the language the app shows.
 //

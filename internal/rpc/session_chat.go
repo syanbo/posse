@@ -10,6 +10,7 @@ const (
 	ChatFrameItems          = "items"
 	ChatFrameLive           = "live"
 	ChatFrameTodos          = "todos"
+	ChatFrameTasks          = "tasks"
 	ChatFramePermissions    = "permissions"
 	ChatFrameQueue          = "queue"
 	ChatFrameMeta           = "meta"
@@ -134,6 +135,24 @@ type SessionChatPerm struct {
 	CreatedAtMs        int64    `json:"createdAtMs,omitempty"`
 }
 
+// SessionChatTask 描述当前会话内的单个后台任务（后台命令、守护进程、定时器或后台子代理）。
+type SessionChatTask struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`   // shell | daemon | cron | subagent | monitor | unknown
+	Status      string `json:"status"` // running | completed | failed | stopped
+	Command     string `json:"command,omitempty"`
+	Description string `json:"description,omitempty"`
+	StartedAtMs int64  `json:"startedAtMs,omitempty"`
+	EndedAtMs   int64  `json:"endedAtMs,omitempty"`
+	ExitCode    *int   `json:"exitCode,omitempty"`
+}
+
+// SessionChatTasksState 描述会话当前后台任务集合与运行中总数。
+type SessionChatTasksState struct {
+	RunningCount int               `json:"runningCount"`
+	Items        []SessionChatTask `json:"items,omitempty"`
+}
+
 // SessionChatFrame 是 session.chat.subscribe 流上每行 NDJSON 的统一帧结构。
 type SessionChatFrame struct {
 	Type           string                  `json:"type"`
@@ -147,6 +166,7 @@ type SessionChatFrame struct {
 	Draft          string                  `json:"draft,omitempty"`
 	DraftMode      string                  `json:"draftMode,omitempty"` // clear | replace | append
 	Todos          []history.TodoItem      `json:"todos,omitempty"`
+	Tasks          *SessionChatTasksState  `json:"tasks,omitempty"`
 	Permissions    []SessionChatPerm       `json:"permissions,omitempty"`
 	Queue          *SessionChatQueueState  `json:"queue,omitempty"`
 	Meta           *SessionChatMeta        `json:"meta,omitempty"`

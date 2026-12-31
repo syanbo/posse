@@ -441,6 +441,7 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 	})
 
 	drafter := nativechat.NewDrafter(ag)
+	taskScanner := history.NewChatTaskScanner(ag, tpath)
 	var (
 		lastStatusLine string
 		lastDraft      string
@@ -451,6 +452,7 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 		lastQueueJSON  string
 		lastMetaJSON   string
 		lastTodosJSON  string
+		lastTasksJSON  string
 		queueCh        <-chan struct{}
 		lastTickAt     = time.Now()
 		followedSID    = sid
@@ -618,6 +620,31 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 		})
 	}
 
+	sendTasks := func(cur *session) error {
+		if followedAgent == "" {
+			return nil
+		}
+		if path := follower.Path(); path != "" {
+			_ = taskScanner.Sync(path)
+		}
+		tasks := buildSessionChatTasks(cur, followedAgent, followedSID, taskScanner.Snapshot())
+		sigBytes, _ := json.Marshal(tasks)
+		sig := string(sigBytes)
+		// 仅对全新订阅（From <= 0）抑制首个空帧；断线/切标签续接（From > 0）必须下发空帧以清掉客户端缓存的旧任务。
+		if p.From <= 0 && lastTasksJSON == "" && tasks.RunningCount == 0 && len(tasks.Items) == 0 {
+			lastTasksJSON = sig
+			return nil
+		}
+		if sig == lastTasksJSON {
+			return nil
+		}
+		lastTasksJSON = sig
+		return writeFrame(rpc.SessionChatFrame{
+			Type:  rpc.ChatFrameTasks,
+			Tasks: &tasks,
+		})
+	}
+
 	// 握手后立刻发送首个 tick 帧，告知客户端服务端支持 tick 心跳与当前偏移。
 	if err := writeFrame(rpc.SessionChatFrame{
 		Type:      rpc.ChatFrameTick,
@@ -682,6 +709,7 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 			followedSID = curSID
 			followedAgent = curAg
 			follower.ResetSession(curAg, curSID, curPath)
+			taskScanner.Reset(curAg, curPath)
 			drafter = nativechat.NewDrafter(curAg)
 		} else if curPath != "" {
 			follower.UpdateHint(curPath)
@@ -766,6 +794,9 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 			return 0, false
 		}
 		if err := sendMeta(cur); err != nil {
+			return 0, false
+		}
+		if err := sendTasks(cur); err != nil {
 			return 0, false
 		}
 		if time.Since(lastTickAt) >= sessionChatTickInterval {

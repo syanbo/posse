@@ -96,47 +96,52 @@ type sessionCardView struct {
 	paneEl               ui.Element
 
 	// M3/M4/M5 双向交互输入、排队托盘、图片大图预览、页内查找与终端速览状态
-	comp              chatComposerState
-	compSig           *ui.Signal[uint64]
-	todoSeen          bool
-	todoAllDone       bool
-	todoCollapsed     bool
-	todoLastSig       uint64
-	todoDismissedSig  uint64
-	queueCollapsed    bool
-	queueBusy         map[string]bool
-	queueRevSig       *ui.Signal[uint64]
-	queueThumbs       map[string]*ui.Bitmap
-	queueThumbPending map[string]bool
-	lightbox          chatLightboxState
-	lastWorkDisp      string
-	permBusy          map[string]bool
-	permErr           map[string]string
-	permExpanded      map[string]bool
-	permFeedback      string
-	permFeedbackStop  func()
-	permUIRev         uint64
-	permFocusID       string
-	permFocusIdx      int
-	permFocusScroll   bool
-	findOpen          bool
-	findOpenSig       *ui.Signal[bool]
-	findFocusSig      *ui.Signal[uint64]
-	findInputEl       *ui.TextInputElement
-	findFocused       bool
-	findQuery         string
-	findCur           int
-	findFocus         bool
-	findAnimated      bool
-	findMatches       []chatFindMatch
-	findSig           *ui.Signal[uint64]
-	termPeekOpen      bool
-	termPeekOpenSig   *ui.Signal[bool]
-	termPeekLoading   bool
-	termPeekLines     []string
-	termPeekErr       string
-	termPeekSeq       uint64
-	termPeekSig       *ui.Signal[uint64]
+	comp                chatComposerState
+	compSig             *ui.Signal[uint64]
+	todoSeen            bool
+	todoAllDone         bool
+	todoCollapsed       bool
+	todoLastSig         uint64
+	todoDismissedSig    uint64
+	bgTasksSeen         bool
+	bgTasksAllDone      bool
+	bgTasksCollapsed    bool
+	bgTasksLastSig      uint64
+	bgTasksDismissedSig uint64
+	queueCollapsed      bool
+	queueBusy           map[string]bool
+	queueRevSig         *ui.Signal[uint64]
+	queueThumbs         map[string]*ui.Bitmap
+	queueThumbPending   map[string]bool
+	lightbox            chatLightboxState
+	lastWorkDisp        string
+	permBusy            map[string]bool
+	permErr             map[string]string
+	permExpanded        map[string]bool
+	permFeedback        string
+	permFeedbackStop    func()
+	permUIRev           uint64
+	permFocusID         string
+	permFocusIdx        int
+	permFocusScroll     bool
+	findOpen            bool
+	findOpenSig         *ui.Signal[bool]
+	findFocusSig        *ui.Signal[uint64]
+	findInputEl         *ui.TextInputElement
+	findFocused         bool
+	findQuery           string
+	findCur             int
+	findFocus           bool
+	findAnimated        bool
+	findMatches         []chatFindMatch
+	findSig             *ui.Signal[uint64]
+	termPeekOpen        bool
+	termPeekOpenSig     *ui.Signal[bool]
+	termPeekLoading     bool
+	termPeekLines       []string
+	termPeekErr         string
+	termPeekSeq         uint64
+	termPeekSig         *ui.Signal[uint64]
 
 	// 只读历史会话模式（全局历史 / 工作区历史标签 / 休眠固定会话预览复用同一套步骤时间线、Diff 与导轨）
 	readOnly          bool
@@ -442,6 +447,7 @@ func (a *app) ensureChatStore(termID string, cv *sessionCardView) *chatStore {
 					cv.comp.histSavedDraft = ""
 					cv.bumpComp()
 					cv.resetTodoState()
+					cv.resetBGTasksState()
 					cv.resetQueueUIState(true)
 					cv.closeChatImages()
 					cv.chatSessionID = st.SessionID
@@ -1020,6 +1026,7 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 			).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					a.chatTodoBar(c, termID, cv)
+					a.chatTasksBar(c, termID, cv)
 					a.chatPermissionCards(c, termID, cv)
 					a.cardWaitingBannerCard(c, termID, cv)
 				})

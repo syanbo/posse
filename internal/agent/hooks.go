@@ -49,8 +49,8 @@ type hookPayload struct {
 	ErrorDetails              string          `json:"error_details"`
 	ErrorDetailsCamel         string          `json:"errorDetails"`
 	// BackgroundTasks 是 Claude/Grok 的 Stop 带的、这一轮结束时还在跑的后台任务
-	BackgroundTasks      []backgroundTask `json:"background_tasks"`
-	BackgroundTasksCamel []backgroundTask `json:"backgroundTasks"`
+	BackgroundTasks      []BackgroundTask `json:"background_tasks"`
+	BackgroundTasksCamel []BackgroundTask `json:"backgroundTasks"`
 	// SessionCrons 是 Claude/Grok 的 Stop 带的当前会话活跃定时任务列表
 	SessionCrons      []json.RawMessage `json:"session_crons"`
 	SessionCronsCamel []json.RawMessage `json:"sessionCrons"`
@@ -80,7 +80,7 @@ func (p hookPayload) lastMessageTruncated() bool {
 func (p hookPayload) errorMessage() string {
 	return cmp.Or(p.ErrorDetails, p.ErrorDetailsCamel, p.Error)
 }
-func (p hookPayload) backgroundTasks() []backgroundTask {
+func (p hookPayload) backgroundTasks() []BackgroundTask {
 	if p.BackgroundTasks != nil {
 		return p.BackgroundTasks
 	}
@@ -93,10 +93,86 @@ func (p hookPayload) sessionCrons() []json.RawMessage {
 	return p.SessionCronsCamel
 }
 
-type backgroundTask struct {
-	ID     string `json:"id"`
-	Type   string `json:"type"`
-	Status string `json:"status"`
+// BackgroundTask 描述 Claude/Grok hook 载荷中附带的单条后台任务或会话定时任务快照。
+type BackgroundTask struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Status      string `json:"status"`
+	Command     string `json:"command,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// ExtractBackgroundTasks 从 Claude/Grok 的 Stop/StopFailure/StopCancelled 载荷中提取后台任务与会话定时任务快照。
+// 仅在载荷明确携带任务快照时返回 hasSnapshot=true；缺少任务字段的 StopFailure/StopCancelled 返回 false，调用方应保留既有快照。
+func ExtractBackgroundTasks(agentName, event string, payload json.RawMessage) ([]BackgroundTask, bool) {
+	if (agentName != "claude" && agentName != "grok") || (event != "Stop" && event != "StopFailure" && event != "StopCancelled") || len(payload) == 0 {
+		return nil, false
+	}
+	var p hookPayload
+	if json.Unmarshal(payload, &p) != nil || p.isSubagent() || (event == "Stop" && isTeardownStop(p)) {
+		return nil, false
+	}
+	if (event == "StopFailure" || event == "StopCancelled") && p.backgroundTasks() == nil && p.sessionCrons() == nil {
+		return nil, false
+	}
+	out := make([]BackgroundTask, 0, len(p.backgroundTasks())+len(p.sessionCrons()))
+	for _, t := range p.backgroundTasks() {
+		id := strings.TrimSpace(t.ID)
+		if id == "" {
+			continue
+		}
+		typ := strings.ToLower(strings.TrimSpace(t.Type))
+		if typ == "" {
+			typ = "shell"
+		}
+		st := strings.ToLower(strings.TrimSpace(t.Status))
+		if st == "" {
+			st = "running"
+		}
+		out = append(out, BackgroundTask{
+			ID:          id,
+			Type:        typ,
+			Status:      st,
+			Command:     strings.TrimSpace(t.Command),
+			Description: strings.TrimSpace(t.Description),
+		})
+	}
+	for _, raw := range p.sessionCrons() {
+		var c struct {
+			ID          string `json:"id"`
+			Cron        string `json:"cron"`
+			Schedule    string `json:"schedule"`
+			Expression  string `json:"expression"`
+			Prompt      string `json:"prompt"`
+			Description string `json:"description"`
+			Command     string `json:"command"`
+		}
+		if json.Unmarshal(raw, &c) != nil {
+			continue
+		}
+		id := strings.TrimSpace(c.ID)
+		if id == "" {
+			continue
+		}
+		expr := cmp.Or(strings.TrimSpace(c.Cron), strings.TrimSpace(c.Schedule), strings.TrimSpace(c.Expression))
+		prompt := cmp.Or(strings.TrimSpace(c.Prompt), strings.TrimSpace(c.Description), strings.TrimSpace(c.Command))
+		cmd := prompt
+		if expr != "" {
+			if cmd != "" {
+				cmd = expr + " · " + cmd
+			} else {
+				cmd = expr
+			}
+		}
+		out = append(out, BackgroundTask{
+			ID:          "cron:" + id,
+			Type:        "cron",
+			Status:      "running",
+			Command:     cmd,
+			Description: prompt,
+		})
+	}
+	return out, true
 }
 
 // agentTasks 是算作"子 agent 还在干活"的后台任务类型。后台 shell、monitor 不算：

@@ -220,6 +220,15 @@ func TestChatStoreSinceCatchupStreamAndTick(t *testing.T) {
 		Todos: []history.TodoItem{{Content: "跑测试", Status: "in_progress"}},
 	})
 	srv.push(rpc.SessionChatFrame{
+		Type: rpc.ChatFrameTasks,
+		Tasks: &rpc.SessionChatTasksState{
+			RunningCount: 2,
+			Items: []rpc.SessionChatTask{
+				{ID: "bg-1", Kind: "daemon", Status: "running", Command: "npm run dev"},
+			},
+		},
+	})
+	srv.push(rpc.SessionChatFrame{
 		Type:        rpc.ChatFramePermissions,
 		Permissions: []rpc.SessionChatPerm{{ID: "perm-1", TerminalID: "t1", Tool: "Bash", Summary: "go test"}},
 	})
@@ -236,7 +245,7 @@ func TestChatStoreSinceCatchupStreamAndTick(t *testing.T) {
 	waitCond(t, "stream frames applied", func() bool {
 		st := store.State()
 		lv := store.Live()
-		return len(st.Messages) == 3 && len(st.Todos) == 1 && len(st.Permissions) == 1 &&
+		return len(st.Messages) == 3 && len(st.Todos) == 1 && st.Tasks.RunningCount == 2 && len(st.Tasks.Items) == 1 && len(st.Permissions) == 1 &&
 			st.Meta != nil && st.Meta.Model == "claude-opus-5" && lv.Draft == "正在分析" && lv.StatusLine == "Running go test"
 	})
 

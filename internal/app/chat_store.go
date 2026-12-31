@@ -72,9 +72,26 @@ type chatStoreState struct {
 	Sending     []chatSendingItem
 	SentAs      map[string]string
 	Todos       []history.TodoItem
+	Tasks       rpc.SessionChatTasksState
 	Permissions []rpc.SessionChatPerm
 	Queue       rpc.SessionChatQueueState
 	Meta        *rpc.SessionChatMeta
+}
+
+func cloneChatTasksState(t rpc.SessionChatTasksState) rpc.SessionChatTasksState {
+	out := t
+	if len(t.Items) > 0 {
+		out.Items = make([]rpc.SessionChatTask, len(t.Items))
+		for i, it := range t.Items {
+			cp := it
+			if it.ExitCode != nil {
+				code := *it.ExitCode
+				cp.ExitCode = &code
+			}
+			out.Items[i] = cp
+		}
+	}
+	return out
 }
 
 func cloneChatQueueState(q rpc.SessionChatQueueState) rpc.SessionChatQueueState {
@@ -642,6 +659,7 @@ func (s *chatStore) loadLatest(ctx context.Context) (loaded bool, fallback bool)
 			st.HasMore = false
 			st.OlderErr = ""
 			st.Todos = nil
+			st.Tasks = rpc.SessionChatTasksState{}
 			st.Permissions = nil
 			st.Queue = rpc.SessionChatQueueState{}
 			s.clearSendingLocked(st)
@@ -669,6 +687,7 @@ func (s *chatStore) loadLatest(ctx context.Context) (loaded bool, fallback bool)
 		if replaced {
 			if sessionChanged {
 				st.Todos = nil
+				st.Tasks = rpc.SessionChatTasksState{}
 				st.Permissions = nil
 				st.Queue = rpc.SessionChatQueueState{}
 				s.clearSendingLocked(st)
@@ -794,6 +813,7 @@ func (s *chatStore) follow(ctx context.Context) chatFollowResult {
 				}
 				if sessionChanged {
 					st.Todos = nil
+					st.Tasks = rpc.SessionChatTasksState{}
 					st.Permissions = nil
 					st.Queue = rpc.SessionChatQueueState{}
 					s.clearSendingLocked(st)
@@ -836,6 +856,15 @@ func (s *chatStore) follow(ctx context.Context) chatFollowResult {
 			s.set(func(st *chatStoreState) {
 				s.missSince = time.Time{}
 				st.Todos = slices.Clone(frame.Todos)
+			})
+		case rpc.ChatFrameTasks:
+			var tasks rpc.SessionChatTasksState
+			if frame.Tasks != nil {
+				tasks = cloneChatTasksState(*frame.Tasks)
+			}
+			s.set(func(st *chatStoreState) {
+				s.missSince = time.Time{}
+				st.Tasks = tasks
 			})
 		case rpc.ChatFramePermissions:
 			s.set(func(st *chatStoreState) {

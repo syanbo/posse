@@ -1734,6 +1734,7 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 	}
 	rawBGWait := st.BackgroundWait
 	hasBGWork := agent.HasBackgroundWork(p.Agent, p.Event, p.Payload)
+	hookBGTasks, hasHookBGTasks := agent.ExtractBackgroundTasks(p.Agent, p.Event, p.Payload)
 	st.At = time.Now()
 	// Codex 结束别的会话时也报 SessionEnd，进程照样在跑：实测有它自己去结束几天前的旧会话的，还没发过消息
 	// （终端还没记下会话）时也分不清是不是自己的。hook 在 Codex 退出前同步调用，等一会儿看进程还在不在再定
@@ -1784,6 +1785,15 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 			if s.claudeSessionBGWaitSID != "" && curSID != "" && s.claudeSessionBGWaitSID != curSID {
 				s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
 			}
+			if s.claudeBGTasksSID != "" && curSID != "" && s.claudeBGTasksSID != curSID {
+				s.claudeBGTasks, s.claudeBGTasksSID, s.claudeBGTasksAt, s.claudeBGTasksSeen = nil, "", time.Time{}, false
+			}
+			if hasHookBGTasks {
+				s.claudeBGTasks = slices.Clone(hookBGTasks)
+				s.claudeBGTasksSID = curSID
+				s.claudeBGTasksAt = time.Now()
+				s.claudeBGTasksSeen = true
+			}
 			switch {
 			case continued:
 				// 已交由本轮续跑，切勿留下待补标记，免得上一轮残余 OSC done 误把续跑态标成后台等待。
@@ -1820,6 +1830,7 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 				s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
 				s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
 				s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
+				s.claudeBGTasks, s.claudeBGTasksSID, s.claudeBGTasksAt, s.claudeBGTasksSeen = nil, "", time.Time{}, false
 			case st.Status == agent.StatusWorking || st.Status == agent.StatusWaiting:
 				s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
 				s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
@@ -2088,6 +2099,13 @@ func (d *Daemon) afterAgentWithBusy(s *session, prev host.AgentState, st host.Ag
 // （UserPromptSubmit 带着 task-notification），那一轮的 Stop 才是本轮完成；等 subagentGrace 还没有
 // 新的主线程事件（子 agent 被停掉、没有新一轮）就按完成算，免得一直显示工作中。
 func (d *Daemon) subagentStopped(s *session, id string) {
+	s.mu.Lock()
+	for i := range s.claudeBGTasks {
+		if s.claudeBGTasks[i].ID == id && s.claudeBGTasks[i].Status == "running" {
+			s.claudeBGTasks[i].Status = "completed"
+		}
+	}
+	s.mu.Unlock()
 	if !slices.Contains(s.Agent().Subagents, id) {
 		return
 	}

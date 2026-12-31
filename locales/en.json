@@ -16293,6 +16293,108 @@
   "@chatTodoDismiss": {
     "description": "Tooltip for dismissing the collapsible todo bar above the chat composer."
   },
+  "chatTasksRunningSummary": "{count, plural, one {1 background task running} other {{count} background tasks running}}",
+  "@chatTasksRunningSummary": {
+    "description": "Summary shown on the collapsible background tasks bar in chat view when tasks are running.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTasksAllEnded": "Background tasks finished ({count})",
+  "@chatTasksAllEnded": {
+    "description": "Summary shown on the collapsible background tasks bar in chat view when all tasks have ended.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTasksRunningBadge": "{count} running",
+  "@chatTasksRunningBadge": {
+    "description": "Badge count on the collapsible background tasks bar showing how many tasks are currently running.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTasksEndedBadge": "{count} ended",
+  "@chatTasksEndedBadge": {
+    "description": "Badge count on the collapsible background tasks bar when no tasks are running.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTasksDismiss": "Hide background tasks",
+  "@chatTasksDismiss": {
+    "description": "Tooltip for dismissing the collapsible background tasks bar above the chat composer."
+  },
+  "chatTasksOpenInTerminal": "Manage in terminal",
+  "@chatTasksOpenInTerminal": {
+    "description": "Action button on the background tasks bar to switch to terminal view and manage tasks."
+  },
+  "chatTasksMoreUntracked": "{count, plural, one {1 more running background task} other {{count} more running background tasks}}",
+  "@chatTasksMoreUntracked": {
+    "description": "Fallback row shown when live agent status reports more running background tasks than transcript entries.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTaskKindDaemon": "Daemon",
+  "@chatTaskKindDaemon": {
+    "description": "Short tag for a daemon background task in chat view."
+  },
+  "chatTaskKindShell": "Shell",
+  "@chatTaskKindShell": {
+    "description": "Short tag for a background shell command task in chat view."
+  },
+  "chatTaskKindCron": "Schedule",
+  "@chatTaskKindCron": {
+    "description": "Short tag for a scheduled or timer background task in chat view."
+  },
+  "chatTaskKindSubagent": "Subagent",
+  "@chatTaskKindSubagent": {
+    "description": "Short tag for a background subagent task in chat view."
+  },
+  "chatTaskKindMonitor": "Monitor",
+  "@chatTaskKindMonitor": {
+    "description": "Short tag for a background monitor task in chat view."
+  },
+  "chatTaskKindUnknown": "Task",
+  "@chatTaskKindUnknown": {
+    "description": "Fallback short tag for a background task of unknown kind in chat view."
+  },
+  "chatTaskStatusRunning": "running",
+  "@chatTaskStatusRunning": {
+    "description": "Status label for a running background task in chat view."
+  },
+  "chatTaskStatusCompleted": "done",
+  "@chatTaskStatusCompleted": {
+    "description": "Status label for a completed background task in chat view."
+  },
+  "chatTaskStatusStopped": "stopped",
+  "@chatTaskStatusStopped": {
+    "description": "Status label for a stopped or cancelled background task in chat view."
+  },
+  "chatTaskStatusFailed": "failed",
+  "@chatTaskStatusFailed": {
+    "description": "Status label for a failed background task in chat view."
+  },
+  "chatTaskStatusExitCode": "exit {code}",
+  "@chatTaskStatusExitCode": {
+    "description": "Status label for a failed background task with a non-zero exit code.",
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
   "chatQuoteHeader": "Quoted",
   "@chatQuoteHeader": {
     "description": "Accessibility label for a pending quoted message strip above the chat composer input."

@@ -110,12 +110,17 @@ type session struct {
 	agyStatuslineClearToken uint64
 	agyTaskCount            int
 	agyRunningSubagents     int
+	agySubagents            []antigravitySubagentInfo
 	claudePendingBGWait     bool // Claude Stop 携带后台等待但因 preferOSC 暂留非 idle，待随后的 OSC done/idle 补上
 	claudePendingBGWaitSID  string
 	claudeParkedBGWait      bool // Claude Stop 同时存在子 agent 与定时/后台任务，待最后一个子 agent 结束宽限回退时恢复后台等待
 	claudeParkedBGWaitSID   string
 	claudeSessionBGWait     bool // 当前 Claude 会话最近一次显式 Stop/StopFailure 确认存在定时/后台任务，供缺任务字段的 StopFailure 恢复
 	claudeSessionBGWaitSID  string
+	claudeBGTasks           []agent.BackgroundTask // Claude/Grok 最近一次 Stop 快照上报的后台任务与定时任务明细
+	claudeBGTasksSID        string
+	claudeBGTasksAt         time.Time
+	claudeBGTasksSeen       bool
 	agyReportMu             sync.Mutex
 	agyReportPG             int
 	agyReportAt             time.Time
@@ -428,9 +433,7 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 		s.unread = false
 		s.agyDir, s.agyDirs = "", nil
 		s.resetAntigravityTransientLocked()
-		s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
-		s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
-		s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
+		s.resetClaudeTransientLocked()
 		s.discussionTurn = discussionTurn{}
 		s.resetDiscTrackingLocked()
 		s.resetActiveTurnSnapLocked()
@@ -486,8 +489,16 @@ func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID stri
 	s.agyDir, s.agyDirs = "", nil
 	s.resetActiveTurnSnapLocked()
 	s.resetAntigravityTransientLocked()
+	s.resetClaudeTransientLocked()
 	s.discussionTurn = discussionTurn{}
 	return s.UpdateAgent(func(host.AgentState) (host.AgentState, bool) { return st, true })
+}
+
+func (s *session) resetClaudeTransientLocked() {
+	s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
+	s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
+	s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
+	s.claudeBGTasks, s.claudeBGTasksSID, s.claudeBGTasksAt, s.claudeBGTasksSeen = nil, "", time.Time{}, false
 }
 
 // setAgentIfGen 在同一 session.mu 临界区内校验代际并写入非退出态，防止旧实例覆盖新实例的状态。
@@ -706,9 +717,7 @@ func (s *session) detectAgent() (name string, hooked, changed bool, sid string, 
 		s.unread = false
 		s.agyDir, s.agyDirs = "", nil
 		s.resetAntigravityTransientLocked()
-		s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
-		s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
-		s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
+		s.resetClaudeTransientLocked()
 		s.discussionTurn = discussionTurn{}
 		s.resetDiscTrackingLocked()
 		sid = agent.SessionFromArgs(found, args)
