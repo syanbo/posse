@@ -51488,8 +51488,7 @@ func (msgs Messages) CardFlipToCards() string {
 // CardFlipToTerminal says "Back to Terminal"
 // in the language the app shows.
 //
-// Session capsule and empty-state button label to flip back to the native
-// PTY terminal.
+// Session capsule button label to flip back to the native PTY terminal.
 func CardFlipToTerminal() string {
 	return Catalog.Say("cardFlipToTerminal", nil)
 }
@@ -51497,8 +51496,7 @@ func CardFlipToTerminal() string {
 // CardFlipToTerminal says "Back to Terminal"
 // in the language of msgs.
 //
-// Session capsule and empty-state button label to flip back to the native
-// PTY terminal.
+// Session capsule button label to flip back to the native PTY terminal.
 func (msgs Messages) CardFlipToTerminal() string {
 	return Catalog.Format(msgs.locale, "cardFlipToTerminal", nil)
 }
@@ -51557,40 +51555,36 @@ func (msgs Messages) CardStatusBackground() string {
 	return Catalog.Format(msgs.locale, "cardStatusBackground", nil)
 }
 
-// CardWaitingSessionTitle says "Waiting for the first turn"
+// CardNewSessionTitle says "New {agent} conversation"
 // in the language the app shows.
 //
-// Card view empty state title before the Agent produces its first
-// transcript record.
-func CardWaitingSessionTitle() string {
-	return Catalog.Say("cardWaitingSessionTitle", nil)
+// Chat view empty state title before the Agent produces its first message.
+func CardNewSessionTitle(agent string) string {
+	return Catalog.Say("cardNewSessionTitle", map[string]any{"agent": agent})
 }
 
-// CardWaitingSessionTitle says "Waiting for the first turn"
+// CardNewSessionTitle says "New {agent} conversation"
 // in the language of msgs.
 //
-// Card view empty state title before the Agent produces its first
-// transcript record.
-func (msgs Messages) CardWaitingSessionTitle() string {
-	return Catalog.Format(msgs.locale, "cardWaitingSessionTitle", nil)
+// Chat view empty state title before the Agent produces its first message.
+func (msgs Messages) CardNewSessionTitle(agent string) string {
+	return Catalog.Format(msgs.locale, "cardNewSessionTitle", map[string]any{"agent": agent})
 }
 
-// CardWaitingSessionBody says "Send the first prompt in the terminal and the structured card view will sync here automatically."
+// CardNewSessionFallback says "New conversation"
 // in the language the app shows.
 //
-// Card view empty state body explaining that structured cards sync once the
-// first turn starts.
-func CardWaitingSessionBody() string {
-	return Catalog.Say("cardWaitingSessionBody", nil)
+// Fallback chat view empty state title when the Agent name is empty.
+func CardNewSessionFallback() string {
+	return Catalog.Say("cardNewSessionFallback", nil)
 }
 
-// CardWaitingSessionBody says "Send the first prompt in the terminal and the structured card view will sync here automatically."
+// CardNewSessionFallback says "New conversation"
 // in the language of msgs.
 //
-// Card view empty state body explaining that structured cards sync once the
-// first turn starts.
-func (msgs Messages) CardWaitingSessionBody() string {
-	return Catalog.Format(msgs.locale, "cardWaitingSessionBody", nil)
+// Fallback chat view empty state title when the Agent name is empty.
+func (msgs Messages) CardNewSessionFallback() string {
+	return Catalog.Format(msgs.locale, "cardNewSessionFallback", nil)
 }
 
 // CardWaitingNotice says "Waiting for your approval or input in the terminal"

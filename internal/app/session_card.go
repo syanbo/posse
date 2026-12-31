@@ -1347,7 +1347,6 @@ func (a *app) cardTranscriptBody(c *ui.Context, termID string, cv *sessionCardVi
 		kind   cardBodyKind
 		errMsg string
 		agent  string
-		hk     string
 		theme  *ui.Theme
 		locale string
 	}
@@ -1360,7 +1359,6 @@ func (a *app) cardTranscriptBody(c *ui.Context, termID string, cv *sessionCardVi
 		}
 		k := bodyModeKey{
 			agent:  ag,
-			hk:     a.keyText("toggleCardView"),
 			theme:  currentTheme(c),
 			locale: c.Locale(),
 		}
@@ -1408,14 +1406,13 @@ func (a *app) cardTranscriptBody(c *ui.Context, termID string, cv *sessionCardVi
 			pane.Style(style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
 				ui.Column().Style(style.Align(style.Center), style.Gap(12), style.MaxWidth(380)).Children(func() {
 					if k.agent != "" {
-						agentTile(k.agent, tileLarge())
+						agentIcon(k.agent, tileLarge())
 					}
-					titleText(m.CardWaitingSessionTitle(), fsTitle)
-					mutedText(m.CardWaitingSessionBody(), style.LineHeight(1.55))
-					backLabel := a.withKey(m.CardFlipToTerminal(), "toggleCardView")
-					pressable(textButton(backLabel)).Key("card-empty-back").OnClick(func() {
-						a.setCardMode(termID, false)
-					})
+					title := m.CardNewSessionFallback()
+					if name := agentTitle(k.agent); name != "" {
+						title = m.CardNewSessionTitle(name)
+					}
+					titleText(title, fsTitle)
 				})
 			})
 		case cardBodyError:

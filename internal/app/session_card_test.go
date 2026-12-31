@@ -564,7 +564,7 @@ func TestSessionCardEmptyAndShellDegradation(t *testing.T) {
 		t.Fatal("plain shell terminal must not enter card mode")
 	}
 
-	// 2. 切到尚无 SessionID 的 Agent 终端，按 ⇧⌘J 进入 B 面展示等待首轮对话提示
+	// 2. 切到尚无 SessionID 的 Agent 终端，按 ⇧⌘J 进入 B 面展示极简新对话空状态（仅保留图标与「新的 Codex 对话」）
 	a.selectKey(w, "ag1", true)
 	vAg, _ := recTerminal(t, a)
 	vAg.id = "ag1"
@@ -573,8 +573,12 @@ func TestSessionCardEmptyAndShellDegradation(t *testing.T) {
 
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyJ)
 	waitCard(t, a, tt, "waiting first turn empty state", func() bool {
-		return a.isCardMode("ag1") && tt.HasText(m.CardWaitingSessionTitle())
+		return a.isCardMode("ag1") && tt.HasExactText(m.CardNewSessionTitle("Codex"))
 	})
+	// 空状态内不重复放「返回终端」按钮，全页仅右上角会话胶囊保留一处切回入口。
+	if n := countText(tt, a.withKey(m.CardFlipToTerminal(), "toggleCardView")); n != 1 {
+		t.Fatalf("expected exactly 1 back-to-terminal entry (session capsule only), got %d (texts=%v)", n, tt.Texts())
+	}
 
 	// 3. 当 Agent 首轮对话产生 SessionID 后，B 面自动同步出结构化卡片流
 	ready.Store(true)
@@ -591,6 +595,88 @@ func TestSessionCardEmptyAndShellDegradation(t *testing.T) {
 	if a.isCardMode("ag1") {
 		t.Fatal("failed to flip back to terminal from agent session")
 	}
+}
+
+// TestSessionCardEmptyStateAllAgents 验证全部 5 家 Agent 在 B 面新对话空状态均只展示 logo 与「新的 <Agent> 对话」。
+func TestSessionCardEmptyStateAllAgents(t *testing.T) {
+	cases := []struct {
+		agent string
+		want  string
+	}{
+		{"antigravity", "Antigravity"},
+		{"claude", "Claude"},
+		{"codex", "Codex"},
+		{"grok", "Grok"},
+		{"opencode", "OpenCode"},
+	}
+
+	_, c := startFakeDaemon(t, map[string]rpc.Handler{
+		"history.show": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "session not found")
+		},
+	})
+	a := previewApp(t)
+	a.c = c
+	a.roles.loaded = true
+	a.lark.loaded = true
+	w := &a.workspaces[0]
+	w.Terminals = make([]terminalInfo, 0, len(cases))
+	for _, tc := range cases {
+		w.Terminals = append(w.Terminals, terminalInfo{
+			ID:          "t-" + tc.agent,
+			WorkspaceID: w.ID,
+			Agent:       tc.agent,
+			Title:       tc.want,
+			Running:     true,
+			AgentState:  &agentState{Status: agent.StatusIdle},
+		})
+	}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.activeTerm[w.ID] = w.Terminals[0].ID
+
+	tt := newTester(func() {
+		a.runPending()
+		a.build()
+	}, 1200, 760)
+	settle(tt)
+
+	m := locales.In("zh-Hans")
+	shotDir := os.Getenv("POSSE_CARD_EMPTY_SHOTS")
+	for i, tc := range cases {
+		termID := w.Terminals[i].ID
+		a.selectKey(w, termID, true)
+		v, _ := recTerminal(t, a)
+		v.id = termID
+		a.setCardMode(termID, true)
+		a.markDirty()
+		wantTitle := m.CardNewSessionTitle(tc.want)
+		waitCard(t, a, tt, tc.agent+" empty state", func() bool {
+			return a.isCardMode(termID) && tt.HasExactText(wantTitle)
+		})
+		if n := countText(tt, a.withKey(m.CardFlipToTerminal(), "toggleCardView")); n != 1 {
+			t.Fatalf("%s empty state expected 1 back-to-terminal entry (session capsule only), got %d (texts=%v)", tc.agent, n, tt.Texts())
+		}
+		if shotDir != "" {
+			settle(tt)
+			saveCardPNG(t, tt, filepath.Join(shotDir, tc.agent+".png"))
+		}
+	}
+
+	// 验证深色主题与英文文案也按对应 Agent 名渲染
+	tt.SetDark(true)
+	a.selectKey(w, w.Terminals[0].ID, true)
+	a.markDirty()
+	settle(tt)
+	if shotDir != "" {
+		saveCardPNG(t, tt, filepath.Join(shotDir, "antigravity-dark.png"))
+	}
+	tt.SetLocale("en")
+	enM := locales.In("en")
+	a.markDirty()
+	waitCard(t, a, tt, "en antigravity empty state", func() bool {
+		return tt.HasExactText(enM.CardNewSessionTitle("Antigravity"))
+	})
 }
 
 // TestSessionCardRemoteHostRPC 验证远端 SSH 主机复用 history.show RPC 拉取卡片流，

@@ -15901,7 +15901,7 @@
   },
   "cardFlipToTerminal": "Back to Terminal",
   "@cardFlipToTerminal": {
-    "description": "Session capsule and empty-state button label to flip back to the native PTY terminal."
+    "description": "Session capsule button label to flip back to the native PTY terminal."
   },
   "cardStatusWorking": "Working",
   "@cardStatusWorking": {
@@ -15915,13 +15915,18 @@
   "@cardStatusBackground": {
     "description": "Card view status label when the Agent is idle with background tasks still running."
   },
-  "cardWaitingSessionTitle": "Waiting for the first turn",
-  "@cardWaitingSessionTitle": {
-    "description": "Card view empty state title before the Agent produces its first transcript record."
+  "cardNewSessionTitle": "New {agent} conversation",
+  "@cardNewSessionTitle": {
+    "description": "Chat view empty state title before the Agent produces its first message.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
   },
-  "cardWaitingSessionBody": "Send the first prompt in the terminal and the structured card view will sync here automatically.",
-  "@cardWaitingSessionBody": {
-    "description": "Card view empty state body explaining that structured cards sync once the first turn starts."
+  "cardNewSessionFallback": "New conversation",
+  "@cardNewSessionFallback": {
+    "description": "Fallback chat view empty state title when the Agent name is empty."
   },
   "cardWaitingNotice": "Waiting for your approval or input in the terminal",
   "@cardWaitingNotice": {
