@@ -587,10 +587,7 @@ func (d *Daemon) createWorkspaceWithMeta(ctx context.Context, proj store.Project
 		if proj.Kind != "git" {
 			return w, nil, false, rpc.Errorf(rpc.CodeBadRequest, "project %s is not a git repository; pass the repositories to put in the worktree", proj.Name)
 		}
-		w.BaseRef = p.Base
-		if w.BaseRef == "" {
-			w.BaseRef, _ = gitx.CurrentBranch(ctx, proj.Path)
-		}
+		w.BaseRef = gitx.ResolveBaseRef(ctx, proj.Path, p.Base)
 		w.Path = filepath.Join(d.worktreeRoot(), proj.Name, p.Name)
 		if _, err := os.Stat(w.Path); err == nil {
 			return w, nil, false, rpc.Errorf(rpc.CodeConflict, "%s already exists", w.Path)

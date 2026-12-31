@@ -3157,7 +3157,7 @@ func (d *Daemon) workspaceMergeRun(ctx context.Context, p workspaceSel) (any, er
 		}
 		return nil, rpc.Errorf(rpc.CodeConflict, "%s", msg)
 	}
-	if cur, err := gitx.CurrentBranch(ctx, proj.Path); err != nil || cur != w.BaseRef {
+	if cur, ok := gitx.HeadMatchesRef(ctx, proj.Path, w.BaseRef); !ok {
 		return nil, rpc.Errorf(rpc.CodeConflict, "project directory is on branch %s, not %s; switch it before merging", cur, w.BaseRef)
 	}
 	// 未跟踪文件和合入的文件撞名时 git 会拒绝合并，由下面的还原兜底

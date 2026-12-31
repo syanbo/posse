@@ -274,3 +274,111 @@ func TestWorkspaceRmDeleteBranchUnmergedPreservesWorktree(t *testing.T) {
 		t.Fatalf("workspaceRm on branch merged into upstream should succeed: %v", err)
 	}
 }
+
+func TestWorktreeCreatedFromDetachedHEADCanDiffAndMerge(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+	repo := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(repo, "add", "a.txt")
+	git(repo, "commit", "-m", "base")
+	baseSHA := git(repo, "rev-parse", "HEAD")
+	git(repo, "checkout", "--detach", "HEAD")
+
+	proj := store.Project{ID: store.NewID("p_"), Name: "detached-proj", Path: repo, Kind: "git", CreatedAt: time.Now()}
+	if err := d.store.AddProject(proj); err != nil {
+		t.Fatal(err)
+	}
+	w, _, err := d.createWorkspace(ctx, proj, workspaceCreateParams{Name: "wt-detached", Mode: "worktree"})
+	if err != nil {
+		t.Fatalf("createWorkspace: %v", err)
+	}
+	if w.BaseRef != baseSHA {
+		t.Fatalf("w.BaseRef = %q, want resolved SHA %q", w.BaseRef, baseSHA)
+	}
+
+	if err := os.WriteFile(filepath.Join(w.Path, "feat.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(w.Path, "add", "feat.txt")
+	git(w.Path, "commit", "-m", "add feat")
+
+	diffRaw, _ := json.Marshal(map[string]any{"workspace": w.ID})
+	diffAny, err := d.workspaceDiff(ctx, diffRaw)
+	if err != nil {
+		t.Fatalf("workspaceDiff: %v", err)
+	}
+	diffRes := diffAny.(workspaceDiffResult)
+	if diffRes.Commits != 1 || diffRes.Files != 1 {
+		t.Fatalf("workspaceDiff = %+v, want 1 commit and 1 file", diffRes)
+	}
+
+	mergeAny, err := d.workspaceMerge(ctx, diffRaw)
+	if err != nil {
+		t.Fatalf("workspaceMerge: %v", err)
+	}
+	merged := mergeAny.(map[string]string)
+	if merged["merged"] != w.Branch || merged["into"] != baseSHA {
+		t.Fatalf("workspaceMerge = %+v", merged)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "feat.txt")); err != nil {
+		t.Fatalf("merged file missing in project dir: %v", err)
+	}
+	if d.scheduleWorktreeHasUnpreservedChanges(ctx, w) {
+		t.Fatal("merged detached-HEAD worktree should be eligible for schedule pruning")
+	}
+
+	// 同源第二个 worktree（基准仍是初始 baseSHA，而主仓游离 HEAD 已前移到合并提交）也应能顺利合入。
+	w2, _, err := d.createWorkspace(ctx, proj, workspaceCreateParams{Name: "wt-detached-2", Mode: "worktree", Base: "@"})
+	if err != nil {
+		t.Fatalf("createWorkspace(wt-detached-2): %v", err)
+	}
+	if w2.BaseRef == "@" || w2.BaseRef == "HEAD" {
+		t.Fatalf("w2.BaseRef = %q, want resolved commit SHA", w2.BaseRef)
+	}
+	if err := os.WriteFile(filepath.Join(w2.Path, "feat2.txt"), []byte("feature 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(w2.Path, "add", "feat2.txt")
+	git(w2.Path, "commit", "-m", "add feat2")
+	if !d.scheduleWorktreeHasUnpreservedChanges(ctx, w2) {
+		t.Fatal("unmerged detached-HEAD worktree must be protected from pruning")
+	}
+	diffRaw2, _ := json.Marshal(map[string]any{"workspace": w2.ID})
+	if _, err := d.workspaceMerge(ctx, diffRaw2); err != nil {
+		t.Fatalf("second workspaceMerge on advanced detached HEAD failed: %v", err)
+	}
+
+	// 若 worktree 基准是本地分支 "main"，主仓游离在同提交上时不得误合入游离 HEAD。
+	git(repo, "checkout", "--detach", "main")
+	wMain, _, err := d.createWorkspace(ctx, proj, workspaceCreateParams{Name: "wt-from-main", Mode: "worktree", Base: "main"})
+	if err != nil {
+		t.Fatalf("createWorkspace(wt-from-main): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wMain.Path, "m.txt"), []byte("m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(wMain.Path, "add", "m.txt")
+	git(wMain.Path, "commit", "-m", "m")
+	diffRawMain, _ := json.Marshal(map[string]any{"workspace": wMain.ID})
+	if _, err := d.workspaceMerge(ctx, diffRawMain); err == nil {
+		t.Fatal("expected merge into local branch BaseRef to fail when project dir is on detached HEAD")
+	}
+}

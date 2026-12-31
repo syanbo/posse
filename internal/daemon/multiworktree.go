@@ -40,10 +40,7 @@ func (d *Daemon) addRepoWorktrees(ctx context.Context, proj store.Project, w *st
 		if slices.ContainsFunc(repos, func(r store.WorkspaceRepo) bool { return r.Path == rel }) {
 			continue
 		}
-		b := base
-		if b == "" {
-			b, _ = gitx.CurrentBranch(ctx, src)
-		}
+		b := gitx.ResolveBaseRef(ctx, src, base)
 		repos = append(repos, store.WorkspaceRepo{Path: rel, Source: src, Base: b})
 	}
 	if len(repos) == 0 {
@@ -349,9 +346,12 @@ func mergeRepos(ctx context.Context, w store.Workspace) (map[string]any, error) 
 		}
 		dir := gitx.CheckedOutAt(ctx, r.Source, r.Base)
 		if dir == "" {
-			cur, _ := gitx.CurrentBranch(ctx, r.Source)
-			problems = append(problems, fmt.Sprintf("repository %s is on branch %s, not %s; switch it before merging", r.Path, cur, r.Base))
-			continue
+			if cur, ok := gitx.HeadMatchesRef(ctx, r.Source, r.Base); ok {
+				dir = r.Source
+			} else {
+				problems = append(problems, fmt.Sprintf("repository %s is on branch %s, not %s; switch it before merging", r.Path, cur, r.Base))
+				continue
+			}
 		}
 		if out, err := gitx.DirtyTracked(ctx, dir); err != nil || out != "" {
 			problems = append(problems, fmt.Sprintf("repository %s has uncommitted changes in %s; commit or stash them first", r.Path, dir))
@@ -359,7 +359,8 @@ func mergeRepos(ctx context.Context, w store.Workspace) (map[string]any, error) 
 		}
 		// 合并会冲突的先挡掉：一个仓库合了、下一个才冲突，就成了只合了一半
 		// 查不了（git 太旧、命令失败）也挡住：不知道会不会冲突就不动手
-		if files, err := gitx.MergeConflicts(ctx, dir, r.Base, w.Branch); err != nil {
+		// 按目标目录实际合入基线 HEAD 预测冲突，避免 detached HEAD 前移后漏检冲突。
+		if files, err := gitx.MergeConflicts(ctx, dir, "HEAD", w.Branch); err != nil {
 			problems = append(problems, fmt.Sprintf("repository %s: %v", r.Path, err))
 			continue
 		} else if len(files) > 0 {

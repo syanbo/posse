@@ -91,6 +91,82 @@ func CurrentBranch(ctx context.Context, dir string) (string, error) {
 	return run(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD")
 }
 
+// ResolveBaseRef 规范化新建 worktree 的基准引用：省略、传入 HEAD/@ 或工作树相对引用时，
+// 优先返回主仓当前分支名（省略/HEAD/@ 且非游离态），否则在主仓解析为具体提交 SHA，
+// 避免在 worktree 里存成相对引用导致 diff/merge 与自身比较恒为 0 或偏移。
+func ResolveBaseRef(ctx context.Context, repo, base string) string {
+	b := strings.TrimSpace(base)
+	if b == "" || b == "HEAD" || b == "@" {
+		if cur, err := CurrentBranch(ctx, repo); err == nil && cur != "" && cur != "HEAD" {
+			return cur
+		}
+		if sha, err := run(ctx, repo, "rev-parse", "--verify", "HEAD"); err == nil && sha != "" {
+			return sha
+		}
+		return b
+	}
+	if isWorktreeRelativeRef(b) {
+		if sha, err := run(ctx, repo, "rev-parse", "--verify", "--quiet", "--end-of-options", b+"^{commit}"); err == nil && sha != "" {
+			return sha
+		}
+	}
+	return b
+}
+
+func isWorktreeRelativeRef(ref string) bool {
+	if ref == "FETCH_HEAD" || ref == "ORIG_HEAD" || ref == "MERGE_HEAD" {
+		return true
+	}
+	if strings.HasPrefix(ref, "HEAD~") || strings.HasPrefix(ref, "HEAD^") ||
+		strings.HasPrefix(ref, "@~") || strings.HasPrefix(ref, "@^") ||
+		strings.Contains(ref, "@{") {
+		return true
+	}
+	return false
+}
+
+// HeadMatchesRef 报告 dir 当前是否正位于可合入 baseRef 的状态：
+//   - 若 dir 检出了分支，必须精确匹配 baseRef；
+//   - 若 dir 处于 detached HEAD，则 baseRef 不得是本地分支名（防误合入游离 HEAD 而不推进目标分支），
+//     且 baseRef 提交必须是当前游离 HEAD（或其祖先，支持同源多个 worktree 连续合入）。
+func HeadMatchesRef(ctx context.Context, dir, baseRef string) (string, bool) {
+	cur, err := CurrentBranch(ctx, dir)
+	if err != nil {
+		return "", false
+	}
+	if cur != "HEAD" {
+		return cur, cur == baseRef
+	}
+	headSHA, err := run(ctx, dir, "rev-parse", "--verify", "HEAD")
+	if err != nil || headSHA == "" {
+		return cur, false
+	}
+	if baseRef == "" || baseRef == "HEAD" || baseRef == "@" || BranchExists(ctx, dir, baseRef) {
+		return "detached HEAD (" + shortSHA(headSHA) + ")", false
+	}
+	if headSHA == baseRef {
+		return headSHA, true
+	}
+	targetSHA, err := run(ctx, dir, "rev-parse", "--verify", "--quiet", "--end-of-options", baseRef+"^{commit}")
+	if err != nil || targetSHA == "" {
+		return "detached HEAD (" + shortSHA(headSHA) + ")", false
+	}
+	if targetSHA == headSHA {
+		return headSHA, true
+	}
+	if _, err := run(ctx, dir, "merge-base", "--is-ancestor", targetSHA, headSHA); err == nil {
+		return headSHA, true
+	}
+	return "detached HEAD (" + shortSHA(headSHA) + ")", false
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
 func BranchExists(ctx context.Context, repo, branch string) bool {
 	_, err := run(ctx, repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	return err == nil

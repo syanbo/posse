@@ -1325,8 +1325,9 @@ func (d *Daemon) scheduleWorktreeHasUnpreservedChanges(ctx context.Context, w st
 	if len(w.Repos) > 0 {
 		for _, r := range w.Repos {
 			dir := repoDir(w.Path, r.Path)
+			rBase := scheduleEffectiveBase(ctx, r.Source, r.Base)
 			if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-				if w.Branch != "" && r.Base != "" && (d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, r.Base) || d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, "HEAD")) {
+				if w.Branch != "" && rBase != "" && (d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, rBase) || d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, "HEAD")) {
 					return true
 				}
 				continue
@@ -1334,13 +1335,13 @@ func (d *Daemon) scheduleWorktreeHasUnpreservedChanges(ctx context.Context, w st
 			if out, err := repoDirty(ctx, w, r); err != nil || strings.TrimSpace(out) != "" {
 				return true
 			}
-			if r.Base == "" {
+			if rBase == "" {
 				return true
 			}
-			if n, err := gitx.UnmergedCommits(ctx, dir, r.Base, "HEAD"); err != nil || n > 0 {
+			if n, err := gitx.UnmergedCommits(ctx, dir, rBase, "HEAD"); err != nil || n > 0 {
 				return true
 			}
-			if w.Branch != "" && (d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, r.Base) || d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, "HEAD")) {
+			if w.Branch != "" && (d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, rBase) || d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, "HEAD")) {
 				return true
 			}
 		}
@@ -1351,12 +1352,7 @@ func (d *Daemon) scheduleWorktreeHasUnpreservedChanges(ctx context.Context, w st
 	if err != nil {
 		return true
 	}
-	base := strings.TrimSpace(w.BaseRef)
-	if base == "" {
-		if cur, cerr := gitx.CurrentBranch(ctx, proj.Path); cerr == nil {
-			base = strings.TrimSpace(cur)
-		}
-	}
+	base := scheduleEffectiveBase(ctx, proj.Path, w.BaseRef)
 	if _, err := os.Stat(w.Path); errors.Is(err, os.ErrNotExist) {
 		if w.Branch != "" && base != "" && (d.branchHasUnmergedCommits(ctx, proj.Path, w.Branch, base) || d.branchHasUnmergedCommits(ctx, proj.Path, w.Branch, "HEAD")) {
 			return true
@@ -1376,6 +1372,18 @@ func (d *Daemon) scheduleWorktreeHasUnpreservedChanges(ctx context.Context, w st
 		return true
 	}
 	return false
+}
+
+func scheduleEffectiveBase(ctx context.Context, src, rawBase string) string {
+	base := gitx.ResolveBaseRef(ctx, src, rawBase)
+	if base != "" && !gitx.BranchExists(ctx, src, base) {
+		if cur, err := gitx.CurrentBranch(ctx, src); err == nil && cur == "HEAD" {
+			if headSHA := gitx.ResolveBaseRef(ctx, src, "HEAD"); headSHA != "" && headSHA != "HEAD" {
+				return headSHA
+			}
+		}
+	}
+	return base
 }
 
 func (d *Daemon) branchHasUnmergedCommits(ctx context.Context, repoPath, branch, base string) bool {
