@@ -137,8 +137,15 @@ func (a *app) historyList(w *workspace, v *filesView, d *fileDoc) {
 		return it.commit.Hash
 	}, func(it historyRow, _ ui.ListRow) {
 		if it.more {
-			b := ui.Box().Key("more").Style(s.Height(sz(30)), s.Padding(0, 16)).Role(ui.RoleButton).Label(L().LogLoadEarlier())
-			b.Children(func() { ui.Text(L().LogLoadEarlier()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent)) })
+			b := ui.Row().Key("more").Style(s.Height(sz(30)), s.Padding(0, 16), s.Gap(6), s.Align(s.Center)).Role(ui.RoleButton).Label(L().LogLoadEarlier())
+			b.Children(func() {
+				if ld.loading {
+					hexSpinner(fsSmall, s.Palette.Accent, L().CommonLoading())
+					ui.Text(L().CommonLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+				} else {
+					ui.Text(L().LogLoadEarlier()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent))
+				}
+			})
 			b.OnClick(func() {
 				if !ld.loading {
 					a.loadLog(v, d, true)
@@ -173,6 +180,11 @@ func (a *app) historyList(w *workspace, v *filesView, d *fileDoc) {
 			list.Focus()
 		})
 		contextMenu(row, func(m *popMenu) { a.commitMenu(m, w, v, d, ci) })
+	}).EstimatedRowHeight(sz(32)).NearEnd(12).EndReached(func(int) {
+		if ld.more && !ld.loading {
+			a.loadLog(v, d, true)
+			a.markDirty()
+		}
 	}).Style(s.Grow(1))
 	list.Focusable()
 	list.TrackScroll(h.ensureList())

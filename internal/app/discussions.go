@@ -643,12 +643,15 @@ type discBoard struct {
 	details map[string]*discDetail // 已打开群聊 Tab 的详情缓存，支撑分屏多群聊同屏查看
 	// reveal 是下一帧要滚进视野的消息（滚过就清掉，revealed 记下最后滚到的那条）；
 	// flash 是跳过去后高亮两秒的消息（搜索结果、关键消息、引用）
-	reveal    string
-	revealed  string
-	revealSeq uint64
-	flash     string
-	flashAt   time.Time
-	older     bool // 正在取更早的一页
+	reveal       string
+	revealed     string
+	revealSeq    uint64
+	flash        string
+	flashAt      time.Time
+	older        bool      // 正在取更早/更新的一页
+	olderErr     string    // 上次翻页失败文案（供顶部悬浮重试胶囊展示）
+	olderErrKey  string    // 归属讨论键，避免跨房间泄漏错误提示
+	olderRetryAt time.Time // 自动预加载失败后的退避截止时间
 
 	// 输入区：当前草稿内嵌，切换后留在 drafts 中。
 	discDraft
@@ -4483,16 +4486,28 @@ func (a *app) pasteDiscImage(png []byte) {
 	}()
 }
 
-// loadPage 取一页消息并按 mode 放进窗口：older 插到前面（停在原来最上面那条），newer 接到后面，
+// loadPage 取一页消息并按 mode 放进窗口：older 插到前面，newer 接到后面，
 // around 整段换成以目标为中心的一页（定位远处的搜索结果、引用、关键消息）。读进来的总数受 discWindow 限制。
 func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
+	a.loadPageWithMode(key, mode, params, jump, true)
+}
+
+func (a *app) loadPageWithMode(key, mode string, params map[string]any, jump string, manual bool) {
 	a = a.windowOwner()
 	q := a.discussionRequest()
 	b := &a.disc
 	if b.d == nil || b.d.key != key || b.older {
 		return
 	}
+	if !manual && !b.olderRetryAt.IsZero() && time.Now().Before(b.olderRetryAt) {
+		return
+	}
+	if manual {
+		b.olderRetryAt = time.Time{}
+	}
 	b.older = true
+	b.olderErr = ""
+	b.olderErrKey = ""
 	params["discussion"], params["limit"] = key, discPage
 	d0 := b.d
 	go func() {
@@ -4533,9 +4548,18 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 			b.older = false
 			d := b.d
 			// 这期间整页换过了（跳到最新、换了讨论、重新打开）：这一页是按旧窗口取的，丢掉
-			if err != nil || !q.current() || q.gen != a.discGen() || d == nil || d != d0 {
+			if !q.current() || q.gen != a.discGen() || d == nil || d != d0 {
 				return
 			}
+			if err != nil {
+				b.olderErr = errtext.Text(err)
+				b.olderErrKey = key
+				b.olderRetryAt = time.Now().Add(chatOlderFailBackoff)
+				return
+			}
+			b.olderErr = ""
+			b.olderErrKey = ""
+			b.olderRetryAt = time.Time{}
 			for _, x := range v.Executions {
 				d.execs[x.ID] = x
 			}
@@ -4586,8 +4610,9 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 				}
 				d.msgs, d.more = append(add, d.msgs...), v.More
 				d.trim(false)
-				// 留在原来看的地方：原来最上面那条滚回视野，不高亮
-				if jump == "" && len(add) > 0 {
+				// 手动点击「加载更早的消息」时沿用原顶行 reveal 锚定；
+				// 自动滚动预加载完全交由 ui.List 原生 v.sync() 按真实首行 anchorKey 零跳动平移，避免 ScrollTo 掐断滚轮惯性。
+				if manual && jump == "" && len(add) > 0 {
 					b.reveal = top
 					b.revealSeq++
 				}
@@ -4623,17 +4648,31 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 	}()
 }
 
-// loadOlder 往前取一页。
+// loadOlder 手动点击往前取一页。
 func (a *app) loadOlder(key string) {
 	if d := a.disc.d; d != nil && d.key == key && len(d.msgs) > 0 {
-		a.loadPage(key, "older", map[string]any{"before": d.msgs[0].Seq}, "")
+		a.loadPageWithMode(key, "older", map[string]any{"before": d.msgs[0].Seq}, "", true)
 	}
 }
 
-// loadNewer 往后取一页（看着更早的一段时）。
+// loadOlderAuto 向上滚动逼近顶部时自动预加载前一页（受失败退避保护、不调 ScrollTo 掐断惯性）。
+func (a *app) loadOlderAuto(key string) {
+	if d := a.disc.d; d != nil && d.key == key && len(d.msgs) > 0 {
+		a.loadPageWithMode(key, "older", map[string]any{"before": d.msgs[0].Seq}, "", false)
+	}
+}
+
+// loadNewer 手动点击往后取一页（看着更早的一段时）。
 func (a *app) loadNewer(key string) {
 	if d := a.disc.d; d != nil && d.key == key && len(d.msgs) > 0 {
-		a.loadPage(key, "newer", map[string]any{"after": d.msgs[len(d.msgs)-1].Seq}, "")
+		a.loadPageWithMode(key, "newer", map[string]any{"after": d.msgs[len(d.msgs)-1].Seq}, "", true)
+	}
+}
+
+// loadNewerAuto 向下滚动逼近历史窗口末尾时自动接续更新的一页。
+func (a *app) loadNewerAuto(key string) {
+	if d := a.disc.d; d != nil && d.key == key && len(d.msgs) > 0 {
+		a.loadPageWithMode(key, "newer", map[string]any{"after": d.msgs[len(d.msgs)-1].Seq}, "", false)
 	}
 }
 

@@ -22,6 +22,14 @@ const (
 	chatPhaseFailed
 )
 
+const (
+	chatPageInitialUnits  = 80
+	chatPageInitialMaxRaw = 800
+	chatPageOlderUnits    = 60
+	chatPageOlderMaxRaw   = 600
+	chatPageFallbackLimit = 60
+)
+
 var (
 	// chatMissGrace 在屏幕上已有消息时容忍瞬时会话/文件读取丢失，避免界面闪白清空。
 	chatMissGrace              = 10 * time.Second
@@ -53,9 +61,11 @@ type chatStoreState struct {
 	EndOffset       int64
 	HasMore         bool
 	LoadingOlder    bool
+	OlderErr        string
 	Generation      int
 	PrependSeq      uint64
 	PrependAnchorID string
+	PrependManual   bool
 	AppendCount     int
 	IncomingMsgs    int // 仅统计真正新追加的外部/助手消息条数（扣减本端乐观对账与原地流式更新）
 
@@ -292,16 +302,28 @@ func (s *chatStore) SyncSession(sessionID string) {
 	}
 }
 
-// LoadOlder 向上翻取一页更早的历史消息，自带 Generation 校验、锚点记录与 3s 失败退避。
+// LoadOlder 自动向上预加载一页更早的历史消息，自带 Generation 校验与 3s 失败退避。
 func (s *chatStore) LoadOlder() {
+	s.loadOlder(false)
+}
+
+// LoadOlderManual 响应用户显式点击加载/重试，清除退避计时立即拉取并在完成后柔滑揭示新前插内容。
+func (s *chatStore) LoadOlderManual() {
+	s.loadOlder(true)
+}
+
+func (s *chatStore) loadOlder(manual bool) {
 	s.mu.Lock()
 	if s.closed || !s.state.HasMore || s.state.LoadingOlder || s.state.LegacyFallback || s.state.BeforeOffset <= 0 {
 		s.mu.Unlock()
 		return
 	}
-	if !s.olderRetryAt.IsZero() && time.Now().Before(s.olderRetryAt) {
+	if !manual && !s.olderRetryAt.IsZero() && time.Now().Before(s.olderRetryAt) {
 		s.mu.Unlock()
 		return
+	}
+	if manual {
+		s.olderRetryAt = time.Time{}
 	}
 	before := s.state.BeforeOffset
 	gen := s.generation
@@ -316,23 +338,38 @@ func (s *chatStore) LoadOlder() {
 	if c == nil {
 		return
 	}
-	s.set(func(st *chatStoreState) { st.LoadingOlder = true })
+	s.set(func(st *chatStoreState) {
+		st.LoadingOlder = true
+		st.OlderErr = ""
+	})
 
 	go func() {
 		ctx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
 		defer cancel()
 		page, err := c.SessionChatPage(ctx, rpc.SessionChatPageParams{
-			Terminal: s.termID,
-			Before:   before,
-			Limit:    60,
+			Terminal:  s.termID,
+			Before:    before,
+			Limit:     chatPageFallbackLimit,
+			Units:     chatPageOlderUnits,
+			MaxRaw:    chatPageOlderMaxRaw,
+			AlignTurn: true,
 		})
 		if err != nil || page.Unavailable != nil {
+			errMsg := ""
+			if err != nil {
+				errMsg = err.Error()
+			} else if page.Unavailable != nil {
+				errMsg = page.Unavailable.Message
+			}
 			s.mu.Lock()
 			s.olderRetryAt = time.Now().Add(chatOlderFailBackoff)
 			closed := s.closed
 			s.mu.Unlock()
 			if !closed {
-				s.set(func(st *chatStoreState) { st.LoadingOlder = false })
+				s.set(func(st *chatStoreState) {
+					st.LoadingOlder = false
+					st.OlderErr = errMsg
+				})
 			}
 			return
 		}
@@ -342,6 +379,7 @@ func (s *chatStore) LoadOlder() {
 				return
 			}
 			s.olderRetryAt = time.Time{}
+			st.OlderErr = ""
 			anchorID := ""
 			if len(st.Messages) > 0 {
 				anchorID = st.Messages[0].ID
@@ -354,6 +392,7 @@ func (s *chatStore) LoadOlder() {
 			}
 			if len(fresh) > 0 {
 				st.PrependAnchorID = anchorID
+				st.PrependManual = manual
 				st.PrependSeq++
 			}
 			merged := append(fresh, st.Messages...)
@@ -503,7 +542,13 @@ func (s *chatStore) loadLatest(ctx context.Context) (loaded bool, fallback bool)
 		return false, false
 	}
 	s.mu.Lock()
-	params := rpc.SessionChatPageParams{Terminal: s.termID, Limit: 60}
+	params := rpc.SessionChatPageParams{
+		Terminal:  s.termID,
+		Limit:     chatPageFallbackLimit,
+		Units:     chatPageInitialUnits,
+		MaxRaw:    chatPageInitialMaxRaw,
+		AlignTurn: true,
+	}
 	if !s.mustReplace && len(s.state.Messages) > 0 && s.state.EndOffset > 0 {
 		params.Since = s.state.EndOffset
 	}
@@ -565,6 +610,7 @@ func (s *chatStore) loadLatest(ctx context.Context) (loaded bool, fallback bool)
 			st.BeforeOffset = 0
 			st.EndOffset = 0
 			st.HasMore = false
+			st.OlderErr = ""
 			st.Todos = nil
 			st.Permissions = nil
 			s.clearSendingLocked(st)
@@ -601,6 +647,7 @@ func (s *chatStore) loadLatest(ctx context.Context) (loaded bool, fallback bool)
 			st.BeforeOffset = page.BeforeOffset
 			st.EndOffset = page.EndOffset
 			st.HasMore = page.HasMore
+			st.OlderErr = ""
 			s.generation++
 			s.mustReplace = false
 		} else {
@@ -660,7 +707,10 @@ func (s *chatStore) follow(ctx context.Context) chatFollowResult {
 		Terminal:  s.termID,
 		From:      from,
 		SessionID: sid,
-		Limit:     60,
+		Limit:     chatPageFallbackLimit,
+		Units:     chatPageInitialUnits,
+		MaxRaw:    chatPageInitialMaxRaw,
+		AlignTurn: true,
 	})
 	dialCancel()
 	if err != nil {
@@ -721,6 +771,7 @@ func (s *chatStore) follow(ctx context.Context) chatFollowResult {
 				st.BeforeOffset = frame.BeforeOffset
 				st.EndOffset = frame.EndOffset
 				st.HasMore = frame.HasMore
+				st.OlderErr = ""
 				st.Phase = chatPhaseReady
 				st.UnavailableCode = ""
 				st.ErrorMsg = ""

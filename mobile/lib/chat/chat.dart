@@ -98,6 +98,8 @@ class _ChatScreenState extends State<ChatScreen> {
   var _perm = const LivePermission();
   var _sending = false;
   var _loadingEarlier = false;
+  var _earlierFailed = false;
+  DateTime? _earlierRetryAt;
 
   /// 正在上传的图片：第几张、共几张、这一张传了多少。没在传时为空。
   (int, int, double)? _upload;
@@ -491,6 +493,9 @@ class _ChatScreenState extends State<ChatScreen> {
         'sessionId': tab.sessionId,
         if (tab.transcriptPath != null) 'transcriptPath': tab.transcriptPath,
         'limit': 40,
+        'units': 80,
+        'maxRaw': 800,
+        'alignTurn': true,
         'subscriptionId': subId,
         'capabilities': {'transcriptPending': 1},
       });
@@ -658,7 +663,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _statusText.value = null;
     _draftText.value = null;
     _draftBase = '';
-    _newBelow = _stick = _loadingEarlier = false;
+    _newBelow = _stick = _loadingEarlier = _earlierFailed = false;
+    _earlierRetryAt = null;
     _sending = _submissions.containsKey(_session);
     _upload = _attach = null;
     _attachRuns = 0;
@@ -687,7 +693,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  Future<void> _loadEarlier() async {
+  Future<void> _loadEarlier({bool manual = false}) async {
     final before = _window.beforeOffset;
     if (_loadingEarlier ||
         !_window.hasMore ||
@@ -695,8 +701,19 @@ class _ChatScreenState extends State<ChatScreen> {
         !tab.eligible) {
       return;
     }
+    if (!manual &&
+        _earlierRetryAt != null &&
+        DateTime.now().isBefore(_earlierRetryAt!)) {
+      return;
+    }
+    if (manual) {
+      _earlierRetryAt = null;
+    }
     final epoch = _sessionEpoch;
-    setState(() => _loadingEarlier = true);
+    setState(() {
+      _loadingEarlier = true;
+      _earlierFailed = false;
+    });
     try {
       final current = _rpc;
       if (current == null) return;
@@ -705,6 +722,9 @@ class _ChatScreenState extends State<ChatScreen> {
         'sessionId': tab.sessionId,
         if (tab.transcriptPath != null) 'transcriptPath': tab.transcriptPath,
         'limit': 40,
+        'units': 60,
+        'maxRaw': 600,
+        'alignTurn': true,
         'beforeOffset': before,
       });
       if (!_isCurrent(epoch) || !identical(current, _rpc)) return;
@@ -713,12 +733,18 @@ class _ChatScreenState extends State<ChatScreen> {
       final tail = _tail();
       _window.applyOlderPage(page);
       _windowVersion++;
+      _earlierFailed = false;
+      _earlierRetryAt = null;
       _anchor(tail);
       setState(() {});
       if (_window.messages.length > beforeCount) _loadEarlierIfAtTop();
     } catch (error) {
       if (_isCurrent(epoch)) {
-        setState(() => _notice = friendlyError(error, context.l10n));
+        _earlierRetryAt = DateTime.now().add(const Duration(seconds: 3));
+        setState(() {
+          _earlierFailed = true;
+          _notice = friendlyError(error, context.l10n);
+        });
       }
     } finally {
       if (_isCurrent(epoch)) setState(() => _loadingEarlier = false);
@@ -1586,7 +1612,11 @@ class _ChatScreenState extends State<ChatScreen> {
         agent: tab.agent,
       );
     }
-    return EarlierRow(loading: _loadingEarlier, onLoad: _loadEarlier);
+    return EarlierRow(
+      loading: _loadingEarlier,
+      failed: _earlierFailed,
+      onLoad: () => unawaited(_loadEarlier(manual: true)),
+    );
   }
 
   ScrollPhysics _listPhysics(BuildContext context) {

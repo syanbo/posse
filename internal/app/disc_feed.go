@@ -17,6 +17,13 @@ import (
 	"posse/locales"
 )
 
+const (
+	discChatEstimatedRowH = 140
+	discAutoLoadOlderPx   = 400
+	discAutoLoadOlderRows = 4
+	discStreamTopPad      = 32
+)
+
 type discScrollCmd struct {
 	seq         uint64
 	holdPlace   bool
@@ -45,6 +52,8 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 	const inset = discContentInset - discMessagePadX
 
 	olderSig := ui.NewSignal(b.older)
+	olderErrSig := ui.NewSignal("")
+	moreSig := ui.NewSignal(d.more)
 	flashSig := ui.NewSignal("")
 	flashSel := ui.NewSelector(flashSig)
 	moreAfterSig := ui.NewSignal(d.moreAfter)
@@ -154,9 +163,18 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 			cancelFlashTimer = nil
 		}
 
-		// 2. 分页加载态（仅刷新 older/newer 按钮行）
-		if !initial {
+		// 2. 分页加载态与更早页可用态（仅刷新悬浮胶囊与底部 newer 按钮行，不重建列表与消息行）
+		curOlderErr := ""
+		if b.olderErrKey == d.key {
+			curOlderErr = b.olderErr
+		}
+		if initial {
+			olderErrSig = ui.NewSignal(curOlderErr)
+			moreSig = ui.NewSignal(d.more)
+		} else {
 			olderSig.Set(b.older)
+			olderErrSig.Set(curOlderErr)
+			moreSig.Set(d.more)
 		}
 
 		// 3. 吸底跟随与已读推进
@@ -402,6 +420,33 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				b.view = box.Bounds()
 			}
 		})
+		userScrolledUp := false
+		triggerAutoOlder := func() {
+			if !d.more || b.older || d.listEl == nil || !d.listEl.Valid() {
+				return
+			}
+			if ui.Untrack(s.MaxY) <= 2 {
+				d.holdPlace()
+				d.listEl.HoldPlace()
+			}
+			a.loadOlderAuto(d.key)
+			a.markDiscDirty()
+		}
+		box.OnScroll(func(ev ui.ScrollEvent) bool {
+			if ev.DY < 0 {
+				userScrolledUp = true
+				if d.more && !b.older && d.listEl != nil && d.listEl.Valid() {
+					maxY := ui.Untrack(s.MaxY)
+					y := ui.Untrack(s.Y)
+					if maxY <= 2 || y <= 24 {
+						triggerAutoOlder()
+					}
+				}
+			} else if ev.DY > 0 {
+				userScrolledUp = false
+			}
+			return false
+		})
 		box.Children(func() {
 			ui.DynamicOn(listSlotSig.Get, func(slot discListSlotKey) {
 				if !slot.hasRows {
@@ -448,8 +493,6 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 						// 以行顶 12px 内边距替代 ui.List 统一 Gap(12)，保证同消息内 msg + msg_md 续块 0px 贴合无缝。
 						ui.Box().Style(style.Padding(discFeedRowGap, 0, 0, 0)).Children(func() {
 							switch it.kind {
-							case "older":
-								discLoadPageRowLive("older", m.DiscLoadOlder(), olderSig.Get, func() { a.loadOlder(d.key); a.markDiscDirty() })
 							case "newer":
 								discLoadPageRowLive("newer", m.DiscLoadNewer(), olderSig.Get, func() { a.loadNewer(d.key); a.markDiscDirty() })
 							case "chatter_group":
@@ -463,8 +506,13 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 							}
 						})
 					})
+				}).EstimatedRowHeight(discChatEstimatedRowH).NearEnd(4).EndReached(func(int) {
+					if d.moreAfter && !b.older {
+						a.loadNewerAuto(d.key)
+						a.markDiscDirty()
+					}
 				})
-				listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, inset, 24, inset))
+				listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(discStreamTopPad-discFeedRowGap, inset, 24, inset))
 
 				// 仅消费尚未执行的新命令；listSlotSig 重建列表时不重放历史 revealRow / holdPlace。
 				initCmd := discScrollCmd{revealRow: -1}
@@ -531,15 +579,17 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 						listEl.HoldPlace()
 					}
 					if cmd.revealRow >= 0 {
+						userScrolledUp = false
 						scrollingToEnd = false
 						listEl.ScrollTo(cmd.revealRow, cmd.revealAlign)
 					} else if cmd.scrollEnd && !d.moreAfter {
+						userScrolledUp = false
 						scrollingToEnd = true
 						listEl.ScrollToEnd()
 					}
 				})
 
-				// 独立的滚动状态监听：用 ui.Watch 在非 owned 作用域同步 d.follow、未读气泡与已读序号，
+				// 独立的滚动状态监听：用 ui.Watch 在非 owned 作用域同步 d.follow、未读气泡、已读序号与顶部自动预加载，
 				// 既不触发列表重建，也避免在 Effect 内调用 markDirty 产生 WriteInOwnedScope 违规。
 				type scrollSnap struct {
 					y, my     float32
@@ -549,7 +599,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				ui.Watch(func() scrollSnap {
 					vis := isVisible == nil || isVisible()
 					return scrollSnap{y: s.Y(), my: s.MaxY(), listAtEnd: listEl.AtEnd(), visible: vis}
-				}, func(cur, _ scrollSnap) {
+				}, func(cur, prev scrollSnap) {
 					atBottom := cur.my <= 0 || cur.y >= cur.my-4
 					atEnd := cur.my <= 0 || cur.y >= cur.my-0.5
 					if scrollingToEnd && ((atEnd && cur.listAtEnd) || !atBottom) {
@@ -571,6 +621,124 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 						if b.d != nil && b.d.key == d.key && a.discWindowFocused() {
 							a.markDiscRead(d.key, curTarget)
 						}
+					}
+					if userScrolledUp && cur.y < prev.y && cur.my > 2 && !cur.listAtEnd && d.more && !b.older && listEl.Valid() {
+						first, _ := listEl.Visible()
+						if first <= discAutoLoadOlderRows || cur.y < discAutoLoadOlderPx {
+							triggerAutoOlder()
+						}
+					}
+				})
+			})
+
+			// 顶部悬浮「加载更早的消息 / 加载中 / 重试」胶囊：不占 ui.List 的 rows[0]，保证 v.anchorKey 永锚在真实消息行上。
+			type discOlderKey struct {
+				show    bool
+				loading bool
+				errMsg  string
+				theme   *ui.Theme
+				locale  string
+			}
+			ui.DynamicOn(func() discOlderKey {
+				c := ui.Current()
+				if !listSlotSig.Get().hasRows {
+					return discOlderKey{theme: currentTheme(c), locale: c.Locale()}
+				}
+				loading := olderSig.Get()
+				errMsg := olderErrSig.Get()
+				more := moreSig.Get()
+				if !more && !loading && errMsg == "" {
+					return discOlderKey{theme: currentTheme(c), locale: c.Locale()}
+				}
+				y, my := s.Y(), s.MaxY()
+				nearTop := my <= 2 || y <= 24
+				nearErr := my <= 2 || y <= discAutoLoadOlderPx
+				if !nearErr && d.listEl != nil && d.listEl.Valid() {
+					first, _ := d.listEl.Visible()
+					nearErr = first <= discAutoLoadOlderRows
+				}
+				return discOlderKey{
+					show:    loading || (errMsg != "" && nearErr) || (more && nearTop),
+					loading: loading,
+					errMsg:  errMsg,
+					theme:   currentTheme(c),
+					locale:  c.Locale(),
+				}
+			}, func(k discOlderKey) {
+				if !k.show {
+					return
+				}
+				_, p := curPalette()
+				triggerManual := func() {
+					d.holdPlace()
+					if d.listEl != nil && d.listEl.Valid() {
+						d.listEl.HoldPlace()
+					}
+					a.loadOlder(d.key)
+					a.markDiscDirty()
+				}
+				ui.Box().Key("disc-load-older-overlay").Style(
+					style.Position(style.Absolute),
+					style.Top(6),
+					style.Left(0),
+					style.Right(0),
+					style.Align(style.Center),
+				).PassThrough(true).Children(func() {
+					h := sz(24)
+					switch {
+					case k.loading:
+						pill := ui.Row().Key("disc-load-older-loading").Style(
+							style.Height(h),
+							style.Padding(0, 12),
+							style.Gap(6),
+							style.Radius(full(h)),
+							style.Background(p.raised),
+							style.BorderWidth(hairline),
+							style.BorderColor(p.line),
+							style.Align(style.Center),
+						)
+						elevFloat(pill)
+						pill.Children(func() {
+							hexSpinner(fsSmall, style.Palette.Accent, m.CommonLoading())
+							smallText(m.CommonLoading(), style.Palette.TextMuted, style.SingleLine(true))
+						})
+					case k.errMsg != "":
+						btn := ui.Row().Key("disc-load-older-retry").Style(
+							style.Height(h),
+							style.Padding(0, 12),
+							style.Gap(6),
+							style.Radius(full(h)),
+							style.Background(p.raised),
+							style.BorderWidth(hairline),
+							style.BorderColor(p.line),
+							style.Hover(style.Background(p.wash)),
+							hoverColorTransition,
+							style.Align(style.Center),
+						).Role(ui.RoleButton).Label(m.CommonRetry()).Tooltip(k.errMsg)
+						elevFloat(btn)
+						btn.Children(func() {
+							styledIcon(iconRefresh, fsSmall, style.Palette.Danger)
+							smallText(m.CommonRetry(), style.Palette.Danger, style.SingleLine(true))
+						})
+						pressable(btn).OnClick(triggerManual)
+					default:
+						btn := ui.Row().Key("older").Style(
+							style.Height(h),
+							style.Padding(0, 12),
+							style.Gap(4),
+							style.Radius(full(h)),
+							style.Background(p.raised),
+							style.BorderWidth(hairline),
+							style.BorderColor(p.line),
+							style.Hover(style.Background(p.wash)),
+							hoverColorTransition,
+							style.Align(style.Center),
+						).Role(ui.RoleButton).Label(m.DiscLoadOlder())
+						elevFloat(btn)
+						btn.Children(func() {
+							smallText(m.DiscLoadOlder(), style.Palette.TextMuted, style.SingleLine(true))
+						})
+						pressable(btn).OnClick(triggerManual)
 					}
 				})
 			})

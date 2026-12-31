@@ -29,12 +29,15 @@ const (
 // SessionChatPageParams 请求一页会话历史：
 // - Before > 0：向前翻更早的旧页；
 // - Since > 0（且 Before <= 0）：尝试从偏移 Since 增量追平，不可追平时回退整页最新消息；
-// - 都 <= 0：取最新一页（默认 limit=60）。
+// - 都 <= 0：取最新一页（Units > 0 时按可见单元预算与轮次边界截取，否则按 Limit 原始条数截取）。
 type SessionChatPageParams struct {
-	Terminal string `json:"terminal"`
-	Before   int64  `json:"before,omitempty"`
-	Since    int64  `json:"since,omitempty"`
-	Limit    int    `json:"limit,omitempty"`
+	Terminal  string `json:"terminal"`
+	Before    int64  `json:"before,omitempty"`
+	Since     int64  `json:"since,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Units     int    `json:"units,omitempty"`
+	MaxRaw    int    `json:"maxRaw,omitempty"`
+	AlignTurn bool   `json:"alignTurn,omitempty"`
 }
 
 // SessionChatUnavailable 描述会话暂时无法以结构化对话流展示的原因。
@@ -63,6 +66,9 @@ type SessionChatSubscribeParams struct {
 	From      int64            `json:"from,omitempty"`
 	SessionID string           `json:"sessionId,omitempty"`
 	Limit     int              `json:"limit,omitempty"`
+	Units     int              `json:"units,omitempty"`
+	MaxRaw    int              `json:"maxRaw,omitempty"`
+	AlignTurn bool             `json:"alignTurn,omitempty"`
 	Desktop   *DesktopIdentity `json:"desktop,omitempty"`
 }
 

@@ -1,11 +1,16 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/rpc"
@@ -177,7 +182,7 @@ func TestDiscussionScrollReturnsToBottom(t *testing.T) {
 	}
 }
 
-// 滚到顶上点「加载更早的消息」：新的一页接在前面，原来最上面那条留在视野里，不跳到底部。
+// 向上滚动逼近顶部时自动预加载更早一页：新的一页无缝前插，原来视野内的消息不跳底也不重建。
 func TestDiscussionScrollLoadOlderKeepsAnchor(t *testing.T) {
 	a, tt, x, y := scrollTester(t, map[string]rpc.Handler{"discussion.show": msgPages(200)})
 	s := a.disc.d.scrollState()
@@ -189,16 +194,14 @@ func TestDiscussionScrollLoadOlderKeepsAnchor(t *testing.T) {
 	}
 	a.markDirty()
 	settle(tt)
+	// 持续上滚逼近顶部，自动预加载应无缝触发，无需手动点击「加载更早的消息」
 	for range 20 {
-		tt.Scroll(ui.Point{X: x, Y: y}, 0, -1000)
+		tt.Scroll(ui.Point{X: x, Y: y}, 0, -600)
 		tt.Frame()
-	}
-	settle(tt)
-	if s.Y() != 0 || a.disc.d.follow {
-		t.Fatalf("not at the top: Y=%v follow=%v", s.Y(), a.disc.d.follow)
-	}
-	if err := tt.Click("加载更早的消息"); err != nil {
-		t.Fatalf("load older not reachable: %v", err)
+		a.runPending()
+		if a.disc.older || a.disc.d.msgs[0].Seq < 141 {
+			break
+		}
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && (a.disc.older || a.disc.d.msgs[0].Seq == 141) {
@@ -208,14 +211,13 @@ func TestDiscussionScrollLoadOlderKeepsAnchor(t *testing.T) {
 	}
 	settle(tt)
 	if a.disc.d.msgs[0].Seq >= 141 {
-		t.Fatalf("older page not loaded: first %d", a.disc.d.msgs[0].Seq)
+		t.Fatalf("older page not auto-loaded on upward scroll: first %d", a.disc.d.msgs[0].Seq)
 	}
 	if a.disc.d.follow || s.Y() >= s.MaxY()-4 {
 		t.Fatalf("jumped to the bottom after loading older: Y=%v MaxY=%v", s.Y(), s.MaxY())
 	}
-	r, ok := tt.Find("scroll message 1")
-	if !ok || r.Y < 0 || r.Y > 800 {
-		t.Fatalf("previous top message not kept in view: %+v %v", r, ok)
+	if s.Y() <= 0 {
+		t.Fatalf("expected non-zero shifted Y keeping viewport anchor after prepend, got Y=%v", s.Y())
 	}
 }
 
@@ -366,5 +368,138 @@ func TestDiscussionMessagesVirtualized(t *testing.T) {
 	if !d.follow || s.Y() < s.MaxY()-0.5 || !tt.HasText("底部终结锚点") || tt.HasText("1 条新消息") {
 		t.Fatalf("new-message pill stopped halfway on tall unmeasured reply: Y=%v MaxY=%v follow=%v hasTail=%v hasPill=%v",
 			s.Y(), s.MaxY(), d.follow, tt.HasText("底部终结锚点"), tt.HasText("1 条新消息"))
+	}
+}
+
+// TestDiscussionAutoPreloadOlderNewerAndRetry 验证讨论流三项增强：
+// 1. 向上滚动预加载失败时浮出「重试」胶囊并遵守退避，不反复刷请求；手动点击「重试」立刻清退避并成功前插；
+// 2. 处于历史窗口（moreAfter=true）时，向下滚动逼近末尾经 NearEnd/EndReached 自动加载更新的一页。
+func TestDiscussionAutoPreloadOlderNewerAndRetry(t *testing.T) {
+	prevBackoff := chatOlderFailBackoff
+	chatOlderFailBackoff = 5 * time.Second
+	t.Cleanup(func() { chatOlderFailBackoff = prevBackoff })
+
+	var olderCalls, newerCalls atomic.Int32
+	var failOlder atomic.Bool
+	failOlder.Store(true)
+
+	handler := func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		v := discView{
+			Discussion: discSummary{Key: p["discussion"].(string), Status: "active"},
+			Live:       map[string]string{},
+		}
+		if b, ok := p["before"].(float64); ok && b > 0 {
+			olderCalls.Add(1)
+			if failOlder.Load() {
+				return nil, errors.New("boom older")
+			}
+			before := int64(b)
+			from := max(int64(1), before-20)
+			for i := from; i < before; i++ {
+				v.Messages = append(v.Messages, discMessage{
+					ID: fmt.Sprintf("m%d", i), Seq: i, Kind: "user",
+					Body: fmt.Sprintf("older msg %d", i), CreatedAt: time.Now(),
+				})
+			}
+			v.More = from > 1
+			return v, nil
+		}
+		if af, ok := p["after"].(float64); ok && af > 0 {
+			newerCalls.Add(1)
+			after := int64(af)
+			for i := after + 1; i <= after+10; i++ {
+				v.Messages = append(v.Messages, discMessage{
+					ID: fmt.Sprintf("m%d", i), Seq: i, Kind: "user",
+					Body: fmt.Sprintf("newer msg %d", i), CreatedAt: time.Now(),
+				})
+			}
+			v.MoreAfter = false
+			return v, nil
+		}
+		return v, nil
+	}
+
+	a, tt, x, y := scrollTester(t, map[string]rpc.Handler{"discussion.show": handler})
+	d := a.disc.d
+	for i := range d.msgs {
+		m := &d.msgs[i]
+		m.Seq += 100
+		m.ID = fmt.Sprintf("m%d", m.Seq)
+		m.Body = fmt.Sprintf("mid msg %d", m.Seq)
+	}
+	d.info.MsgSeq = 170
+	d.more, d.moreAfter = true, true
+	a.markDirty()
+	settle(tt)
+
+	// 1. 向上滚动触发自动预加载并遭遇失败：展示「重试」胶囊，且退避期内再滚不重复发 RPC
+	for range 20 {
+		tt.Scroll(ui.Point{X: x, Y: y}, 0, -600)
+		tt.Frame()
+		a.runPending()
+		if olderCalls.Load() > 0 && !a.disc.older {
+			break
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && (a.disc.older || olderCalls.Load() == 0) {
+		a.runPending()
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	settle(tt)
+	if olderCalls.Load() != 1 {
+		t.Fatalf("expected 1 failed auto loadOlder call, got %d", olderCalls.Load())
+	}
+	if !tt.HasText(L().CommonRetry()) {
+		t.Fatalf("expected floating Retry pill after loadOlder failure; texts=%v", tt.Texts())
+	}
+	// 退避期内再次上滚不应重发
+	tt.Scroll(ui.Point{X: x, Y: y}, 0, -200)
+	settle(tt)
+	if olderCalls.Load() != 1 {
+		t.Fatalf("expected backoff to suppress auto retry, got %d calls", olderCalls.Load())
+	}
+	// 手动点击「重试」立刻清退避并成功加载旧页
+	failOlder.Store(false)
+	if err := tt.Click(L().CommonRetry()); err != nil {
+		t.Fatalf("click Retry pill: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && (a.disc.older || d.msgs[0].Seq >= 101) {
+		a.runPending()
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	settle(tt)
+	if olderCalls.Load() != 2 || d.msgs[0].Seq != 81 {
+		t.Fatalf("manual Retry did not load older page: calls=%d firstSeq=%d", olderCalls.Load(), d.msgs[0].Seq)
+	}
+
+	// 2. 跳到列表近底后向下滚，触发 NearEnd/EndReached 自动加载 newer 页
+	d.holdPlace()
+	d.listEl.HoldPlace()
+	d.listEl.ScrollTo(len(d.msgs)-10, style.Start)
+	settle(tt)
+	for range 12 {
+		tt.Scroll(ui.Point{X: x, Y: y}, 0, 400)
+		tt.Frame()
+		a.runPending()
+		if newerCalls.Load() > 0 && !a.disc.older {
+			break
+		}
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && (a.disc.older || d.moreAfter) {
+		a.runPending()
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	settle(tt)
+	if newerCalls.Load() == 0 || d.moreAfter || d.msgs[len(d.msgs)-1].Seq != 170 {
+		t.Fatalf("downward scroll did not auto-load newer page: calls=%d moreAfter=%v lastSeq=%d",
+			newerCalls.Load(), d.moreAfter, d.msgs[len(d.msgs)-1].Seq)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/rpc"
@@ -56,7 +57,7 @@ func TestDiscListPersistsAcrossLoadOlderAndPreparsesMarkdown(t *testing.T) {
 		return v, nil
 	}
 
-	a, tt, x, y := scrollTester(t, map[string]rpc.Handler{"discussion.show": olderHandler})
+	a, tt, _, _ := scrollTester(t, map[string]rpc.Handler{"discussion.show": olderHandler})
 	d := a.disc.d
 	for i := range d.msgs {
 		m := &d.msgs[i]
@@ -68,11 +69,10 @@ func TestDiscListPersistsAcrossLoadOlderAndPreparsesMarkdown(t *testing.T) {
 	a.markDirty()
 	settle(tt)
 
-	// 滚到顶部露出「加载更早的消息」与原首条消息 m141
-	for range 20 {
-		tt.Scroll(ui.Point{X: x, Y: y}, 0, -1000)
-		tt.Frame()
-	}
+	// 跳到顶部露出悬浮「加载更早的消息」按钮与原首条消息 m141（程序化 ScrollTo 不触发滚轮自动预加载，便于独立校验手动点击路径）
+	d.holdPlace()
+	d.listEl.HoldPlace()
+	d.listEl.ScrollTo(0, style.Start)
 	settle(tt)
 	s := d.scrollState()
 	if s.Y() != 0 || d.follow {
@@ -388,11 +388,10 @@ func TestDiscListEmptyFilterDoesNotReplayLoadOlderHoldPlace(t *testing.T) {
 	a.markDirty()
 	settle(tt)
 
-	// 1. 滚到顶部触发一次 loadOlder（加载 1..50 后 d.more=false），在 scrollCmdSig 中留下已消费的 holdPlace + revealRow
-	for range 20 {
-		tt.Scroll(ui.Point{X: x, Y: y}, 0, -1000)
-		tt.Frame()
-	}
+	// 1. 跳到顶部手动点击一次 loadOlder（加载 1..50 后 d.more=false），在 scrollCmdSig 中留下已消费的 holdPlace + revealRow
+	d.holdPlace()
+	d.listEl.HoldPlace()
+	d.listEl.ScrollTo(0, style.Start)
 	settle(tt)
 	if err := tt.Click(L().DiscLoadOlder()); err != nil {
 		t.Fatalf("click load older: %v", err)

@@ -22,6 +22,9 @@ type chatSub struct {
 	SessionID      string `json:"sessionId"`
 	TranscriptPath string `json:"transcriptPath"`
 	Limit          int    `json:"limit"`
+	Units          int    `json:"units"`
+	MaxRaw         int    `json:"maxRaw"`
+	AlignTurn      bool   `json:"alignTurn"`
 	BeforeOffset   int64  `json:"beforeOffset"`
 	SubscriptionID string `json:"subscriptionId"`
 	Capabilities   struct {
@@ -29,12 +32,32 @@ type chatSub struct {
 	} `json:"capabilities"`
 }
 
+func (a chatSub) pageBudget() history.ChatPageBudget {
+	if a.Units <= 0 {
+		return history.ChatPageBudget{}
+	}
+	units := min(a.Units, 240)
+	maxRaw := a.MaxRaw
+	if maxRaw <= 0 {
+		maxRaw = max(units*10, 400)
+	}
+	if maxRaw > 1600 {
+		maxRaw = 1600
+	}
+	return history.ChatPageBudget{
+		Units:     units,
+		StepCap:   history.DefaultChatStepCap,
+		MaxRaw:    maxRaw,
+		AlignTurn: a.AlignTurn,
+	}
+}
+
 func (c *conn) readNativeChat(id string, p json.RawMessage) error {
 	var a chatSub
 	if err := json.Unmarshal(p, &a); err != nil {
 		return errorf("invalid_params", "%v", err)
 	}
-	page, err := history.ReadChatTail(a.Agent, a.SessionID, a.TranscriptPath, a.Limit, a.BeforeOffset)
+	page, err := history.ReadChatTailBudget(a.Agent, a.SessionID, a.TranscriptPath, a.Limit, a.BeforeOffset, a.pageBudget())
 	if errors.Is(err, history.ErrChatNotFound) {
 		return errorf("not_found", "transcript not found")
 	}
@@ -90,6 +113,7 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 		SessionID:      a.SessionID,
 		TranscriptPath: a.TranscriptPath,
 		Limit:          a.Limit,
+		Budget:         a.pageBudget(),
 		Poll:           chatPoll,
 		PollMax:        chatPollMax,
 	})

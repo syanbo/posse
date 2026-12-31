@@ -399,6 +399,10 @@ func cursorIDESource(path string) (db, id string, ok bool) {
 // readCursorIDEChat 给手机读一个 IDE 对话。偏移是气泡在对话里的位置（每个气泡占两格：正文和工具调用一条，
 // 工具结果一条），翻页前后一致。
 func readCursorIDEChat(dbPath, id string, limit int, beforeOffset int64) (ChatPage, error) {
+	return readCursorIDEChatBudget(dbPath, id, limit, beforeOffset, ChatPageBudget{})
+}
+
+func readCursorIDEChatBudget(dbPath, id string, limit int, beforeOffset int64, budget ChatPageBudget) (ChatPage, error) {
 	if _, err := os.Stat(dbPath); err != nil {
 		return ChatPage{}, ErrChatNotFound
 	}
@@ -442,6 +446,9 @@ func readCursorIDEChat(dbPath, id string, limit int, beforeOffset int64) (ChatPa
 				Blocks: []ChatBlock{sanitizeBlock(ChatBlock{Type: "tool-result", Output: t.result, CallID: t.id})},
 			})
 		}
+	}
+	if budget.active() {
+		return windowBudget(msgs, budget.normalized(), beforeOffset), nil
 	}
 	if limit <= 0 {
 		limit = 40

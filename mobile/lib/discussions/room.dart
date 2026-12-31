@@ -151,8 +151,15 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   int _scrollGen = 0;
   bool _pointerDown = false;
   bool _userDragging = false;
+  bool _sawUserScroll = false;
+  double _lastScrollPixels = 0;
+  bool _earlierFailed = false;
+  DateTime? _earlierRetryAt;
+  bool _newerFailed = false;
+  DateTime? _newerRetryAt;
 
   bool get _userActive => _pointerDown || _userDragging;
+  bool get _userScrolling => _userDragging || _sawUserScroll;
 
   @override
   void initState() {
@@ -495,6 +502,18 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       setState(() => wasAtBottom = atBottom);
     }
     markReadIfLatest(requireBottom: true);
+    if (!scroll.hasClients) return;
+    final pos = scroll.position;
+    final px = pos.pixels;
+    final prev = _lastScrollPixels;
+    _lastScrollPixels = px;
+    if (!_userScrolling || state.loading) return;
+    // 倒序列表：pixels 增大为向上翻阅更早历史，pixels 减小为向下翻阅更新消息。
+    if (px > prev && state.more && nearEarliest(pos)) {
+      unawaited(earlier());
+    } else if (px < prev && state.moreAfter && px <= earlierThreshold) {
+      unawaited(newer());
+    }
   }
 
   Future<void> poll() async {
@@ -699,21 +718,60 @@ class _DiscussionRoomState extends State<DiscussionRoom>
 
   /// 更早的消息追加在倒序列表尾部（视觉顶部），常规情况不移动偏移；若触发 500 条滑窗尾部裁剪，
   /// 由 [changed] 里的 [chatObserver.standby] 自动按参照行补偿视口。
-  Future<void> earlier() async {
+  Future<void> earlier({bool manual = false}) async {
+    if (state.loading || !state.more) return;
+    if (!manual &&
+        _earlierRetryAt != null &&
+        DateTime.now().isBefore(_earlierRetryAt!)) {
+      return;
+    }
+    if (manual) {
+      _earlierRetryAt = null;
+    }
+    if (_earlierFailed && mounted) {
+      setState(() => _earlierFailed = false);
+    }
     final gen = ++_scrollGen;
     await state.page(before: state.first);
-    if (!mounted || gen != _scrollGen) return;
-    scrolled();
+    if (!mounted) return;
+    if (state.error != null) {
+      _earlierRetryAt = DateTime.now().add(const Duration(seconds: 3));
+      setState(() => _earlierFailed = true);
+      return;
+    }
+    _earlierRetryAt = null;
+    if (_earlierFailed) setState(() => _earlierFailed = false);
+    if (gen == _scrollGen) scrolled();
   }
 
   /// 历史窗口加载更新的一页后，将上一页最后一条消息对齐到视口顶部，避免倒序下直接跳到新 50 条最底跳过中间内容。
-  Future<void> newer() async {
+  Future<void> newer({bool manual = false}) async {
+    if (state.loading || !state.moreAfter) return;
+    if (!manual &&
+        _newerRetryAt != null &&
+        DateTime.now().isBefore(_newerRetryAt!)) {
+      return;
+    }
+    if (manual) {
+      _newerRetryAt = null;
+    }
+    if (_newerFailed && mounted) {
+      setState(() => _newerFailed = false);
+    }
     final gen = ++_scrollGen;
     final anchorId = state.messages.isEmpty
         ? ''
         : discText(state.messages.last, 'id');
     await state.page(after: state.last);
-    if (!mounted || gen != _scrollGen) return;
+    if (!mounted) return;
+    if (state.error != null) {
+      _newerRetryAt = DateTime.now().add(const Duration(seconds: 3));
+      setState(() => _newerFailed = true);
+      return;
+    }
+    _newerRetryAt = null;
+    if (_newerFailed) setState(() => _newerFailed = false);
+    if (gen != _scrollGen) return;
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || gen != _scrollGen || !scroll.hasClients) return;
     if (anchorId.isNotEmpty) {
@@ -2057,8 +2115,10 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                                 _scrollGen++;
                               } else if (n is ScrollEndNotification) {
                                 _userDragging = false;
+                                _sawUserScroll = false;
                               } else if (n is UserScrollNotification &&
                                   n.direction != ScrollDirection.idle) {
+                                _sawUserScroll = true;
                                 _scrollGen++;
                               }
                               return false;
@@ -2105,13 +2165,33 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                                                 DiscFeedItemKind.older =>
                                                   EarlierRow(
                                                     loading: state.loading,
-                                                    onLoad: earlier,
+                                                    failed: _earlierFailed,
+                                                    onLoad: () => unawaited(
+                                                      earlier(manual: true),
+                                                    ),
                                                   ),
                                                 DiscFeedItemKind.newer =>
-                                                  Center(
-                                                    child: TextButton(
-                                                      onPressed: newer,
-                                                      child: Text(l.discLater),
+                                                  SizedBox(
+                                                    height: 44,
+                                                    child: Center(
+                                                      child: state.loading
+                                                          ? const HexSpinner(
+                                                              size: Ic.medium,
+                                                            )
+                                                          : TextButton(
+                                                              onPressed: () =>
+                                                                  unawaited(
+                                                                    newer(
+                                                                      manual:
+                                                                          true,
+                                                                    ),
+                                                                  ),
+                                                              child: Text(
+                                                                _newerFailed
+                                                                    ? l.commonRetry
+                                                                    : l.discLater,
+                                                              ),
+                                                            ),
                                                     ),
                                                   ),
                                                 DiscFeedItemKind.turnDivider =>

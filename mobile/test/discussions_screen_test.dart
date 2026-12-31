@@ -2343,6 +2343,119 @@ void main() {
       await settle(t);
     },
   );
+
+  testWidgets(
+    'scrolling up and down in DiscussionRoom auto-preloads earlier and newer pages',
+    (t) async {
+      t.view.physicalSize = const Size(390, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+
+      final rpc = DiscRpc();
+      final befores = <Object?>[];
+      final afters = <Object?>[];
+      rpc.handler = (method, params) async {
+        if (method != 'discussion.show') return {};
+        if (params['before'] != null) {
+          befores.add(params['before']);
+          return {
+            'discussion': {
+              'key': 'room',
+              'title': 'AutoPage',
+              'rev': 1,
+              'msgSeq': 140,
+            },
+            'messages': [
+              for (var i = 81; i <= 100; i++)
+                {
+                  'id': 'm$i',
+                  'seq': i,
+                  'authorName': 'Reviewer',
+                  'body': 'Earlier page message $i\n\nline 2 for height.',
+                },
+            ],
+            'more': false,
+            'moreAfter': true,
+          };
+        }
+        if (params['after'] != null) {
+          afters.add(params['after']);
+          return {
+            'discussion': {
+              'key': 'room',
+              'title': 'AutoPage',
+              'rev': 1,
+              'msgSeq': 140,
+            },
+            'messages': [
+              for (var i = 121; i <= 140; i++)
+                {
+                  'id': 'm$i',
+                  'seq': i,
+                  'authorName': 'Reviewer',
+                  'body': 'Newer page message $i\n\nline 2 for height.',
+                },
+            ],
+            'more': false,
+            'moreAfter': false,
+          };
+        }
+        return {
+          'discussion': {
+            'key': 'room',
+            'title': 'AutoPage',
+            'rev': 1,
+            'msgSeq': 140,
+          },
+          'messages': [
+            for (var i = 101; i <= 120; i++)
+              {
+                'id': 'm$i',
+                'seq': i,
+                'authorName': 'Reviewer',
+                'body': 'Middle page message $i\n\nline 2 for height.',
+              },
+          ],
+          'more': true,
+          'moreAfter': true,
+        };
+      };
+
+      final model = DiscModel(rpc);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+
+      // 1. 向上拖动逼近顶部自动加载更早页（无需点击按钮）
+      for (var i = 0; i < 12 && befores.isEmpty; i++) {
+        await t.fling(find.byType(ListView), const Offset(0, 800), 2500);
+        await t.pumpAndSettle();
+      }
+      expect(befores, [101]);
+
+      // 2. 向下拖动逼近窗口底部自动加载更新页
+      for (var i = 0; i < 16 && afters.isEmpty; i++) {
+        await t.fling(find.byType(ListView), const Offset(0, -800), 2500);
+        await t.pumpAndSettle();
+      }
+      expect(afters, [120]);
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+      model.dispose();
+    },
+  );
 }
 
 class _WorkerDiscRpc extends DiscRpc {

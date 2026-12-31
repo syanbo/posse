@@ -823,3 +823,131 @@ func TestChatCursorGrokRandomInterleave(t *testing.T) {
 		}
 	}
 }
+
+func TestReadChatTailBudgetToolHeavyAndAlignTurn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "claude-budget.jsonl")
+	var b strings.Builder
+	var allIDs []string
+	// 构造 6 轮工具密集对话：每轮 1 条 user + 10 对 tool_use/tool_result（20 条步骤）+ 1 条 assistant 回复 = 22 条原始消息（仅占 5 可见单元）。
+	for turn := 0; turn < 6; turn++ {
+		uid := fmt.Sprintf("u-%d", turn)
+		allIDs = append(allIDs, uid)
+		fmt.Fprintf(&b, `{"type":"user","uuid":%q,"message":{"content":"prompt %d"}}`+"\n", uid, turn)
+		for step := 0; step < 10; step++ {
+			cid := fmt.Sprintf("call-%d-%d", turn, step)
+			aid := fmt.Sprintf("tc-%d-%d", turn, step)
+			rid := fmt.Sprintf("tr-%d-%d", turn, step)
+			allIDs = append(allIDs, aid, rid)
+			fmt.Fprintf(&b, `{"type":"assistant","uuid":%q,"message":{"content":[{"type":"tool_use","id":%q,"name":"Read","input":{"file_path":"a.go"}}]}}`+"\n", aid, cid)
+			fmt.Fprintf(&b, `{"type":"user","uuid":%q,"message":{"content":[{"type":"tool_result","tool_use_id":%q,"content":"ok"}]}}`+"\n", rid, cid)
+		}
+		ansID := fmt.Sprintf("a-%d", turn)
+		allIDs = append(allIDs, ansID)
+		fmt.Fprintf(&b, `{"type":"assistant","uuid":%q,"message":{"content":[{"type":"text","text":"answer %d"}]}}`+"\n", ansID, turn)
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 每轮 5 可见单元，预算 12 单元 + AlignTurn：
+	// 第 1 页应完整拉取后 3 轮（turn 3、4、5，共 66 条原始消息），而非被 12 条或 60 条腰斩。
+	budget := ChatPageBudget{Units: 12, StepCap: 3, MaxRaw: 200, AlignTurn: true}
+	p1, err := ReadChatTailBudget("claude", "", path, 60, 0, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p1.HasMore || len(p1.Messages) == 0 {
+		t.Fatalf("p1 expected hasMore with messages, got len=%d hasMore=%v", len(p1.Messages), p1.HasMore)
+	}
+	if p1.Messages[0].ID != "u-3" {
+		t.Fatalf("p1 expected turn-aligned start u-3, got %q (len=%d)", p1.Messages[0].ID, len(p1.Messages))
+	}
+	// 继续向前翻页直到读完，拼接所有页必须与全量 ID 严格一一对应（零重叠、零漏项）。
+	pages := [][]ChatMessage{p1.Messages}
+	before := p1.BeforeOffset
+	hasMore := p1.HasMore
+	for guard := 0; hasMore && guard < 10; guard++ {
+		pg, err := ReadChatTailBudget("claude", "", path, 60, before, budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pg.Messages) == 0 {
+			t.Fatal("empty older page while hasMore was true")
+		}
+		if !isUserTurnChatMessage(pg.Messages[0]) {
+			t.Fatalf("older page %d did not align to user turn, first=%+v", guard, pg.Messages[0])
+		}
+		pages = append([][]ChatMessage{pg.Messages}, pages...)
+		before = pg.BeforeOffset
+		hasMore = pg.HasMore
+	}
+	if hasMore {
+		t.Fatal("did not exhaust transcript within 10 pages")
+	}
+	var gotIDs []string
+	for _, pg := range pages {
+		for _, m := range pg {
+			gotIDs = append(gotIDs, m.ID)
+		}
+	}
+	if strings.Join(gotIDs, ",") != strings.Join(allIDs, ",") {
+		t.Fatalf("reconstructed IDs mismatch: got %d want %d", len(gotIDs), len(allIDs))
+	}
+}
+
+func TestWindowBudgetMultiPageContinuityAndMaxRawCap(t *testing.T) {
+	var all []ChatMessage
+	var off int64 = 10
+	for turn := 0; turn < 4; turn++ {
+		all = append(all, ChatMessage{
+			ID:     fmt.Sprintf("u%d", turn),
+			Role:   "user",
+			Blocks: []ChatBlock{{Type: "text", Text: "q"}},
+			Offset: off,
+		})
+		off += 10
+		for i := 0; i < 15; i++ {
+			all = append(all, ChatMessage{
+				ID:     fmt.Sprintf("s%d-%d", turn, i),
+				Role:   "assistant",
+				Blocks: []ChatBlock{{Type: "tool-call", Name: "Read"}},
+				Offset: off,
+			})
+			off += 10
+		}
+		all = append(all, ChatMessage{
+			ID:     fmt.Sprintf("a%d", turn),
+			Role:   "assistant",
+			Blocks: []ChatBlock{{Type: "text", Text: "done"}},
+			Offset: off,
+		})
+		off += 10
+	}
+
+	// 验证 MaxRaw 生效：即使 Units 很大，单页原始消息也不超过 MaxRaw + AlignExtra。
+	budget := ChatPageBudget{Units: 100, StepCap: 3, MaxRaw: 20, AlignTurn: true, AlignExtra: 16}
+	var stitched []ChatMessage
+	var before int64
+	for guard := 0; guard < 10; guard++ {
+		pg := windowBudget(all, budget.normalized(), before)
+		if len(pg.Messages) > budget.MaxRaw+budget.AlignExtra {
+			t.Fatalf("page exceeded MaxRaw+AlignExtra: got %d", len(pg.Messages))
+		}
+		stitched = append(pg.Messages, stitched...)
+		if !pg.HasMore {
+			break
+		}
+		if pg.BeforeOffset <= 0 || (before > 0 && pg.BeforeOffset >= before) {
+			t.Fatalf("non-decreasing beforeOffset: prev=%d cur=%d", before, pg.BeforeOffset)
+		}
+		before = pg.BeforeOffset
+	}
+	if len(stitched) != len(all) {
+		t.Fatalf("stitched len=%d, want %d", len(stitched), len(all))
+	}
+	for i := range all {
+		if stitched[i].ID != all[i].ID {
+			t.Fatalf("mismatch at %d: got %q want %q", i, stitched[i].ID, all[i].ID)
+		}
+	}
+}

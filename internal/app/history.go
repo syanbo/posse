@@ -77,6 +77,8 @@ type historyDetail struct {
 	imageReq uint64
 	// 新版只读结构化对话流状态（全局历史、工作区历史标签、休眠预览共用）
 	chatLoadingOlder         bool
+	chatOlderErr             string
+	chatOlderRetryAt         time.Time
 	chatLoadReq              uint64
 	chatLoadCancel           context.CancelFunc
 	chatPrependSeq           uint64

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/rpc"
@@ -558,11 +559,10 @@ func TestDiscMDChunkContextMenuFlashRevealAndLoadOlder(t *testing.T) {
 		t.Fatalf("flash expiry failed: flash=%q sameList=%v built=%v", a.disc.flash, d.listEl == origList, built)
 	}
 
-	// 4. 滚回顶部触发 loadOlder，验证锚定在原顶行 u_top、已挂载块零重造、后台已预切分 olderLongBody
-	for range 20 {
-		tt.Scroll(ui.Point{X: x, Y: y}, 0, -1000)
-		tt.Frame()
-	}
+	// 4. 跳回顶部手动点击 loadOlder，验证锚定在原顶行 u_top、已挂载块零重造、后台已预切分 olderLongBody
+	d.holdPlace()
+	d.listEl.HoldPlace()
+	d.listEl.ScrollTo(0, style.Start)
 	settle(tt)
 	clear(built)
 

@@ -664,9 +664,14 @@ func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 				return it.commit.Hash
 			}, func(it logListItem, r ui.ListRow) {
 				if it.more {
-					more := ui.Row().Key("more").Style(style.Height(logRowH()), style.Padding(0, 16), style.Align(style.Center)).Role(ui.RoleButton)
+					more := ui.Row().Key("more").Style(style.Height(logRowH()), style.Padding(0, 16), style.Gap(6), style.Align(style.Center)).Role(ui.RoleButton).Label(L().LogLoadEarlier())
 					more.Children(func() {
-						smallText(L().LogLoadEarlier(), style.Palette.Accent)
+						if ld.loading {
+							hexSpinner(fsSmall, style.Palette.Accent, L().CommonLoading())
+							smallText(L().CommonLoading(), style.Palette.TextMuted)
+						} else {
+							smallText(L().LogLoadEarlier(), style.Palette.Accent)
+						}
 					})
 					more.OnClick(func() {
 						if !ld.loading {
@@ -677,7 +682,12 @@ func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 					return
 				}
 				a.logRow(w, v, d, it.commit, r.Index())
-			}).RowHeight(logRowH()).Style(style.Grow(1))
+			}).RowHeight(logRowH()).NearEnd(12).EndReached(func(int) {
+				if ld.more && !ld.loading {
+					a.loadLog(v, d, true)
+					a.markDirty()
+				}
+			}).Style(style.Grow(1))
 			list.Focusable()
 			list.TrackScroll(ld.ensureList())
 			ld.listEl = list.Element

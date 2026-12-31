@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/chat/chat.dart';
 import 'package:posse_mobile/chat/draft.dart';
+import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/workspace/models.dart';
@@ -775,6 +776,110 @@ void main() {
     final req4 = sendParams[3]['requestId'] as String;
     expect(req4, isNot(req3));
   });
+
+  testWidgets('预算参数透传，加载更早页失败后展示重试且退避期内不死循环', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2340);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+
+    final subParams = <Map<String, Object?>>[];
+    final pageParams = <Map<String, Object?>>[];
+    var shouldFail = true;
+    final rpc = _BudgetChatRpc(
+      onSubscribe: (p) => subParams.add(Map<String, Object?>.from(p)),
+      onReadSession: (p) {
+        pageParams.add(Map<String, Object?>.from(p));
+        if (shouldFail) {
+          throw RpcException('internal', 'older page boom');
+        }
+        return {
+          'messages': [text('old-1', 'user', '手动重试后拉回的早期消息。', 0)],
+          'hasMore': false,
+          'beforeOffset': 0,
+        };
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.light),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: ChatScreen(model: FakeModel(rpc), tab: tab),
+      ),
+    );
+    await tester.pump();
+    expect(subParams, hasLength(1));
+    expect(subParams.first['units'], 80);
+    expect(subParams.first['maxRaw'], 800);
+    expect(subParams.first['alignTurn'], isTrue);
+
+    rpc.chat.add({
+      'type': 'snapshot',
+      'messages': [
+        for (var i = 1; i <= 18; i++)
+          text('m$i', i.isEven ? 'assistant' : 'user', para(i), i * 10),
+      ],
+      'hasMore': true,
+      'beforeOffset': 10,
+    });
+    await tester.pumpAndSettle();
+
+    // 上滑进入 480px 预加载区即触发并失败；继续滑到视觉顶部露出「重试」按钮，且退避期内不重复发请求
+    for (var i = 0; i < 12 && pageParams.isEmpty; i++) {
+      await tester.fling(find.byType(ListView), const Offset(0, 1200), 3000);
+      await tester.pumpAndSettle();
+    }
+    expect(pageParams, hasLength(1));
+    expect(pageParams.first['units'], 60);
+    expect(pageParams.first['maxRaw'], 600);
+    expect(pageParams.first['alignTurn'], isTrue);
+
+    for (var i = 0; i < 6 && find.text('重试').evaluate().isEmpty; i++) {
+      await tester.fling(find.byType(ListView), const Offset(0, 1200), 3000);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('重试'), findsOneWidget);
+    expect(pageParams, hasLength(1));
+
+    // 手动点击「重试」立刻清退避并拉回更早页
+    shouldFail = false;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(pageParams, hasLength(2));
+    expect(find.textContaining('手动重试后拉回的早期消息', findRichText: true), findsWidgets);
+  });
+}
+
+class _BudgetChatRpc extends FakeRpc {
+  _BudgetChatRpc({required this.onSubscribe, required this.onReadSession});
+
+  final void Function(Map<String, Object?> params) onSubscribe;
+  final Map<String, Object?> Function(Map<String, Object?> params) onReadSession;
+
+  @override
+  Future<RpcStream> subscribe(
+    String method,
+    Map<String, Object?> params,
+  ) {
+    if (method == 'nativeChat.subscribe') {
+      onSubscribe(params);
+    }
+    return super.subscribe(method, params);
+  }
+
+  @override
+  Future<Map<String, Object?>> call(
+    String method,
+    Map<String, Object?> params, {
+    Duration? timeout,
+  }) async {
+    if (method == 'nativeChat.readSession') {
+      calls.add(method);
+      return onReadSession(params);
+    }
+    return super.call(method, params, timeout: timeout);
+  }
 }
 
 class _RetrySendRpc extends FakeRpc {

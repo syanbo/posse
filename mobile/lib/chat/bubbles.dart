@@ -35,19 +35,25 @@ Widget _mine(BuildContext context, Widget body) {
   );
 }
 
-/// 倒序列表离视觉顶部不到这么远就读更早的一页。
-const earlierThreshold = 120.0;
+/// 倒序列表离视觉顶部不到这么远就提前预加载更早的一页（约 1~1.5 屏缓冲，避免撞顶停顿）。
+const earlierThreshold = 480.0;
 
 /// 倒序列表（偏移 0 是底部）是否已经翻到靠近最早的那头。
 bool nearEarliest(ScrollPosition position) =>
     position.maxScrollExtent - position.pixels <= earlierThreshold;
 
-/// 列表最上面那一行：翻到这里会自动读更早的消息，读着时转圈；没读成（断线）时留个按钮手动再试。
+/// 列表最上面那一行：翻到这里会自动读更早的消息，读着时转圈；没读成（断线）时展示「重试」按钮。
 class EarlierRow extends StatelessWidget {
-  const EarlierRow({super.key, required this.loading, required this.onLoad});
+  const EarlierRow({
+    super.key,
+    required this.loading,
+    required this.onLoad,
+    this.failed = false,
+  });
 
   final bool loading;
   final VoidCallback onLoad;
+  final bool failed;
 
   @override
   Widget build(BuildContext context) {
@@ -62,7 +68,7 @@ class EarlierRow extends StatelessWidget {
                   minimumSize: const Size(0, 30),
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   backgroundColor: Colors.transparent,
-                  foregroundColor: c.muted,
+                  foregroundColor: failed ? c.danger : c.muted,
                   textStyle: const TextStyle(
                     fontFamily: uiFontFamily,
                     fontFamilyFallback: uiFontFallback,
@@ -70,7 +76,11 @@ class EarlierRow extends StatelessWidget {
                   ),
                 ),
                 onPressed: onLoad,
-                child: Text(context.l10n.chatEarlierMessages),
+                child: Text(
+                  failed
+                      ? context.l10n.commonRetry
+                      : context.l10n.chatEarlierMessages,
+                ),
               ),
       ),
     );

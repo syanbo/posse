@@ -21,6 +21,8 @@ import (
 const (
 	sessionChatDefaultLimit = 60
 	sessionChatMaxLimit     = 400
+	sessionChatMaxUnits     = 240
+	sessionChatMaxBudgetRaw = 1600
 	sessionChatPollInterval = 350 * time.Millisecond
 	sessionChatPollMax      = 5 * time.Second
 	sessionChatLiveThrottle = 250 * time.Millisecond
@@ -30,6 +32,27 @@ const (
 	sessionChatStopRetry    = 2500 * time.Millisecond
 	sessionChatStopPoll     = 200 * time.Millisecond
 )
+
+func clampChatPageBudget(units, maxRaw int, alignTurn bool) history.ChatPageBudget {
+	if units <= 0 {
+		return history.ChatPageBudget{}
+	}
+	if units > sessionChatMaxUnits {
+		units = sessionChatMaxUnits
+	}
+	if maxRaw <= 0 {
+		maxRaw = max(units*10, 400)
+	}
+	if maxRaw > sessionChatMaxBudgetRaw {
+		maxRaw = sessionChatMaxBudgetRaw
+	}
+	return history.ChatPageBudget{
+		Units:     units,
+		StepCap:   history.DefaultChatStepCap,
+		MaxRaw:    maxRaw,
+		AlignTurn: alignTurn,
+	}
+}
 
 // terminalChatSessionID 返回终端当前可用于对话流与发送校验的权威会话 ID（与手机端同源）：
 // Antigravity 走前台进程唯一会话锁，其余 Agent 读当前 AgentState.SessionID。
@@ -148,6 +171,7 @@ func (d *Daemon) sessionChatPage(ctx context.Context, raw json.RawMessage) (any,
 	if limit > sessionChatMaxLimit {
 		limit = sessionChatMaxLimit
 	}
+	budget := clampChatPageBudget(p.Units, p.MaxRaw, p.AlignTurn)
 
 	// 若请求携带 since 且未要求翻旧页，优先尝试行首增量追平；不可追平时回退整页最新消息并标记 Replaced=true。
 	if p.Before <= 0 && p.Since > 0 {
@@ -190,7 +214,7 @@ func (d *Daemon) sessionChatPage(ctx context.Context, raw json.RawMessage) (any,
 			}, nil
 		}
 		// 无法按偏移增量追平（例如偏移不对齐、OpenCode/Grok/zst 或 Antigravity 回退）：整页替换。
-		tail, err := history.ReadChatTail(ag, sid, tpath, limit, 0)
+		tail, err := history.ReadChatTailBudget(ag, sid, tpath, limit, 0, budget)
 		if err != nil {
 			return sessionChatPageError(tid, ag, sid, tpath, err), nil
 		}
@@ -207,7 +231,7 @@ func (d *Daemon) sessionChatPage(ctx context.Context, raw json.RawMessage) (any,
 		}, nil
 	}
 
-	page, err := history.ReadChatTail(ag, sid, tpath, limit, p.Before)
+	page, err := history.ReadChatTailBudget(ag, sid, tpath, limit, p.Before, budget)
 	if err != nil {
 		return sessionChatPageError(tid, ag, sid, tpath, err), nil
 	}
@@ -367,6 +391,7 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 	if limit > sessionChatMaxLimit {
 		limit = sessionChatMaxLimit
 	}
+	budget := clampChatPageBudget(p.Units, p.MaxRaw, p.AlignTurn)
 
 	// 客户端若提供了目标 sessionId 且与当前终端实际 sessionId 不一致，立刻通知 session_changed 重载。
 	if p.SessionID != "" && sid != "" && p.SessionID != sid {
@@ -383,6 +408,7 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 		SessionID:      sid,
 		TranscriptPath: tpath,
 		Limit:          limit,
+		Budget:         budget,
 		InitialFrom:    p.From,
 		Poll:           sessionChatPollInterval,
 		PollMax:        sessionChatPollMax,
@@ -556,7 +582,7 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 
 	// 客户端带 From > 0 续接时，Follower 不会重发首帧快照；此处读一次尾部初始化 Drafter 基准与既有 Todos。
 	if p.From > 0 && followedAgent != "" && (followedSID != "" || follower.Path() != "") {
-		if page, err := history.ReadChatTail(followedAgent, followedSID, follower.Path(), limit, 0); err == nil && len(page.Messages) > 0 {
+		if page, err := history.ReadChatTailBudget(followedAgent, followedSID, follower.Path(), limit, 0, budget); err == nil && len(page.Messages) > 0 {
 			if drafter != nil {
 				drafter.Note(page.Messages)
 			}

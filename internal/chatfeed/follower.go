@@ -36,6 +36,7 @@ type Config struct {
 	SessionID      string
 	TranscriptPath string
 	Limit          int
+	Budget         history.ChatPageBudget
 	// InitialFrom > 0 且目标为普通 JSONL 时，若该偏移在文件内且位于行首，
 	// Follower 直接从该偏移续跟增量，避免重复下发客户端已通过分页拉取的消息。
 	InitialFrom int64
@@ -161,7 +162,7 @@ func (f *Follower) tickOpenCode(dbPath string) Result {
 	f.delay = f.cfg.Poll
 	ino := fileInode(fi)
 	if !f.ready || ino != f.inode {
-		page, err := history.ReadChatTail(f.cfg.Agent, f.cfg.SessionID, f.path, f.cfg.Limit, 0)
+		page, err := history.ReadChatTailBudget(f.cfg.Agent, f.cfg.SessionID, f.path, f.cfg.Limit, 0, f.cfg.Budget)
 		if err != nil {
 			if errors.Is(err, history.ErrChatNotFound) {
 				if !f.announced {
@@ -258,7 +259,7 @@ func (f *Follower) tickFile() Result {
 }
 
 func (f *Follower) readFull(fi os.FileInfo, ino uint64) Result {
-	page, err := history.ReadChatTail(f.cfg.Agent, f.cfg.SessionID, f.path, f.cfg.Limit, 0)
+	page, err := history.ReadChatTailBudget(f.cfg.Agent, f.cfg.SessionID, f.path, f.cfg.Limit, 0, f.cfg.Budget)
 	if err != nil {
 		return Result{Kind: KindError, Err: err, Wait: f.cfg.Poll}
 	}

@@ -1162,9 +1162,6 @@ func buildDiscFeedItems(d *discDetail, filter string, expandedChatter map[string
 	// 3. 被门禁重写替代的旧草稿收拢到最终回复气泡顶部折叠区；
 	// 4. 视觉不相邻且未带 Quote 的 reply/question 自动注入可点击的回合归属引用条。
 	out := make([]discListItem, 0, len(entries)*2+2)
-	if d.more {
-		out = append(out, discListItem{kind: "older"})
-	}
 	type silentEntry struct {
 		turnIdx int
 		items   []discListItem

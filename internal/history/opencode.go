@@ -658,6 +658,10 @@ func opencodeRowsToChatMessages(rows []opencodeMsgRow) []ChatMessage {
 }
 
 func readOpenCodeChat(dbPath, sessionID string, limit int, beforeOffset int64) (ChatPage, error) {
+	return readOpenCodeChatBudget(dbPath, sessionID, limit, beforeOffset, ChatPageBudget{})
+}
+
+func readOpenCodeChatBudget(dbPath, sessionID string, limit int, beforeOffset int64, budget ChatPageBudget) (ChatPage, error) {
 	db, err := openSQLiteRO(dbPath, 500)
 	if err != nil {
 		return ChatPage{}, ErrChatNotFound
@@ -675,6 +679,9 @@ func readOpenCodeChat(dbPath, sessionID string, limit int, beforeOffset int64) (
 		return ChatPage{}, nil
 	}
 	msgs := opencodeRowsToChatMessages(rows)
+	if budget.active() {
+		return windowBudget(msgs, budget.normalized(), beforeOffset), nil
+	}
 	if limit <= 0 {
 		limit = 40
 	}

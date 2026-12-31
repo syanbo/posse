@@ -62,14 +62,91 @@ type ChatPage struct {
 	HasMore      bool
 }
 
+const (
+	DefaultChatStepCap    = 3
+	DefaultChatAlignExtra = 64
+)
+
+// ChatPageBudget 按可见对话单元控制翻页体量，避免工具密集轮次一页只返回 1~2 轮或把步骤组切碎在页边界。
+// Units <= 0 时退回按原始消息条数 Limit 截断，保持既有精确条数契约。
+type ChatPageBudget struct {
+	Units      int  // 目标可见单元数（正文消息=1，连续思考/工具步骤段封顶 StepCap）
+	StepCap    int  // 单个连续步骤段计入的最大单元权重，<=0 默认 3
+	MaxRaw     int  // 原始消息安全上限，防超长万步轮次耗尽内存
+	AlignTurn  bool // 到达预算后若页首非 user 消息，继续向前补扫至最近完整 user 轮次起点
+	AlignExtra int  // AlignTurn 允许向前额外补扫的最大原始消息数，<=0 默认 64
+}
+
+func (b ChatPageBudget) active() bool { return b.Units > 0 }
+
+func (b ChatPageBudget) normalized() ChatPageBudget {
+	if b.StepCap <= 0 {
+		b.StepCap = DefaultChatStepCap
+	}
+	if b.MaxRaw <= 0 {
+		b.MaxRaw = max(b.Units*12, 400)
+	}
+	if b.AlignExtra <= 0 {
+		b.AlignExtra = DefaultChatAlignExtra
+	}
+	return b
+}
+
+func isStepOnlyChatMessage(m ChatMessage) bool {
+	if m.Role == "reasoning" || m.Role == "tool" {
+		return true
+	}
+	if len(m.Blocks) == 0 {
+		return false
+	}
+	for _, b := range m.Blocks {
+		switch b.Type {
+		case "reasoning", "tool-call", "tool-result":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isUserTurnChatMessage(m ChatMessage) bool {
+	return m.Role == "user" && !isStepOnlyChatMessage(m)
+}
+
+// ChatVisibleUnits 计算一段正序消息消耗的可见单元数（与 ReadChatTailBudget 口径一致）。
+func ChatVisibleUnits(msgs []ChatMessage, stepCap int) int {
+	if stepCap <= 0 {
+		stepCap = DefaultChatStepCap
+	}
+	units, run := 0, 0
+	for _, m := range msgs {
+		if isStepOnlyChatMessage(m) {
+			if run < stepCap {
+				run++
+				units++
+			}
+			continue
+		}
+		run = 0
+		units++
+	}
+	return units
+}
+
 // ReadChatTail 读会话文件里 beforeOffset 之前的最后 limit 条消息。
 // beforeOffset <= 0 表示从文件末尾开始。path 为空时按 agent 和 sessionID 找文件。
 func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) (ChatPage, error) {
+	return ReadChatTailBudget(agent, sessionID, path, limit, beforeOffset, ChatPageBudget{})
+}
+
+// ReadChatTailBudget 在 ReadChatTail 基础上支持按可见单元预算和完整轮次边界回溯读取；
+// 当 budget.Units <= 0 时行为与 ReadChatTail 完全一致。
+func ReadChatTailBudget(agent, sessionID, path string, limit int, beforeOffset int64, budget ChatPageBudget) (ChatPage, error) {
 	if db, id, ok := cursorIDESource(path); ok {
-		return readCursorIDEChat(db, id, limit, beforeOffset)
+		return readCursorIDEChatBudget(db, id, limit, beforeOffset, budget)
 	}
 	if db, id, ok := OpenCodeSource(path); ok {
-		page, err := readOpenCodeChat(db, id, limit, beforeOffset)
+		page, err := readOpenCodeChatBudget(db, id, limit, beforeOffset, budget)
 		if err == nil && len(page.Messages) > 0 {
 			page.EndOffset = page.Messages[len(page.Messages)-1].Offset + 1
 		}
@@ -80,7 +157,7 @@ func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) 
 		return ChatPage{}, err
 	}
 	if db, id, ok := OpenCodeSource(path); ok {
-		page, err := readOpenCodeChat(db, id, limit, beforeOffset)
+		page, err := readOpenCodeChatBudget(db, id, limit, beforeOffset, budget)
 		if err == nil && len(page.Messages) > 0 {
 			page.EndOffset = page.Messages[len(page.Messages)-1].Offset + 1
 		}
@@ -91,7 +168,7 @@ func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) 
 		limit = 40
 	}
 	if agent == "grok" {
-		return readGrokTail(path, limit, beforeOffset)
+		return readGrokTailBudget(path, limit, beforeOffset, budget)
 	}
 	// 压过的 rollout 整份解开再往回读，偏移按解开后的位置算，翻页前后一致。
 	src, size, err := openScanFile(path, os.Open)
@@ -119,7 +196,7 @@ func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) 
 			agyFloor = step
 		}
 	}
-	msgs, more, err := readBackward(src, end, limit, func(line []byte, off int64) *ChatMessage {
+	decodeFn := func(line []byte, off int64) *ChatMessage {
 		if agent == "antigravity" {
 			if step, ok := antigravityStepIndex(line); ok {
 				// Antigravity 回退时会在文件尾追加较小的 step_index；倒序扫描时跳过已废弃的旧分支。
@@ -131,7 +208,14 @@ func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) 
 			line = full.line(line)
 		}
 		return decodeChatLine(agent, line, off, paged)
-	})
+	}
+	var msgs []ChatMessage
+	var more bool
+	if budget.active() {
+		msgs, more, err = readBackwardBudget(src, end, budget.normalized(), decodeFn)
+	} else {
+		msgs, more, err = readBackward(src, end, limit, decodeFn)
+	}
 	if err != nil {
 		return ChatPage{}, err
 	}
@@ -533,7 +617,143 @@ func readBackward(f io.ReaderAt, end int64, limit int, decode func([]byte, int64
 	return newest, more, nil
 }
 
-func readGrokTail(path string, limit int, beforeOffset int64) (ChatPage, error) {
+// backwardBudgetAcc 按可见单元预算与可选轮次对齐状态机收集倒序解码的消息。
+type backwardBudgetAcc struct {
+	budget       ChatPageBudget
+	newest       []ChatMessage
+	units        int
+	stepRun      int
+	aligning     bool
+	alignCount   int
+	reachedLimit bool
+	more         bool
+}
+
+func (a *backwardBudgetAcc) push(m ChatMessage) (stop bool) {
+	if a.reachedLimit {
+		a.more = true
+		return true
+	}
+	if !a.aligning {
+		step := isStepOnlyChatMessage(m)
+		add := 1
+		if step && a.stepRun >= a.budget.StepCap {
+			add = 0
+		}
+		if len(a.newest) > 0 && (a.units+add > a.budget.Units || len(a.newest) >= a.budget.MaxRaw) {
+			if a.budget.AlignTurn && !isUserTurnChatMessage(a.newest[len(a.newest)-1]) {
+				a.aligning = true
+			} else {
+				a.more = true
+				return true
+			}
+		} else {
+			a.newest = append(a.newest, m)
+			if step {
+				if a.stepRun < a.budget.StepCap {
+					a.stepRun++
+					a.units++
+				}
+			} else {
+				a.stepRun = 0
+				a.units++
+			}
+			return false
+		}
+	}
+	// aligning 阶段：页首尚未对齐到完整 user 轮次，继续向前补扫最多 AlignExtra 条。
+	if a.alignCount >= a.budget.AlignExtra {
+		a.more = true
+		return true
+	}
+	a.newest = append(a.newest, m)
+	a.alignCount++
+	if isUserTurnChatMessage(m) {
+		a.reachedLimit = true
+	}
+	return false
+}
+
+func readBackwardBudget(f io.ReaderAt, end int64, budget ChatPageBudget, decode func([]byte, int64) *ChatMessage) ([]ChatMessage, bool, error) {
+	acc := backwardBudgetAcc{budget: budget}
+	var pending [][]byte
+	pos := end
+	stopped := false
+	for !stopped && pos > 0 {
+		n := int64(chatChunk)
+		if pos < n {
+			n = pos
+		}
+		buf := make([]byte, n)
+		if _, err := f.ReadAt(buf, pos-n); err != nil {
+			return nil, false, err
+		}
+		pos -= n
+		dataOff := pos
+		nl := bytes.IndexByte(buf, '\n')
+		if pos > 0 && nl < 0 {
+			pending = append(pending, buf)
+			continue
+		}
+		size := len(buf)
+		for _, p := range pending {
+			size += len(p)
+		}
+		data := make([]byte, 0, size)
+		data = append(data, buf...)
+		for i := len(pending) - 1; i >= 0; i-- {
+			data = append(data, pending[i]...)
+		}
+		pending = pending[:0]
+		cut := 0
+		if pos > 0 {
+			pending = append(pending, buf[:nl])
+			cut = nl + 1
+		}
+		type piece struct {
+			off int64
+			raw []byte
+		}
+		var lines []piece
+		rest := data[cut:]
+		off := dataOff + int64(cut)
+		for len(rest) > 0 {
+			i := bytes.IndexByte(rest, '\n')
+			raw := rest
+			adv := len(rest)
+			if i >= 0 {
+				raw = rest[:i]
+				adv = i + 1
+				rest = rest[i+1:]
+			} else {
+				rest = nil
+			}
+			lines = append(lines, piece{off, bytes.TrimRight(raw, "\r")})
+			off += int64(adv)
+		}
+		for i := len(lines) - 1; i >= 0; i-- {
+			if m := decode(lines[i].raw, lines[i].off); m != nil {
+				if acc.push(*m) {
+					stopped = true
+					break
+				}
+			}
+		}
+		if pos == 0 {
+			break
+		}
+	}
+	newest := acc.newest
+	for i, j := 0, len(newest)-1; i < j; i, j = i+1, j-1 {
+		newest[i], newest[j] = newest[j], newest[i]
+	}
+	if newest == nil {
+		newest = []ChatMessage{}
+	}
+	return newest, acc.more, nil
+}
+
+func readGrokTailBudget(path string, limit int, beforeOffset int64, budget ChatPageBudget) (ChatPage, error) {
 	body := grokChatFile(path)
 	var msgs []ChatMessage
 	var end int64
@@ -546,7 +766,12 @@ func readGrokTail(path string, limit int, beforeOffset int64) (ChatPage, error) 
 	if err != nil {
 		return ChatPage{}, err
 	}
-	page := window(msgs, limit, beforeOffset)
+	var page ChatPage
+	if budget.active() {
+		page = windowBudget(msgs, budget.normalized(), beforeOffset)
+	} else {
+		page = window(msgs, limit, beforeOffset)
+	}
 	page.EndOffset = end
 	return page, nil
 }
@@ -795,6 +1020,36 @@ func window(msgs []ChatMessage, limit int, beforeOffset int64) ChatPage {
 	page.Messages = msgs
 	if len(msgs) > 0 {
 		page.BeforeOffset = msgs[0].Offset
+	}
+	return page
+}
+
+func windowBudget(msgs []ChatMessage, budget ChatPageBudget, beforeOffset int64) ChatPage {
+	if beforeOffset > 0 {
+		cut := msgs[:0]
+		for _, m := range msgs {
+			if m.Offset < beforeOffset {
+				cut = append(cut, m)
+			}
+		}
+		msgs = cut
+	}
+	acc := backwardBudgetAcc{budget: budget}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if acc.push(msgs[i]) {
+			break
+		}
+	}
+	out := acc.newest
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	if out == nil {
+		out = []ChatMessage{}
+	}
+	page := ChatPage{Messages: out, HasMore: acc.more}
+	if len(out) > 0 {
+		page.BeforeOffset = out[0].Offset
 	}
 	return page
 }

@@ -549,9 +549,12 @@ type historyShowParams struct {
 	// Context 只在详情需要时读目标会话文件，列表、删除前检查和手机查询不额外读文件。
 	Context bool `json:"context"`
 	// Chat 为真时同步从原会话文件解析结构化消息块（含思考、工具入参/结果、图片引用），供新版只读对话视图渲染。
-	Chat       bool  `json:"chat,omitempty"`
-	ChatLimit  int   `json:"chatLimit,omitempty"`
-	ChatBefore int64 `json:"chatBefore,omitempty"`
+	Chat          bool  `json:"chat,omitempty"`
+	ChatLimit     int   `json:"chatLimit,omitempty"`
+	ChatBefore    int64 `json:"chatBefore,omitempty"`
+	ChatUnits     int   `json:"chatUnits,omitempty"`
+	ChatMaxRaw    int   `json:"chatMaxRaw,omitempty"`
+	ChatAlignTurn bool  `json:"chatAlignTurn,omitempty"`
 }
 
 type historyShowResult struct {
@@ -744,8 +747,9 @@ func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, err
 	}
 	idx, _ := d.historyIndex()
 	// 向上翻旧页：仅按文件偏移读取更早一页结构化消息，避免重复扫 SQLite 索引和重算上下文用量。
+	budget := clampChatPageBudget(p.ChatUnits, p.ChatMaxRaw, p.ChatAlignTurn)
 	if p.Chat && p.ChatBefore > 0 {
-		page, chatErr := readHistoryChatPage(ctx, idx, s, p.ChatLimit, p.ChatBefore)
+		page, chatErr := readHistoryChatPage(ctx, idx, s, p.ChatLimit, p.ChatBefore, budget)
 		if chatErr != nil && !errors.Is(chatErr, history.ErrChatNotFound) {
 			return nil, chatErr
 		}
@@ -767,7 +771,7 @@ func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, err
 	d.overlayLiveSessionTitle(&s)
 	res := historyShowResult{Session: s, Messages: msgs}
 	if p.Chat {
-		if page, chatErr := readHistoryChatPage(ctx, idx, s, p.ChatLimit, 0); chatErr == nil && len(page.Messages) > 0 {
+		if page, chatErr := readHistoryChatPage(ctx, idx, s, p.ChatLimit, 0, budget); chatErr == nil && len(page.Messages) > 0 {
 			res.ChatMessages = page.Messages
 			res.ChatBefore = page.BeforeOffset
 			res.ChatEnd = page.EndOffset
@@ -838,7 +842,7 @@ func resolveHistoryPartPaths(ctx context.Context, idx *history.Index, s history.
 	return paths
 }
 
-func readHistoryChatPage(ctx context.Context, idx *history.Index, s history.Session, limit int, before int64) (history.ChatPage, error) {
+func readHistoryChatPage(ctx context.Context, idx *history.Index, s history.Session, limit int, before int64, budget history.ChatPageBudget) (history.ChatPage, error) {
 	if limit <= 0 {
 		limit = historyChatDefaultLimit
 	}
@@ -857,14 +861,22 @@ func readHistoryChatPage(ctx context.Context, idx *history.Index, s history.Sess
 		}
 		chunks := make([][]history.ChatMessage, startPart+1)
 		rem := limit
+		remBudget := budget
 		var nextBefore int64
 		hasMore := false
-		for pi := startPart; pi >= 0 && rem > 0; pi-- {
+		for pi := startPart; pi >= 0; pi-- {
+			if budget.Units > 0 {
+				if remBudget.Units <= 0 || remBudget.MaxRaw <= 0 {
+					break
+				}
+			} else if rem <= 0 {
+				break
+			}
 			off := int64(0)
 			if pi == startPart {
 				off = startOff
 			}
-			page, perr := history.ReadChatTail(s.Agent, s.ID, partPaths[pi], rem, off)
+			page, perr := history.ReadChatTailBudget(s.Agent, s.ID, partPaths[pi], rem, off, remBudget)
 			if perr != nil || len(page.Messages) == 0 {
 				continue
 			}
@@ -873,13 +885,22 @@ func readHistoryChatPage(ctx context.Context, idx *history.Index, s history.Sess
 				page.Messages[mi].ID = prefix + page.Messages[mi].ID
 			}
 			chunks[pi] = page.Messages
-			rem -= len(page.Messages)
+			if budget.Units > 0 {
+				remBudget.Units -= history.ChatVisibleUnits(page.Messages, remBudget.StepCap)
+				remBudget.MaxRaw -= len(page.Messages)
+			} else {
+				rem -= len(page.Messages)
+			}
 			if page.HasMore && page.BeforeOffset > 0 {
 				hasMore = true
 				nextBefore = encodeMultiPartCursor(pi, page.BeforeOffset)
 				break
 			}
-			if pi > 0 && rem == 0 {
+			exhausted := rem <= 0
+			if budget.Units > 0 {
+				exhausted = remBudget.Units <= 0 || remBudget.MaxRaw <= 0
+			}
+			if pi > 0 && exhausted {
 				hasMore = true
 				nextBefore = encodeMultiPartCursor(pi-1, 0)
 			}
@@ -894,7 +915,7 @@ func readHistoryChatPage(ctx context.Context, idx *history.Index, s history.Sess
 			HasMore:      hasMore,
 		}, nil
 	}
-	return history.ReadChatTail(s.Agent, s.ID, s.Path, limit, before)
+	return history.ReadChatTailBudget(s.Agent, s.ID, s.Path, limit, before, budget)
 }
 
 // sessionRunning 找正在运行这个 agent 会话的终端，避免同一会话开两个。

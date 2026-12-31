@@ -18,8 +18,12 @@ import (
 
 const (
 	historyChatInitialLimit    = 200
+	historyChatInitialUnits    = 80
+	historyChatInitialMaxRaw   = 800
 	historyChatSearchHitLimit  = 800
 	historyChatLoadOlderLimit  = 120
+	historyChatLoadOlderUnits  = 60
+	historyChatLoadOlderMaxRaw = 600
 	historyHitSnippetProbeRune = 80
 )
 
@@ -33,6 +37,8 @@ func (d *historyDetail) closeChatView() {
 	}
 	d.chatLoadReq++
 	d.chatLoadingOlder = false
+	d.chatOlderErr = ""
+	d.chatOlderRetryAt = time.Time{}
 	if d.chatView == nil {
 		return
 	}
@@ -147,8 +153,8 @@ func (d *historyDetail) ensureChatView(a *app, scroll *ui.ScrollState) *sessionC
 			findFocusSig:    ui.NewSignal[uint64](0),
 			findSig:         ui.NewSignal[uint64](0),
 		}
-		cv.onLoadOlder = func() {
-			d.loadOlderChat(a)
+		cv.onLoadOlder = func(manual bool) {
+			d.loadOlderChat(a, manual)
 		}
 		d.savedChatOpened = nil
 		d.savedChatToolOpened = nil
@@ -172,8 +178,11 @@ func (d *historyDetail) ensureChatView(a *app, scroll *ui.ScrollState) *sessionC
 	return cv
 }
 
-func (d *historyDetail) loadOlderChat(a *app) {
+func (d *historyDetail) loadOlderChat(a *app, manual bool) {
 	if d == nil || !d.ChatHasMore || d.chatLoadingOlder || d.ChatBefore <= 0 {
+		return
+	}
+	if !manual && !d.chatOlderRetryAt.IsZero() && time.Now().Before(d.chatOlderRetryAt) {
 		return
 	}
 	r := d.request
@@ -187,7 +196,11 @@ func (d *historyDetail) loadOlderChat(a *app) {
 		d.chatLoadCancel()
 		d.chatLoadCancel = nil
 	}
+	if manual {
+		d.chatOlderRetryAt = time.Time{}
+	}
 	d.chatLoadingOlder = true
+	d.chatOlderErr = ""
 	d.chatLoadReq++
 	reqID := d.chatLoadReq
 	before := d.ChatBefore
@@ -201,11 +214,14 @@ func (d *historyDetail) loadOlderChat(a *app) {
 	go func() {
 		var res historyDetail
 		err := r.invoke(ctx, "history.show", map[string]any{
-			"session":    sess.ID,
-			"path":       sess.Path,
-			"chat":       true,
-			"chatLimit":  historyChatLoadOlderLimit,
-			"chatBefore": before,
+			"session":       sess.ID,
+			"path":          sess.Path,
+			"chat":          true,
+			"chatLimit":     historyChatLoadOlderLimit,
+			"chatUnits":     historyChatLoadOlderUnits,
+			"chatMaxRaw":    historyChatLoadOlderMaxRaw,
+			"chatAlignTurn": true,
+			"chatBefore":    before,
 		}, &res)
 		cancel()
 		r.update(func() {
@@ -216,13 +232,17 @@ func (d *historyDetail) loadOlderChat(a *app) {
 			d.chatLoadingOlder = false
 			if err != nil {
 				if !errors.Is(err, context.Canceled) {
-					a.err = errtext.Text(err)
+					d.chatOlderErr = errtext.Text(err)
+					d.chatOlderRetryAt = time.Now().Add(chatOlderFailBackoff)
+					a.err = d.chatOlderErr
 				}
 				if d.chatView != nil {
 					d.chatView.notifyDirty(a)
 				}
 				return
 			}
+			d.chatOlderErr = ""
+			d.chatOlderRetryAt = time.Time{}
 			anchorID := ""
 			if len(d.ChatMessages) > 0 {
 				anchorID = d.ChatMessages[0].ID
@@ -248,6 +268,7 @@ func (d *historyDetail) loadOlderChat(a *app) {
 			if d.chatView != nil {
 				if anchorID != "" {
 					d.chatView.pendingAnchorMsgID = anchorID
+					d.chatView.pendingPrependManual = manual
 				}
 				// 重建模型、子会话映射与搜索命中高亮，使新拉入的早期轮次立即获得命中与子会话挂接。
 				d.ensureChatModel(d.chatView)
@@ -706,7 +727,7 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 					return
 				}
 				a.renderChatStoreRow("", cv, it)
-			}).Style(
+			}).EstimatedRowHeight(cardChatEstimatedRowH).Style(
 				style.Width(style.Fill),
 				style.Height(style.Fill),
 				style.Padding(cardStreamTopPad, 0, cardStreamBottomPad, 0),
@@ -775,6 +796,23 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 				list.ScrollTo(targetIdx, targetAlign)
 			}
 
+			userScrolledUp := false
+			stage.OnScroll(func(ev ui.ScrollEvent) bool {
+				if ev.DY < 0 {
+					userScrolledUp = true
+					if list.Valid() && d.ChatHasMore && !d.chatLoadingOlder {
+						maxY := ui.Untrack(func() float32 { return cv.scroll.MaxY() })
+						y := ui.Untrack(func() float32 { return cv.scroll.Y() })
+						if maxY <= 2 || y <= 24 {
+							d.loadOlderChat(a, false)
+						}
+					}
+				} else if ev.DY > 0 {
+					userScrolledUp = false
+				}
+				return false
+			})
+
 			ui.Watch(func() uint64 { return cv.trackView(a) }, func(_, _ uint64) {
 				if !list.Valid() {
 					return
@@ -787,6 +825,7 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 						return r.kind != cardRowLoadOlder && r.id == rowID
 					})
 					if idx >= 0 {
+						userScrolledUp = false
 						list.HoldPlace()
 						list.ScrollTo(idx, align, scrollAnim()...)
 					}
@@ -797,32 +836,50 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 						return r.kind != cardRowLoadOlder && r.msgID == scrollID
 					})
 					if idx >= 0 {
+						userScrolledUp = false
 						list.HoldPlace()
 						list.ScrollTo(idx, style.Start, scrollAnim()...)
 					}
 				}
 				if anchorID := cv.pendingAnchorMsgID; anchorID != "" {
+					manual := cv.pendingPrependManual
 					cv.pendingAnchorMsgID = ""
-					idx := slices.IndexFunc(lastRows, func(r cardTranscriptRow) bool {
-						return r.kind != cardRowLoadOlder && r.msgID == anchorID
-					})
-					if idx >= 0 {
-						list.HoldPlace()
-						if ui.Untrack(func() float32 { return cv.scroll.Y() }) < 80 {
-							list.ScrollTo(idx, style.Start)
+					cv.pendingPrependManual = false
+					if manual {
+						userScrolledUp = false
+						idx := slices.IndexFunc(lastRows, func(r cardTranscriptRow) bool {
+							return r.kind != cardRowLoadOlder && r.msgID == anchorID
+						})
+						if idx > 0 && ui.Untrack(func() float32 { return cv.scroll.Y() }) <= 24 && ui.Untrack(func() float32 { return cv.scroll.MaxY() }) > 2 {
+							reveal := chatManualPrependRevealIdx(lastRows, idx)
+							list.HoldPlace()
+							list.ScrollTo(reveal, style.Start, scrollAnim()...)
+						}
+					} else if userScrolledUp && d.ChatHasMore && !d.chatLoadingOlder {
+						y := ui.Untrack(func() float32 { return cv.scroll.Y() })
+						maxY := ui.Untrack(func() float32 { return cv.scroll.MaxY() })
+						if maxY > 2 && y < 200 {
+							d.loadOlderChat(a, false)
 						}
 					}
 				}
 			})
 
-			ui.Watch(func() float32 { return cv.scroll.Y() }, func(y, prev float32) {
+			ui.Watch(func() float32 { return cv.scroll.Y() }, func(y, prevY float32) {
 				updateActiveTurn()
-				// 仅在用户向下读过之后再回滚到顶部时自动触发前插旧页，避免刚从顶部打开即额外拉页。
-				if y < 80 && prev >= 80 && d.ChatHasMore && !d.chatLoadingOlder {
-					d.loadOlderChat(a)
+				if !userScrolledUp || y >= prevY || !list.Valid() || !d.ChatHasMore || d.chatLoadingOlder {
+					return
+				}
+				if ui.Untrack(func() float32 { return cv.scroll.MaxY() }) <= 2 {
+					return
+				}
+				first, _ := list.Visible()
+				if first <= cardAutoLoadOlderRows || y < cardAutoLoadOlderPx {
+					d.loadOlderChat(a, false)
 				}
 			})
 
+			a.chatLoadOlderOverlay(c, cv)
 			a.chatTimelineRail(c, cv, rightmost)
 			a.chatFindBar(c, "", cv, paneIdx, inFocusedPane)
 		})
@@ -844,17 +901,7 @@ func (a *app) buildHistoryChatRows(d *historyDetail, cv *sessionCardView, th *ui
 	mdSz := a.mdSize()
 	ag := d.Session.Agent
 	sKey := sessionKey(d.Session)
-	rows := make([]cardTranscriptRow, 0, len(model.Nodes)+1)
-
-	if d.ChatHasMore {
-		rows = append(rows, cardTranscriptRow{
-			id:           "__load_older__",
-			kind:         cardRowLoadOlder,
-			loadingOlder: d.chatLoadingOlder,
-			theme:        th,
-			locale:       loc,
-		})
-	}
+	rows := make([]cardTranscriptRow, 0, len(model.Nodes))
 
 	for _, node := range model.Nodes {
 		if node.IsSteps && node.Group != nil {
@@ -933,14 +980,23 @@ func (a *app) buildHistoryChatRows(d *historyDetail, cv *sessionCardView, th *ui
 
 func historyChatParams(s history.Session, hitSeq int) map[string]any {
 	limit := historyChatInitialLimit
+	units := historyChatInitialUnits
+	maxRaw := historyChatInitialMaxRaw
 	if hitSeq >= 0 {
 		limit = historyChatSearchHitLimit
+		units = 0
+		maxRaw = 0
 	}
 	params := map[string]any{
 		"session":   s.ID,
 		"context":   true,
 		"chat":      true,
 		"chatLimit": limit,
+	}
+	if units > 0 {
+		params["chatUnits"] = units
+		params["chatMaxRaw"] = maxRaw
+		params["chatAlignTurn"] = true
 	}
 	if s.Path != "" {
 		params["path"] = s.Path

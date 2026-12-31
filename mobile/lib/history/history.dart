@@ -454,6 +454,8 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
   final _window = ChatWindow();
   final _scroll = ScrollController();
   var _loading = false;
+  var _earlierFailed = false;
+  DateTime? _earlierRetryAt;
   var _resuming = false;
   String? _error;
 
@@ -522,20 +524,35 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
     });
   }
 
-  /// 读一页：第一次读最后 40 条，之后从已经读到的最早一条往前读。
-  Future<void> _page({bool initial = false}) async {
+  /// 读一页：按可见单位预算与回合边界读取（旧端忽略新字段并回落到 limit: 40）。
+  Future<void> _page({bool initial = false, bool manual = false}) async {
     final rpc = widget.model.rpc;
     if (rpc == null || _loading) return;
     if (!initial && (!_window.hasMore || _window.beforeOffset == null)) return;
+    if (!initial &&
+        !manual &&
+        _earlierRetryAt != null &&
+        DateTime.now().isBefore(_earlierRetryAt!)) {
+      return;
+    }
+    if (manual) {
+      _earlierRetryAt = null;
+    }
     final s = widget.session;
     if (s.id.isEmpty) return;
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      if (!initial) _earlierFailed = false;
+    });
     try {
       final page = await rpc.call('nativeChat.readSession', {
         'agent': s.agent,
         'sessionId': s.id,
         if (s.path.isNotEmpty) 'transcriptPath': s.path,
         'limit': 40,
+        'units': initial ? 80 : 60,
+        'maxRaw': initial ? 800 : 600,
+        'alignTurn': true,
         if (!initial) 'beforeOffset': _window.beforeOffset,
       });
       if (!mounted) return;
@@ -544,11 +561,21 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
       final before = _window.messages.length;
       setState(() {
         _window.applyOlderPage(page);
+        _earlierFailed = false;
+        _earlierRetryAt = null;
         _error = null;
       });
       if (_window.messages.length > before) _pageIfAtTop();
     } catch (e) {
-      if (mounted) setState(() => _error = friendlyError(e, context.l10n));
+      if (mounted) {
+        if (!initial) {
+          _earlierRetryAt = DateTime.now().add(const Duration(seconds: 3));
+        }
+        setState(() {
+          if (!initial) _earlierFailed = true;
+          _error = friendlyError(e, context.l10n);
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -877,7 +904,11 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
 
   Widget _row(int index, List<TranscriptEntry> entries, String agent) {
     if (index >= entries.length) {
-      return EarlierRow(loading: _loading, onLoad: () => unawaited(_page()));
+      return EarlierRow(
+        loading: _loading,
+        failed: _earlierFailed,
+        onLoad: () => unawaited(_page(manual: true)),
+      );
     }
     final entry = entries[entries.length - 1 - index];
     if (entry.tools) {

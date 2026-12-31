@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
 	"posse/internal/client"
@@ -836,5 +839,145 @@ func TestChatStoreReviewRegressions(t *testing.T) {
 	}
 	if got := a.sigs.cardModeSig().Peek(); got <= beforeCardMode {
 		t.Fatalf("dropCardView under DefaultSessionView=chat did not bump cardModeSig: %d -> %d", beforeCardMode, got)
+	}
+}
+
+func TestChatStoreAutoPreloadErrorRetryAndNoJump(t *testing.T) {
+	prevBackoff := chatOlderFailBackoff
+	chatOlderFailBackoff = 5 * time.Second
+	t.Cleanup(func() { chatOlderFailBackoff = prevBackoff })
+
+	ts := time.Now().UnixMilli()
+	var olderCalls atomic.Int32
+	var failOlder atomic.Bool
+	failOlder.Store(true)
+
+	srv := &fakeChatServer{}
+	srv.pageHandler = func(p rpc.SessionChatPageParams) (rpc.SessionChatPageResult, error) {
+		if p.Before > 0 {
+			olderCalls.Add(1)
+			if p.Units <= 0 || p.MaxRaw <= 0 || !p.AlignTurn {
+				t.Errorf("expected budget params on older page, got %+v", p)
+			}
+			if failOlder.Load() {
+				return rpc.SessionChatPageResult{}, rpc.Errorf(rpc.CodeInternal, "older rpc boom")
+			}
+			msgs := make([]history.ChatMessage, 0, 12)
+			for i := 1; i <= 12; i++ {
+				role := "user"
+				if i%2 == 0 {
+					role = "assistant"
+				}
+				msgs = append(msgs, history.ChatMessage{
+					ID:        fmt.Sprintf("old-%d", i),
+					Role:      role,
+					Blocks:    []history.ChatBlock{{Type: "text", Text: fmt.Sprintf("较早一页内容 %d\n\n补充说明行用于拉高气泡。", i)}},
+					Timestamp: &ts,
+					Offset:    int64(i * 10),
+				})
+			}
+			return rpc.SessionChatPageResult{
+				Terminal:     p.Terminal,
+				Agent:        "claude",
+				SessionID:    "sess-auto",
+				Messages:     msgs,
+				BeforeOffset: 0,
+				EndOffset:    200,
+				HasMore:      false,
+			}, nil
+		}
+		if p.Units <= 0 || p.MaxRaw <= 0 || !p.AlignTurn {
+			t.Errorf("expected budget params on initial page, got %+v", p)
+		}
+		msgs := make([]history.ChatMessage, 0, 24)
+		for i := 1; i <= 24; i++ {
+			role := "user"
+			if i%2 == 0 {
+				role = "assistant"
+			}
+			msgs = append(msgs, history.ChatMessage{
+				ID:        fmt.Sprintf("cur-%d", i),
+				Role:      role,
+				Blocks:    []history.ChatBlock{{Type: "text", Text: fmt.Sprintf("当前页长消息 %d\n\n第二行正文确保撑出可滚动高度。", i)}},
+				Timestamp: &ts,
+				Offset:    int64(200 + i*10),
+			})
+		}
+		return rpc.SessionChatPageResult{
+			Terminal:     p.Terminal,
+			Agent:        "claude",
+			SessionID:    "sess-auto",
+			Messages:     msgs,
+			BeforeOffset: 200,
+			EndOffset:    500,
+			HasMore:      true,
+		}, nil
+	}
+	c := startFakeChatDaemon(t, srv)
+
+	a := previewApp(t)
+	a.c = c
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.state.SidebarHidden = true
+	a.state.DefaultSessionView = sessionViewChat
+	w := &a.workspaces[0]
+	w.Terminals = []terminalInfo{{
+		ID: "t1", WorkspaceID: w.ID, Agent: "claude", Title: "Claude", Running: true,
+		AgentState: &agentState{Status: agent.StatusIdle, SessionID: "sess-auto"},
+	}}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.activeTerm[w.ID] = "t1"
+	recTerminal(t, a)
+
+	tt := newTester(func() {
+		a.runPending()
+		a.build()
+	}, 1200, 760)
+	settle(tt)
+
+	waitCard(t, a, tt, "initial tail loaded", func() bool {
+		return tt.HasText("当前页长消息 24")
+	})
+	cv := a.cardViews["t1"]
+	if cv == nil || cv.listEl == nil || !cv.listEl.Valid() {
+		t.Fatal("expected mounted listEl")
+	}
+	r, ok := tt.Find("当前页长消息 24")
+	if !ok {
+		t.Fatal("tail message not found")
+	}
+	pt := ui.Point{X: r.X + r.W/2, Y: r.Y}
+
+	// 1. 向上滚动触发自动预加载并遭遇失败：浮出「重试」胶囊，退避期内继续上滚不刷请求
+	for range 20 {
+		tt.Scroll(pt, 0, -500)
+		tt.Frame()
+		a.runPending()
+		if olderCalls.Load() > 0 && !cv.store.State().LoadingOlder {
+			break
+		}
+	}
+	waitCard(t, a, tt, "retry pill shown after auto preload failure", func() bool {
+		return olderCalls.Load() == 1 && !cv.store.State().LoadingOlder && tt.HasText(locales.In("zh-Hans").CommonRetry())
+	})
+	tt.Scroll(pt, 0, -200)
+	settle(tt)
+	if olderCalls.Load() != 1 {
+		t.Fatalf("expected backoff to block second auto load, got %d calls", olderCalls.Load())
+	}
+
+	// 2. 点击「重试」立即清退避并前插旧页，绝不跳回底部
+	failOlder.Store(false)
+	if err := tt.Click(locales.In("zh-Hans").CommonRetry()); err != nil {
+		t.Fatalf("click retry pill: %v", err)
+	}
+	waitCard(t, a, tt, "older page loaded after manual retry", func() bool {
+		st := cv.store.State()
+		return olderCalls.Load() == 2 && !st.LoadingOlder && !st.HasMore && len(st.Messages) == 36
+	})
+	if cv.listEl.AtEnd() {
+		t.Fatalf("expected viewport stayed away from bottom after loadOlder, Y=%v MaxY=%v", cv.scroll.Y(), cv.scroll.MaxY())
 	}
 }
