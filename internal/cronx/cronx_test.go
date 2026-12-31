@@ -32,6 +32,59 @@ func TestParseAndNext(t *testing.T) {
 		t.Fatalf("Next sunday = %v, want %v", gotSun, wantSun)
 	}
 
+	// 星期字段 7/step 等价于 0/step（周日起步），且 1,7/2 不可静默丢失周日及后续步进日
+	s7, err := Parse("0 9 * * 7/2")
+	if err != nil {
+		t.Fatalf("parse dow 7/2: %v", err)
+	}
+	s0, err := Parse("0 9 * * 0/2")
+	if err != nil {
+		t.Fatalf("parse dow 0/2: %v", err)
+	}
+	if s7.dow != s0.dow {
+		t.Fatalf("7/2 dow mask = %07b, want %07b (same as 0/2)", s7.dow, s0.dow)
+	}
+	s17, err := Parse("0 9 * * 1,7/2")
+	if err != nil {
+		t.Fatalf("parse dow 1,7/2: %v", err)
+	}
+	s10, err := Parse("0 9 * * 1,0/2")
+	if err != nil {
+		t.Fatalf("parse dow 1,0/2: %v", err)
+	}
+	if s17.dow != s10.dow {
+		t.Fatalf("1,7/2 dow mask = %07b, want %07b (same as 1,0/2)", s17.dow, s10.dow)
+	}
+	if got := s17.Next(fri, shanghai); !got.Equal(time.Date(2026, 12, 5, 9, 0, 0, 0, shanghai)) {
+		t.Fatalf("1,7/2 Next(Fri) = %v, want Sat 2026-12-05 09:00", got)
+	}
+
+	// 补齐 5-7/2、7-7、7/7、超大步长防溢出以及 */step 交集语义回归测试
+	for _, tc := range []struct {
+		expr string
+		want uint8
+	}{
+		{"0 9 * * 5-7/2", (1 << 5) | (1 << 0)},
+		{"0 9 * * 7-7", 1 << 0},
+		{"0 9 * * 7/7", 1 << 0},
+		{"0 9 * * 6/9223372036854775807", 1 << 6},
+	} {
+		sc, err := Parse(tc.expr)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tc.expr, err)
+		}
+		if sc.dow != tc.want {
+			t.Fatalf("%q dow = %07b, want %07b", tc.expr, sc.dow, tc.want)
+		}
+	}
+	scStarStep, err := Parse("0 9 15 * */1")
+	if err != nil {
+		t.Fatalf("parse 0 9 15 * */1: %v", err)
+	}
+	if got := scStarStep.Next(fri, shanghai); !got.Equal(time.Date(2026, 12, 15, 9, 0, 0, 0, shanghai)) {
+		t.Fatalf("0 9 15 * */1 Next(Fri) = %v, want 2026-12-15 09:00", got)
+	}
+
 	q, err := Parse("*/15 * * * *")
 	if err != nil {
 		t.Fatalf("parse step: %v", err)

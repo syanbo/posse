@@ -216,7 +216,8 @@ func parseField(field string, minVal, maxVal int, isDow bool) (uint64, bool, err
 	if field == "" {
 		return 0, false, fmt.Errorf("empty field")
 	}
-	any := field == "*"
+	// 与 Vixie cron 对齐：单段 * 或 */step 均视为通配起点，使 dom 与 dow 组合按交集而非并集判定。
+	any := field == "*" || (strings.HasPrefix(field, "*/") && !strings.ContainsRune(field, ','))
 	var bits uint64
 	for _, part := range strings.Split(field, ",") {
 		part = strings.TrimSpace(part)
@@ -253,6 +254,10 @@ func parseField(field string, minVal, maxVal int, isDow bool) (uint64, bool, err
 			if err != nil || v < minVal || v > maxVal {
 				return 0, false, fmt.Errorf("value out of bounds in %q", part)
 			}
+			// 星期字段中 7 等价于周日 0；先归一再计算带步长范围，避免 7/step 出现 lo=7 > hi=6。
+			if isDow && v == 7 {
+				v = 0
+			}
 			lo = v
 			if strings.ContainsRune(part, '/') {
 				hi = maxVal
@@ -263,8 +268,12 @@ func parseField(field string, minVal, maxVal int, isDow bool) (uint64, bool, err
 				hi = v
 			}
 		}
-		for v := lo; v <= hi; v += step {
+		for v := lo; v <= hi; {
 			bits |= 1 << uint(v)
+			if v > hi-step {
+				break
+			}
+			v += step
 		}
 	}
 	if bits == 0 {
