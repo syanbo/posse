@@ -19,9 +19,10 @@ import (
 func TestPosseSkillsBar(t *testing.T) {
 	// 点「查看」会打开技能页、在后台扫技能：扫空的主目录，不去问真的 codex、grok，也不统计本机的会话
 	setHome(t, t.TempDir())
+	oldCodex, oldGrok := findCodex, findGrok
 	findCodex = func(string) string { return "" }
 	findGrok = func(string) string { return "" }
-	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = skills.FindCodex, skills.FindGrok })
+	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = oldCodex, oldGrok })
 	a := previewApp(t)
 	a.skills.page, a.state.SidebarHidden = 1, true
 	tt := newPreviewTester(a, false)
@@ -105,9 +106,10 @@ func TestSkillsWorkspaceSkipsMissing(t *testing.T) {
 func TestSkillRunPosseOpenErrorCopyInstead(t *testing.T) {
 	home := t.TempDir()
 	setHome(t, home)
+	oldCodex, oldGrok := findCodex, findGrok
 	findCodex = func(string) string { return "" }
 	findGrok = func(string) string { return "" }
-	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = skills.FindCodex, skills.FindGrok })
+	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = oldCodex, oldGrok })
 
 	a := previewApp(t)
 	a.skillRun = skillRunView{
@@ -140,9 +142,10 @@ func TestSkillRunPosseOpenErrorCopyInstead(t *testing.T) {
 func TestSkillRunOutcomeUnknownBlocksCopyAndRetry(t *testing.T) {
 	home := t.TempDir()
 	setHome(t, home)
+	oldCodex, oldGrok := findCodex, findGrok
 	findCodex = func(string) string { return "" }
 	findGrok = func(string) string { return "" }
-	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = skills.FindCodex, skills.FindGrok })
+	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = oldCodex, oldGrok })
 
 	a, f := requestTestApp(t, "local")
 	takeRequestTestControl(t, a)
@@ -182,9 +185,10 @@ func TestSkillRunOutcomeUnknownBlocksCopyAndRetry(t *testing.T) {
 func TestSkillRunGlobalRetrySwitchesWorkspaceAndFallsBack(t *testing.T) {
 	home := t.TempDir()
 	setHome(t, home)
+	oldCodex, oldGrok := findCodex, findGrok
 	findCodex = func(string) string { return "" }
 	findGrok = func(string) string { return "" }
-	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = skills.FindCodex, skills.FindGrok })
+	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = oldCodex, oldGrok })
 
 	a, f := requestTestApp(t, "local")
 	takeRequestTestControl(t, a)
@@ -249,9 +253,10 @@ func TestSkillRunGlobalRetrySwitchesWorkspaceAndFallsBack(t *testing.T) {
 func TestInstallPosseSkillsNoUsableWorkspaceCopiesDirectly(t *testing.T) {
 	home := t.TempDir()
 	setHome(t, home)
+	oldCodex, oldGrok := findCodex, findGrok
 	findCodex = func(string) string { return "" }
 	findGrok = func(string) string { return "" }
-	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = skills.FindCodex, skills.FindGrok })
+	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = oldCodex, oldGrok })
 
 	a := &app{
 		workspaces: []workspace{{ID: "w1", Path: filepath.Join(t.TempDir(), "gone"), Missing: true}},

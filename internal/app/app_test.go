@@ -13,9 +13,23 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/client"
+	"posse/internal/history"
 	"posse/internal/rpc"
 	"posse/locales"
 )
+
+func TestMain(m *testing.M) {
+	// 单测默认不调起本机 codex/grok CLI，也不扫描宿主机全量历史会话目录，避免后台 skillsWork 拖慢测试或污染断言。
+	findCodex = func(string) string { return "" }
+	findGrok = func(string) string { return "" }
+	skillStats = func(context.Context, history.Roots, string, func(int, int)) (*history.UseStats, error) {
+		return &history.UseStats{
+			Skills: map[string]*history.SkillStat{},
+			MCP:    map[string]*history.SkillStat{},
+		}, nil
+	}
+	os.Exit(m.Run())
+}
 
 func TestApplyKeepsSelection(t *testing.T) {
 	ps := []project{{ID: "p1", Name: "Apps"}}

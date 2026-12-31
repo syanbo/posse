@@ -73,7 +73,7 @@ func goSources(t *testing.T) map[string][]byte {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case "third_party", "mobile", "build", "node_modules", ".git", ".posse":
+			case "third_party", "mobile", "build", "node_modules", ".git", ".posse", ".mygo":
 				return filepath.SkipDir
 			}
 			return nil
@@ -95,18 +95,33 @@ func goSources(t *testing.T) map[string][]byte {
 
 // en.json 里没有代码用不到的键（用到的键不存在由编译保证）。common 开头的通用词先备好、各界面直接用，不查。
 func TestCatalogKeysUsed(t *testing.T) {
-	var all bytes.Buffer
+	// 单趟扫描源码收集所有 `.Ident` 后紧跟 `(`/`,`/`}`/`\n` 的引用，避免对几千个键重复线性扫描整仓源码。
+	used := make(map[string]struct{}, 4096)
 	for _, b := range goSources(t) {
-		all.Write(b)
+		for i := 0; i < len(b)-2; i++ {
+			if b[i] != '.' {
+				continue
+			}
+			c := b[i+1]
+			if c < 'A' || c > 'Z' {
+				continue
+			}
+			j := i + 2
+			for j < len(b) && (b[j] >= 'a' && b[j] <= 'z' || b[j] >= 'A' && b[j] <= 'Z' || b[j] >= '0' && b[j] <= '9' || b[j] == '_') {
+				j++
+			}
+			if j < len(b) && (b[j] == '(' || b[j] == ',' || b[j] == '}' || b[j] == '\n') {
+				used[string(b[i:j])] = struct{}{}
+			}
+			i = j - 1
+		}
 	}
-	src := all.Bytes()
 	for _, k := range catalogKeys(t, "en.json") {
 		if strings.HasPrefix(k, "common") {
 			continue
 		}
 		name := "." + strings.ToUpper(k[:1]) + k[1:]
-		if !bytes.Contains(src, []byte(name+"(")) && !bytes.Contains(src, []byte(name+",")) &&
-			!bytes.Contains(src, []byte(name+"}")) && !bytes.Contains(src, []byte(name+"\n")) {
+		if _, ok := used[name]; !ok {
 			t.Errorf("en.json 的 %s 没有代码用到", k)
 		}
 	}

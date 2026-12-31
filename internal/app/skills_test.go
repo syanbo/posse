@@ -23,9 +23,10 @@ func TestSkillToggleConfirm(t *testing.T) {
 	homeDir = home
 	t.Cleanup(func() { skillsWork.Wait(); homeDir = old })
 	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	oldCodex, oldGrok := findCodex, findGrok
 	findCodex = func(string) string { return "" } // 不去问真的 codex、grok
 	findGrok = func(string) string { return "" }
-	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = skills.FindCodex, skills.FindGrok })
+	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = oldCodex, oldGrok })
 	dir := filepath.Join(home, ".claude", "skills", "demo")
 	os.MkdirAll(dir, 0o755)
 	os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: demo\ndescription: 测试用\n---\n"), 0o644)
@@ -136,9 +137,10 @@ func TestSkillStatsSurviveRescan(t *testing.T) {
 	old := homeDir
 	homeDir = home
 	t.Cleanup(func() { skillsWork.Wait(); homeDir = old })
+	oldCodex, oldGrok := findCodex, findGrok
 	findCodex = func(string) string { return "" }
 	findGrok = func(string) string { return "" }
-	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = skills.FindCodex, skills.FindGrok })
+	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = oldCodex, oldGrok })
 	a := previewApp(t)
 	a.skills.visible = true
 	a.scanSkills()
@@ -161,6 +163,7 @@ func TestSkillStatsOneRunAcrossReopen(t *testing.T) {
 	old := homeDir
 	homeDir = home
 	t.Cleanup(func() { skillsWork.Wait(); homeDir = old })
+	oldCodex, oldGrok, oldStats := findCodex, findGrok, skillStats
 	findCodex = func(string) string { return "" }
 	findGrok = func(string) string { return "" }
 	var mu sync.Mutex
@@ -181,7 +184,7 @@ func TestSkillStatsOneRunAcrossReopen(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		skillsWork.Wait()
-		findCodex, findGrok, skillStats = skills.FindCodex, skills.FindGrok, history.SkillStats
+		findCodex, findGrok, skillStats = oldCodex, oldGrok, oldStats
 	})
 	// 中途失败时还在等放行的统计也放掉，收尾的 Wait 才不会卡住（Cleanup 后登记的先跑）
 	t.Cleanup(func() { close(release) })

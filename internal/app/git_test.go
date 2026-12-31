@@ -242,7 +242,9 @@ func TestBranchUpdateLoadingStaysPut(t *testing.T) {
 	tt.Frame()
 	a.openBranches(w)
 	v := a.files[w.ID]
-	until(t, tt, "branches", func() bool { return v.git.branches.list != nil && tt.HasText("本地") })
+	until(t, tt, "branches", func() bool {
+		return !v.git.branches.loading && !v.git.poll.busy && v.git.branches.list != nil && tt.HasText("本地")
+	})
 	for i := range v.git.branches.list {
 		if v.git.branches.list[i].Name == "feat" {
 			v.git.branches.list[i].Upstream = "origin/feat"
@@ -480,7 +482,9 @@ func TestBranchPopupAndCompare(t *testing.T) {
 	tt.Frame()
 	a.openBranches(w)
 	v := a.files[w.ID]
-	until(t, tt, "branches", func() bool { return v.git.branches.list != nil && tt.HasText("本地") })
+	until(t, tt, "branches", func() bool {
+		return !v.git.branches.loading && !v.git.poll.busy && v.git.branches.list != nil && tt.HasText("本地")
+	})
 	settle(tt)
 	for _, want := range []string{"更新项目", "Push…", "新建分支…", "feat", "agent", "worktree · agent-wt", "远端 origin", "origin/main", "1 个传出提交"} {
 		if !tt.HasText(want) {
@@ -4050,7 +4054,9 @@ func TestBranchListHidesGoneLocalBranches(t *testing.T) {
 	tt.Frame()
 	a.openBranches(w)
 	v := a.files[w.ID]
-	until(t, tt, "branches", func() bool { return v.git.branches.list != nil && tt.HasText("本地") })
+	until(t, tt, "branches", func() bool {
+		return !v.git.branches.loading && !v.git.poll.busy && v.git.branches.list != nil && tt.HasText("本地")
+	})
 
 	// 构造：当前分支 cur-gone（gone）、未检出旧分支 gone-stale（gone）、别的 worktree 检出的 agent（gone）、纯本地分支 local-only。
 	for i := range v.git.branches.list {

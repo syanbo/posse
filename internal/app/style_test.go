@@ -768,9 +768,10 @@ func TestWorkingStarVerticallyCentered(t *testing.T) {
 				t.Logf("choice=%-6q size=%2.0f glyph=%s inkY=[%2d..%2d] cy=%.2f(dy=%+.2f) wcy=%.2f(wdy=%+.2f) inkX=[%2d..%2d]",
 					choice, size, glyph, minY, maxY, cy, dy, wcy, wdy, minX, maxX)
 				maxWdy, maxDy := 0.75, 1.0
-				// 系统字体下 2px 高度的中点「·」在不同 macOS 版本光栅化舍入可能偏 1–1.5px；内置 Geist 与所有星形保持严格阈值。
+				// 系统字体下中点「·」在不同 macOS 版本随字号呈约 0.1*size 的垂直偏移；内置 Geist 与所有星形保持严格阈值。
 				if choice == uiFontChoiceSystem && glyph == "·" {
-					maxWdy, maxDy = 1.6, 1.6
+					tol := math.Max(1.6, float64(size)*0.12)
+					maxWdy, maxDy = tol, tol
 				}
 				if math.Abs(wdy) > maxWdy || math.Abs(dy) > maxDy {
 					t.Errorf("choice=%q size=%.0f glyph=%s off-center vertically: inkY=[%d..%d] dy=%+.2f wdy=%+.2f (center=%.2f)",

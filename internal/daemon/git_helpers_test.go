@@ -465,7 +465,7 @@ func TestDesktopGitWriteContracts(t *testing.T) {
 	for _, op := range []string{"fetch", "push", "update", "branch"} {
 		t.Run("bounded/"+op, func(t *testing.T) {
 			_, root, socket, owner, method, p, _, subcmd, limit, wantRef := setupRemoteOp(t, op)
-			gitReadWrapper(t, `case " $* " in *" `+subcmd+` "*) i=0; while test $i -lt 10000; do printf 'ordinary progress\n'; i=$((i+1)); done; printf 'remote: secret server message\nFrom https://person:private-value@example.invalid/repo?key=hidden-value\n' >&2;; esac`)
+			gitReadWrapper(t, `case " $* " in *" `+subcmd+` "*) awk 'BEGIN{for(i=0;i<10000;i++) print "ordinary progress"}'; printf 'remote: secret server message\nFrom https://person:private-value@example.invalid/repo?key=hidden-value\n' >&2;; esac`)
 			raw := gitWriteRPC[json.RawMessage](t, socket, owner, 1, method, p)
 			var out rpc.GitFetchResult
 			if err := json.Unmarshal(raw, &out); err != nil {
@@ -492,7 +492,7 @@ func TestDesktopGitWriteContracts(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "started")
 			t.Setenv("GIT_TEST_STARTED", marker)
 			gitReadWrapper(t, `case " $* " in *" `+subcmd+` "*) /usr/bin/touch "$GIT_TEST_STARTED"; exec /bin/sleep 30;; esac`)
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			ctx = context.WithValue(ctx, desktopCallContext{}, desktopRequestContext{identity: owner})
 			raw, _ := json.Marshal(p)
