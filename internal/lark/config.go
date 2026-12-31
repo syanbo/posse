@@ -45,6 +45,11 @@ const (
 	OutboundDraft = "draft" // 草稿审核模式（仅推 Posse 主人确认后发出）
 	OutboundAuto  = "auto"  // 全自动直发模式（过门禁后直接发出）
 
+	ReplyStyleAuto = "auto" // 智能轻量：先贴 Typing 表情，仅实质干活时升进度卡，简短纯文本直发
+	ReplyStyleCard = "card" // 始终卡片：收到消息立即发进度卡，结束更新结果卡
+
+	DefaultWorkingEmoji = "Typing" // 飞书官方敲键盘表情，用于轻量回复占位
+
 	UserTriggerMentionOnly    = "mention_only"     // 仅 @我 时唤醒
 	UserTriggerMentionOrReply = "mention_or_reply" // @我 或回复我时唤醒
 	UserTriggerAll            = "all"              // 同租户群内所有非本人/非机器人消息唤醒
@@ -139,6 +144,7 @@ type GroupDefaultsConfig struct {
 	MinSandbox        string `json:"minSandbox,omitempty"`        // "" | readonly | workspace | host（未单独配置的群默认沙箱隔离下限）
 	OwnerBypass       bool   `json:"ownerBypass,omitempty"`       // 仅对 triggerPolicy=self 的自用群默认生效
 	GroupContextCount int    `json:"groupContextCount,omitempty"` // 0~50
+	ReplyStyle        string `json:"replyStyle,omitempty"`        // ""=继承 | "auto" | "card"
 }
 
 // TaskAgentConfig 描述飞书任务侧边栏智能体（Task v2）原生直连入口配置。
@@ -191,6 +197,7 @@ type ChatOverride struct {
 	NoMentionPolicy    string   `json:"noMentionPolicy,omitempty"`    // ""=兼容旧 NoMention | "off" | "all" | "allowlist"
 	NoMentionAllowlist []string `json:"noMentionAllowlist,omitempty"` // 免 @ 白名单（用户 open_id / 机器人 cli_xxx / ou_xxx）
 	SyncGroupChatter   bool     `json:"syncGroupChatter,omitempty"`   // true=入站旁听同步该群未触发机器人的普通消息（仅落库不触发执行）
+	ReplyStyle         string   `json:"replyStyle,omitempty"`         // ""=继承 | "auto"（智能轻量）| "card"（始终卡片）
 
 	// 个人飞书分身（IdentityUser）专属按群配置
 	ReplyTrigger     string  `json:"replyTrigger,omitempty"`     // ""=默认 mention_or_reply | "mention_only" | "mention_or_reply" | "all"
@@ -344,6 +351,7 @@ type BotConfig struct {
 	Effort              string               `json:"effort,omitempty"`
 	PermissionMode      string               `json:"permissionMode,omitempty"`    // ask | skip
 	TriggerPolicy       string               `json:"triggerPolicy,omitempty"`     // self | allowlist | group
+	ReplyStyle          string               `json:"replyStyle,omitempty"`        // ""|"auto"（智能轻量，默认）| "card"（始终卡片）
 	GroupContextCount   int                  `json:"groupContextCount,omitempty"` // 群聊 @ 触发时自动附带的最近 N 条群消息（0=关闭，最多 50）
 	AllowedUsers        []string             `json:"allowedUsers,omitempty"`
 	AllowedChats        []string             `json:"allowedChats,omitempty"`
@@ -361,6 +369,7 @@ type BotConfig struct {
 	EffectiveMaxPerm    string               `json:"-"`                        // 运行期 EffectiveForChat 合并后的单群启动权限上限
 	EffectiveMinSandbox string               `json:"-"`                        // 运行期 EffectiveForChat 合并后的单群隔离下限
 	EffectiveOwnerBy    bool                 `json:"-"`                        // 运行期 EffectiveForChat 合并后的主人免审策略
+	EffectiveReplyStyle string               `json:"-"`                        // 运行期合并后的回复形态（auto | card）
 
 	// 运行期 EffectiveForChat 合并后的个人飞书分身参数
 	EffectiveChatType      string `json:"-"`
@@ -376,6 +385,46 @@ type BotConfig struct {
 // IsUserMode 返回该连接是否为个人飞书分身模式（--as user 轮询）。
 func (b BotConfig) IsUserMode() bool {
 	return strings.EqualFold(strings.TrimSpace(b.IdentityMode), IdentityUser)
+}
+
+// UseLightweightReply 返回当前生效配置是否启用智能轻量回复（单聊与群聊默认开启；显式设为 card 或个人分身模式返回 false）。
+func (b BotConfig) UseLightweightReply() bool {
+	if b.IsUserMode() {
+		return false
+	}
+	if st := strings.ToLower(strings.TrimSpace(b.EffectiveReplyStyle)); st != "" {
+		return st != ReplyStyleCard
+	}
+	return strings.ToLower(strings.TrimSpace(b.ReplyStyle)) != ReplyStyleCard
+}
+
+// EffectiveReplyStyleForChat 返回指定群聊的生效回复形态（按群覆写 > 群默认 > 应用级 > 默认 auto）。
+func (b BotConfig) EffectiveReplyStyleForChat(chatID string) string {
+	if ov, ok := b.ChatOverrideOf(chatID); ok {
+		if st := normalizeReplyStyle(ov.ReplyStyle); st != "" {
+			return st
+		}
+	}
+	if b.GroupDefaults != nil {
+		if st := normalizeReplyStyle(b.GroupDefaults.ReplyStyle); st != "" {
+			return st
+		}
+	}
+	if st := normalizeReplyStyle(b.ReplyStyle); st != "" {
+		return st
+	}
+	return ReplyStyleAuto
+}
+
+func normalizeReplyStyle(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ReplyStyleAuto:
+		return ReplyStyleAuto
+	case ReplyStyleCard:
+		return ReplyStyleCard
+	default:
+		return ""
+	}
 }
 
 // IsApprovalChat 报告 chatID 是否为该应用配置的专属审批群（专属审批群硬禁止触发 Agent）。
@@ -637,6 +686,7 @@ func NormalizeBot(b BotConfig) BotConfig {
 	default:
 		b.TriggerPolicy = TriggerSelf
 	}
+	b.ReplyStyle = normalizeReplyStyle(b.ReplyStyle)
 	if b.GroupContextCount < 0 {
 		b.GroupContextCount = 0
 	} else if b.GroupContextCount > 50 {
@@ -737,6 +787,7 @@ func NormalizeBot(b BotConfig) BotConfig {
 		} else if gd.GroupContextCount > 50 {
 			gd.GroupContextCount = 50
 		}
+		gd.ReplyStyle = normalizeReplyStyle(gd.ReplyStyle)
 		b.GroupDefaults = &gd
 	}
 	if b.TaskAgent != nil {
@@ -848,6 +899,7 @@ func NormalizeChatOverride(c ChatOverride) ChatOverride {
 		}
 	}
 	c.NoMentionAllowlist = cleanIDs(c.NoMentionAllowlist)
+	c.ReplyStyle = normalizeReplyStyle(c.ReplyStyle)
 	if c.GroupContextCount != nil {
 		n := *c.GroupContextCount
 		if n < 0 {
@@ -936,6 +988,15 @@ func ValidateIdentityMode(raw string) error {
 	}
 }
 
+// ValidateReplyStyle 校验回复形态配置入参，仅接受空串、auto 或 card。
+func ValidateReplyStyle(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || normalizeReplyStyle(trimmed) != "" {
+		return nil
+	}
+	return fmt.Errorf("invalid replyStyle %q (auto|card)", raw)
+}
+
 // ValidateChatType 校验会话绑定类型，仅接受空串、group 或 p2p。
 func ValidateChatType(raw string) error {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -956,6 +1017,9 @@ func ValidateChatOverride(c ChatOverride) error {
 		return fmt.Errorf("invalid chat ID %q", id)
 	}
 	if err := ValidateChatType(c.ChatType); err != nil {
+		return err
+	}
+	if err := ValidateReplyStyle(c.ReplyStyle); err != nil {
 		return err
 	}
 	if sp := strings.TrimSpace(c.StyleProfilePath); sp != "" {
@@ -1010,7 +1074,13 @@ func ValidateEffectiveBot(b BotConfig) error {
 			return fmt.Errorf("invalid externalDm.minSandbox %q (readonly|workspace)", b.ExternalDM.MinSandbox)
 		}
 	}
+	if err := ValidateReplyStyle(b.ReplyStyle); err != nil {
+		return err
+	}
 	if b.GroupDefaults != nil {
+		if err := ValidateReplyStyle(b.GroupDefaults.ReplyStyle); err != nil {
+			return fmt.Errorf("invalid groupDefaults.replyStyle %q (auto|card)", b.GroupDefaults.ReplyStyle)
+		}
 		switch strings.ToLower(strings.TrimSpace(b.GroupDefaults.MaxPermission)) {
 		case "", PermReadOnly, PermAsk, PermSkip:
 		default:
@@ -1023,6 +1093,9 @@ func ValidateEffectiveBot(b BotConfig) error {
 		}
 	}
 	for _, rawCh := range b.Chats {
+		if err := ValidateReplyStyle(rawCh.ReplyStyle); err != nil {
+			return fmt.Errorf("invalid chat %q replyStyle %q (auto|card)", rawCh.ChatID, rawCh.ReplyStyle)
+		}
 		switch strings.ToLower(strings.TrimSpace(rawCh.MaxPermission)) {
 		case "", PermReadOnly, PermAsk, PermSkip:
 		default:
@@ -1137,6 +1210,11 @@ func (b BotConfig) EffectiveForP2P(senderOpenID, ownerOpenID string) (eff BotCon
 	eff.NoMentionPolicy = NoMentionOff
 	eff.NoMentionAllowlist = nil
 	eff.EffectiveChatType = "p2p"
+	if st := normalizeReplyStyle(eff.ReplyStyle); st != "" {
+		eff.EffectiveReplyStyle = st
+	} else {
+		eff.EffectiveReplyStyle = ReplyStyleAuto
+	}
 	senderOpenID = strings.TrimSpace(senderOpenID)
 	ownerOpenID = strings.TrimSpace(ownerOpenID)
 	if senderOpenID == "" {
@@ -1300,6 +1378,7 @@ func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention boo
 	eff.EffectiveMaxPerm = eff.EffectiveMaxPermissionForChat(chatID)
 	eff.EffectiveMinSandbox = eff.EffectiveMinSandboxForChat(chatID)
 	eff.EffectiveOwnerBy = eff.EffectiveOwnerBypassForChat(chatID)
+	eff.EffectiveReplyStyle = eff.EffectiveReplyStyleForChat(chatID)
 	eff.EffectiveChatType = "group"
 	eff.EffectiveReplyTrigger = UserTriggerMentionOrReply
 	eff.EffectiveOutboundMode = OutboundDraft

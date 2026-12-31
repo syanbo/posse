@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"posse/internal/store"
 )
@@ -142,8 +144,9 @@ type activeCard struct {
 	lastJSON     string
 	interleaved  bool
 	doneSeenAt   time.Time
-	deferred     bool // 免 @ 群自主判断轮次：尚未发出飞书进度卡，出现实质工作进展时再补发
+	deferred     bool // 尚未发出飞书进度卡，出现实质工作进展时再补发
 	silentTriage bool // true 表示本轮允许 Agent 返回 NO_REPLY 静默跳过，且未发卡时非正常终态不弹红卡
+	lightweight  bool // true 表示本轮采用“贴 Typing 表情 + 按需升卡 + 简短纯文本直发”模式
 	binding      store.LarkBinding
 	botCfg       BotConfig
 
@@ -2257,17 +2260,119 @@ func (g *Gateway) dispatchMessageWithBatch(ctx context.Context, bot BotConfig, i
 		}
 		return
 	}
+	tryLightweight := !silentTriage && stagedBatch == nil && len(execIDs) == 1 && bot.UseLightweightReply() && g.canAddWorkingReaction(msgID)
+	if tryLightweight {
+		// 先同步落库 lightweight 记录并注册 activeCards，再调外部 CLI 贴表情，
+		// 彻底消除 PostFromLark 异步启动执行与 SaveCard 之间的竞态窗口（避免快完成轮次丢回复）。
+		target := execCardTarget{
+			execID: execIDs[0], chatID: ev.ChatID, topic: topic, rootID: ev.RootID,
+			replyTo: msgID, inThread: inThread, brief: brief,
+		}
+		ac := g.registerDeferredExecCard(bot, binding, target, true)
+		if !g.tryAddWorkingReaction(ctx, bot, msgID) {
+			g.fallbackLightweightToProgressCard(ctx, bot, binding, target, ac)
+		}
+		return
+	}
 	for _, execID := range execIDs {
 		target := execCardTarget{
 			execID: execID, chatID: ev.ChatID, topic: topic, rootID: ev.RootID,
 			replyTo: msgID, inThread: inThread, brief: brief,
 		}
 		if silentTriage {
-			g.registerDeferredExecCard(bot, binding, target)
+			g.registerDeferredExecCard(bot, binding, target, false)
 		} else {
 			g.startExecCard(ctx, bot, binding, target)
 		}
 	}
+}
+
+func (g *Gateway) canAddWorkingReaction(msgID string) bool {
+	if strings.TrimSpace(msgID) == "" {
+		return false
+	}
+	_, ok := g.client.(botReactionClient)
+	return ok
+}
+
+// tryAddWorkingReaction 以机器人身份在触发消息上贴工作表情（Typing）；未实现该接口或飞书报错时返回 false，由调用方降级发进度卡。
+func (g *Gateway) tryAddWorkingReaction(ctx context.Context, bot BotConfig, msgID string) bool {
+	if strings.TrimSpace(msgID) == "" {
+		return false
+	}
+	rc, ok := g.client.(botReactionClient)
+	if !ok {
+		return false
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := rc.AddReaction(rctx, bot.Profile, msgID, DefaultWorkingEmoji); err != nil {
+		log.Printf("lark bot %s: add working reaction %s on %s (fallback to progress card): %v", bot.Name, DefaultWorkingEmoji, msgID, err)
+		return false
+	}
+	return true
+}
+
+// fallbackLightweightToProgressCard 在贴工作表情失败时，把尚未结束且尚未升卡的轻量轮次降级为标准进度卡。
+func (g *Gateway) fallbackLightweightToProgressCard(ctx context.Context, bot BotConfig, binding store.LarkBinding, t execCardTarget, ac *activeCard) {
+	if ac == nil {
+		return
+	}
+	ac.patchMu.Lock()
+	defer ac.patchMu.Unlock()
+	if ac.closed || ac.cardMsgID != "" {
+		return
+	}
+	wsLabel := g.workspaceLabel(binding.WorkspaceID)
+	cardName := ac.botName
+	if snap, ok := g.host.ExecutionSnapshot(t.execID); ok {
+		if snap.Workspace != "" {
+			wsLabel = snap.Workspace
+		}
+		cardName = execCardTitle(g.cardBotName(bot), snap)
+	}
+	prevExecID := g.queuedBehindExecID(binding.DiscussionKey, t.execID)
+	agentLabel := g.execAgentLabel(t.execID, binding.Agent, bot.Model, bot.Effort)
+	cardJSON := BuildProgressCard(bot.ID, cardName, agentLabel, wsLabel, t.execID, tr("Queued"), "0s", "", "", "", 0, prevExecID)
+	sentInThread := t.inThread
+	sentID, serr := g.client.ReplyCard(ctx, bot.Profile, t.replyTo, sentInThread, cardJSON)
+	if serr != nil || sentID == "" {
+		sentID, serr = g.client.SendCard(ctx, bot.Profile, t.chatID, cardJSON)
+		if serr == nil && sentID != "" {
+			sentInThread = false
+		}
+	}
+	if serr != nil || sentID == "" {
+		log.Printf("lark bot %s: fallback progress card after reaction failure: %v", bot.Name, serr)
+		return
+	}
+	sentTopic, sentRoot := ac.topic, ac.rootID
+	if !sentInThread {
+		sentTopic = ""
+		sentRoot = ""
+	}
+	ac.cardMsgID = sentID
+	ac.deferred = false
+	ac.lightweight = false
+	ac.lastJSON = cardJSON
+	_ = g.host.SaveCard(store.LarkCard{
+		Kind:          "exec",
+		RefID:         t.execID,
+		BotID:         bot.ID,
+		ChatID:        t.chatID,
+		ReplyTo:       t.replyTo,
+		ThreadID:      sentTopic,
+		CardMsgID:     sentID,
+		DiscussionKey: binding.DiscussionKey,
+		Status:        "active",
+	})
+	g.mu.Lock()
+	ac.inThread = sentInThread
+	ac.topic = sentTopic
+	ac.rootID = sentRoot
+	ac.interleaved = false
+	g.markChatInterleavedLocked(t.chatID, sentTopic, sentRoot, t.execID)
+	g.mu.Unlock()
 }
 
 // execCardTarget 描述一张进度卡发到哪里；reuseCardID 非空时先尝试把已有卡片（如附件暂存卡）原地改成进度卡。
@@ -2282,15 +2387,15 @@ type execCardTarget struct {
 	reuseCardID string
 }
 
-// registerDeferredExecCard 为免 @ 群自主判断轮次登记未发卡记录：
-// 不预先在飞书发进度卡，保留 SyncTarget 关联；一旦 tickProgress 观测到实质工作进展再补发进度卡。
-func (g *Gateway) registerDeferredExecCard(bot BotConfig, binding store.LarkBinding, t execCardTarget) {
+// registerDeferredExecCard 登记暂不发进度卡的执行记录（silentTriage 静默分流或 lightweight 表情占位模式），
+// 保留 SyncTarget 关联，待 tickProgress 观测到升卡信号时再补发进度卡。
+func (g *Gateway) registerDeferredExecCard(bot BotConfig, binding store.LarkBinding, t execCardTarget, lightweight bool) *activeCard {
 	baseName := g.cardBotName(bot)
 	cardName := baseName
 	if snap, ok := g.host.ExecutionSnapshot(t.execID); ok {
 		cardName = execCardTitle(baseName, snap)
 	}
-	g.recordExecCard(bot, binding, t, cardName, "", "", t.inThread, true)
+	return g.recordExecCard(bot, binding, t, cardName, "", "", t.inThread, true, lightweight)
 }
 
 // startExecCard 为飞书发起的一轮执行发进度卡并登记，后续进度刷新与结果回写都靠这条记录找回发起的会话。
@@ -2323,10 +2428,10 @@ func (g *Gateway) startExecCard(ctx context.Context, bot BotConfig, binding stor
 		}
 		cardMsgID = sentID
 	}
-	g.recordExecCard(bot, binding, t, cardName, cardMsgID, cardJSON, sentInThread, false)
+	g.recordExecCard(bot, binding, t, cardName, cardMsgID, cardJSON, sentInThread, false, false)
 }
 
-func (g *Gateway) recordExecCard(bot BotConfig, binding store.LarkBinding, t execCardTarget, cardName, cardMsgID, cardJSON string, inThread, deferred bool) {
+func (g *Gateway) recordExecCard(bot BotConfig, binding store.LarkBinding, t execCardTarget, cardName, cardMsgID, cardJSON string, inThread, deferred, lightweight bool) *activeCard {
 	cardTopic, rootID := t.topic, t.rootID
 	if inThread {
 		if rootID == "" {
@@ -2338,7 +2443,11 @@ func (g *Gateway) recordExecCard(bot BotConfig, binding store.LarkBinding, t exe
 	}
 	status := "active"
 	if deferred {
-		status = "deferred"
+		if lightweight {
+			status = "lightweight"
+		} else {
+			status = "deferred"
+		}
 	}
 	_ = g.host.SaveCard(store.LarkCard{
 		Kind:          "exec",
@@ -2367,7 +2476,8 @@ func (g *Gateway) recordExecCard(bot BotConfig, binding store.LarkBinding, t exe
 	}
 	if deferred {
 		ac.deferred = true
-		ac.silentTriage = true
+		ac.silentTriage = !lightweight
+		ac.lightweight = lightweight
 		ac.binding = binding
 		ac.botCfg = bot
 	}
@@ -2378,6 +2488,7 @@ func (g *Gateway) recordExecCard(bot BotConfig, binding store.LarkBinding, t exe
 	g.setPromptBriefLocked(t.execID, t.brief)
 	g.activeCards[t.execID] = ac
 	g.mu.Unlock()
+	return ac
 }
 
 func (g *Gateway) setPromptBriefLocked(execID, brief string) {
@@ -4737,6 +4848,7 @@ func (g *Gateway) tickProgress(ctx context.Context) {
 						// 未发过进度卡的延迟静默轮次被合并：直接静默收尾，不向群内补发合并卡
 						c.closed = true
 						c.deferred = false
+						c.lightweight = false
 						_ = g.host.SaveCard(store.LarkCard{
 							Kind:          "exec",
 							RefID:         c.execID,
@@ -4818,8 +4930,19 @@ func (g *Gateway) tickProgress(ctx context.Context) {
 			continue
 		}
 		if c.deferred && c.cardMsgID == "" {
-			// 免 @ 群自主判断轮次：仅当观测到实质工作进展（非 posse discussion read/task done）时再补发进度卡，避免闲聊刷屏
-			if !hasSubstantiveProgress(snap) {
+			if c.lightweight {
+				// 轻量表情占位轮次：纯思考耗时与普通流式出字不升卡，仅在实质干活信号出现时补发进度卡
+				if !shouldPromoteLightweight(snap, prevExecID) {
+					c.patchMu.Unlock()
+					continue
+				}
+			} else if c.silentTriage {
+				// 免 @ 群自主判断轮次：仅当观测到实质工作进展（非 posse discussion read/task done）时再补发进度卡，避免闲聊刷屏
+				if !hasSubstantiveProgress(snap) {
+					c.patchMu.Unlock()
+					continue
+				}
+			} else {
 				c.patchMu.Unlock()
 				continue
 			}
@@ -4837,14 +4960,19 @@ func (g *Gateway) tickProgress(ctx context.Context) {
 				c.patchMu.Unlock()
 				continue
 			}
+			cardStatus := "active"
+			if c.silentTriage {
+				cardStatus = "active_triage"
+			}
+			sentTopic, sentRoot := c.topic, c.rootID
+			if !sentInThread {
+				sentTopic = ""
+				sentRoot = ""
+			}
 			c.cardMsgID = sentID
 			c.deferred = false
+			c.lightweight = false
 			c.lastJSON = cardJSON
-			c.inThread = sentInThread
-			if !sentInThread {
-				c.topic = ""
-				c.rootID = ""
-			}
 			discKey := snap.Discussion
 			if discKey == "" {
 				discKey = c.binding.DiscussionKey
@@ -4855,16 +4983,20 @@ func (g *Gateway) tickProgress(ctx context.Context) {
 				BotID:         c.botID,
 				ChatID:        c.chatID,
 				ReplyTo:       c.replyTo,
-				ThreadID:      c.topic,
+				ThreadID:      sentTopic,
 				CardMsgID:     sentID,
 				DiscussionKey: discKey,
-				Status:        "active_triage",
+				Status:        cardStatus,
 			})
-			c.patchMu.Unlock()
+			// 严格遵守单一锁序 c.patchMu -> g.mu 更新跨协程共享的话题与插队状态，消除数据竞争。
 			g.mu.Lock()
+			c.inThread = sentInThread
+			c.topic = sentTopic
+			c.rootID = sentRoot
 			c.interleaved = false
-			g.markChatInterleavedLocked(c.chatID, c.topic, c.rootID, c.execID)
+			g.markChatInterleavedLocked(c.chatID, sentTopic, sentRoot, c.execID)
 			g.mu.Unlock()
+			c.patchMu.Unlock()
 			continue
 		}
 		if cardJSON == c.lastJSON {
@@ -5023,6 +5155,7 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 	var progressMsgID, replyTo, topic, rootID string
 	inThread := false
 	isTriage := false
+	isLightweight := false
 	if ac != nil {
 		// 在单卡锁下先原子认领终态并等待任何在途延迟发卡或进度补丁完成，彻底消除并发发卡竞态。
 		ac.patchMu.Lock()
@@ -5033,6 +5166,7 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 		topic = ac.topic
 		rootID = ac.rootID
 		isTriage = ac.silentTriage
+		isLightweight = ac.lightweight
 		ac.patchMu.Unlock()
 	} else if stored, err := g.host.GetCard("exec", execID); err == nil {
 		progressMsgID = stored.CardMsgID
@@ -5040,6 +5174,7 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 		topic = stored.ThreadID
 		inThread = binding.ChatType == "group" && topic != ""
 		isTriage = stored.Status == "deferred" || stored.Status == "active_triage"
+		isLightweight = stored.Status == "lightweight"
 	} else if binding.ChatType == "group" && syncThreadID != "" {
 		topic = syncThreadID
 		inThread = true
@@ -5088,6 +5223,27 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 			})
 			return
 		}
+	}
+
+	// 轻量模式未升卡轮次：执行成功且回复内容适合飞书纯文本时，直接引用原消息发送纯文本；
+	// 若纯文本发送失败则兜底继续走下方结果卡流程，避免丢消息。
+	if isLightweight && progressMsgID == "" && outcome == "done" && canSendPlainTextReply(body, sanitizedSpec, normActions, opts.DispatchedTasks) {
+		msgID, sentTopic, sentRoot, perr := g.sendPlainTextReply(bot, binding.ChatID, replyTo, inThread, topic, rootID, strings.TrimSpace(body))
+		if perr == nil {
+			if msgID != "" {
+				if err := g.host.SaveCard(store.LarkCard{
+					Kind: "result", RefID: execID, BotID: bot.ID, ChatID: binding.ChatID,
+					ReplyTo: replyTo, ThreadID: sentTopic, CardMsgID: msgID, DiscussionKey: discKey, Status: outcome,
+				}); err != nil {
+					log.Printf("lark bot %s: save lightweight text result: %v", bot.Name, err)
+				}
+			} else {
+				log.Printf("lark bot %s: lightweight plain text reply succeeded with empty message_id", bot.Name)
+			}
+			g.markChatInterleaved(binding.ChatID, sentTopic, sentRoot, execID)
+			return
+		}
+		log.Printf("lark bot %s: lightweight plain text reply failed (fallback to card): %v", bot.Name, perr)
 	}
 
 	// 手动停止且没有正文结论时，原地把进度卡改成「已停止」后安静返回；若补丁失败则继续走下方降级发新卡，不留僵尸停止按钮。
@@ -5376,8 +5532,10 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 	haveActive := false
 	inThread := false
 	g.mu.Lock()
+	var questionAC *activeCard
 	if ac := g.activeCards[execID]; ac != nil {
 		haveActive = true
+		questionAC = ac
 		if ac.replyTo != "" {
 			replyTo = ac.replyTo
 		}
@@ -5386,6 +5544,19 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 		rootID = ac.rootID
 	}
 	g.mu.Unlock()
+	if questionAC != nil {
+		// 一旦进入交互提问卡片流程，退出轻量延迟态（同时关闭 deferred 防止误入静默分流），终态回复统一走结果卡。
+		questionAC.patchMu.Lock()
+		if questionAC.lightweight {
+			questionAC.lightweight = false
+			questionAC.deferred = false
+		}
+		questionAC.patchMu.Unlock()
+	}
+	if ec, err := g.host.GetCard("exec", execID); err == nil && ec.Status == "lightweight" {
+		ec.Status = "active"
+		_ = g.host.SaveCard(ec)
+	}
 	if !haveActive {
 		if ec, err := g.host.GetCard("exec", execID); err == nil {
 			if ec.ReplyTo != "" {
@@ -7725,6 +7896,96 @@ func isNoReplyBody(body string) bool {
 		}
 	}
 	return false
+}
+
+const maxLightweightPlainRunes = 400
+
+var (
+	reMDFence       = regexp.MustCompile("(?m)^\\s*(?:`{3,}|~{3,})")
+	reMDQuote       = regexp.MustCompile(`(?m)^\s*>\s+\S`)
+	reMDPlusBullet  = regexp.MustCompile(`(?m)^\s*[-*+]\s+\S`)
+	reMDOrderedList = regexp.MustCompile(`(?m)^\s*\d+[.)]\s+\S`)
+	reMDTableSep    = regexp.MustCompile(`(?m)^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$`)
+	reMDBold        = regexp.MustCompile(`(?m)(?:^|[^0-9A-Za-z])\*\*[^\s*\n](?:[^*\n]|\*[^\s*\n])*\*\*`)
+	reMDLink        = regexp.MustCompile(`\[[^\]\n]+\]\([a-zA-Z][a-zA-Z0-9+.-]*:[^\s)\n]+\)`)
+)
+
+// shouldPromoteLightweight 判断轻量表情占位轮次是否进入重任务阶段（需要补发进度卡与停止按钮）。
+// 纯思考耗时与普通流式出字不触发升卡；仅在实质工具调用、挂起/阻塞、排队等待、审批挂起或派发子任务时升卡。
+func shouldPromoteLightweight(snap ExecSnap, queuedBehind string) bool {
+	if snap.PendingApproval || snap.Subagents > 0 || snap.TraceCount > 0 {
+		return true
+	}
+	if snap.State == store.ExecHeld || snap.State == store.ExecBlocked {
+		return true
+	}
+	if snap.State == "queued" && queuedBehind != "" {
+		return true
+	}
+	if tool := strings.TrimSpace(snap.Tool); tool != "" && !IsPosseControlTool(tool, snap.ToolInput) {
+		return true
+	}
+	return false
+}
+
+// canSendPlainTextReply 判断轻量模式未升卡的完成回复是否适合直接发飞书纯文本。
+// 飞书 text 消息不渲染 Markdown；正文超长或含标题、代码块、引用块、表格、加粗、链接、多条列表、富卡片、按钮或子任务时改发结果卡。
+func canSendPlainTextReply(body, cardSpec string, actions []string, tasks []OriginTaskRef) bool {
+	if strings.TrimSpace(cardSpec) != "" || len(actions) > 0 || len(tasks) > 0 {
+		return false
+	}
+	clean := strings.TrimSpace(body)
+	if clean == "" {
+		return false
+	}
+	if utf8.RuneCountInString(clean) > maxLightweightPlainRunes {
+		return false
+	}
+	return !hasRichMarkdownForCard(clean)
+}
+
+func hasRichMarkdownForCard(text string) bool {
+	if strings.Contains(text, "```") || reMDFence.MatchString(text) || reMDQuote.MatchString(text) {
+		return true
+	}
+	if reMDHeading.MatchString(text) || reMDTableSep.MatchString(text) || reMDBold.MatchString(text) || reMDLink.MatchString(text) {
+		return true
+	}
+	if len(reMDPlusBullet.FindAllString(text, 3))+len(reMDOrderedList.FindAllString(text, 3)) >= 3 {
+		return true
+	}
+	return false
+}
+
+// sendPlainTextReply 以机器人身份发送轻量纯文本回复：优先引用原消息，失败时兜底直发会话。
+func (g *Gateway) sendPlainTextReply(bot BotConfig, chatID, replyTo string, inThread bool, topic, rootID, text string) (msgID, sentTopic, sentRoot string, err error) {
+	if replyTo != "" {
+		rctx, rcancel := context.WithTimeout(context.Background(), 15*time.Second)
+		msgID, err = g.client.ReplyText(rctx, bot.Profile, replyTo, inThread, text)
+		rcancel()
+		if err == nil {
+			if inThread {
+				if rootID == "" {
+					rootID = replyTo
+				}
+				return msgID, topic, rootID, nil
+			}
+			return msgID, "", "", nil
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", "", "", err
+		}
+	}
+	if ts, ok := g.client.(botTextSender); ok {
+		sctx, scancel := context.WithTimeout(context.Background(), 15*time.Second)
+		msgID, err = ts.SendText(sctx, bot.Profile, chatID, text)
+		scancel()
+		return msgID, "", "", err
+	}
+	if err == nil {
+		err = errors.New("bot text sender unavailable")
+	}
+	return "", "", "", err
 }
 
 // hasSubstantiveProgress 判断免 @ 群自主判断轮次是否已经开始实质干活（而不只是在读取讨论消息或准备回报 NO_REPLY）。

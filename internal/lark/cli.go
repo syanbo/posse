@@ -143,6 +143,16 @@ type CardActionEvent struct {
 	Option      string `json:"option"`
 }
 
+// botReactionClient 抽象机器人身份给消息贴表情的可选能力（由 CLIClient 实现）。
+type botReactionClient interface {
+	AddReaction(ctx context.Context, profile, messageID, emojiType string) error
+}
+
+// botTextSender 抽象机器人身份直发纯文本消息的可选能力（引用回复失败时降级兜底）。
+type botTextSender interface {
+	SendText(ctx context.Context, profile, chatID, text string) (string, error)
+}
+
 // Client 抽象与本机 lark-cli 的交互，方便单测注入假实现。
 type Client interface {
 	Profiles(ctx context.Context) ([]ProfileInfo, error)
@@ -706,19 +716,103 @@ func (c *CLIClient) ReplyCard(ctx context.Context, profile, messageID string, in
 	return parseLarkMessageID(out)
 }
 
+// ReplyText 以机器人身份引用回复纯文本消息；使用 --msg-type text --content JSON 避免首字符 @ 被 lark-cli 误判为文件。
 func (c *CLIClient) ReplyText(ctx context.Context, profile, messageID string, inThread bool, text string) (string, error) {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return "", errors.New("message ID is required")
+	}
 	if strings.TrimSpace(text) == "" {
 		return "", errors.New("reply text is required")
 	}
-	args := []string{"im", "+messages-reply", "--as", "bot", "--message-id", messageID, "--text", "-"}
+	payload, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return "", err
+	}
+	args := []string{
+		"im", "+messages-reply", "--as", "bot",
+		"--message-id", messageID,
+		"--msg-type", "text", "--content", "-",
+		"--format", "json",
+	}
 	if inThread {
 		args = append(args, "--reply-in-thread")
 	}
-	out, err := c.run(ctx, profile, "", []byte(text), args...)
+	out, err := c.run(ctx, profile, "", payload, args...)
 	if err != nil {
 		return "", err
 	}
 	return parseLarkMessageID(out)
+}
+
+// SendText 以机器人身份向指定会话发送纯文本消息，供引用回复失败时兜底直发。
+func (c *CLIClient) SendText(ctx context.Context, profile, chatID, text string) (string, error) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return "", errors.New("chat ID is required")
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("message text is required")
+	}
+	payload, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return "", err
+	}
+	out, err := c.run(ctx, profile, "", payload,
+		"im", "+messages-send", "--as", "bot",
+		"--chat-id", chatID,
+		"--msg-type", "text", "--content", "-",
+		"--format", "json")
+	if err != nil {
+		return "", err
+	}
+	return parseLarkMessageID(out)
+}
+
+// AddReaction 以机器人身份给指定消息贴表情（如 Typing），失败时返回错误供网关降级发进度卡。
+func (c *CLIClient) AddReaction(ctx context.Context, profile, messageID, emojiType string) error {
+	messageID = strings.TrimSpace(messageID)
+	emojiType = strings.TrimSpace(emojiType)
+	if messageID == "" || emojiType == "" {
+		return errors.New("message ID and emoji type are required")
+	}
+	paramsJSON, err := json.Marshal(map[string]string{"message_id": messageID})
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(map[string]any{
+		"reaction_type": map[string]string{"emoji_type": emojiType},
+	})
+	if err != nil {
+		return err
+	}
+	out, err := c.run(ctx, profile, "", body,
+		"im", "reactions", "create", "--as", "bot",
+		"--params", string(paramsJSON),
+		"--data", "-", "--format", "json")
+	if err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	var env struct {
+		OK    *bool `json:"ok"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return fmt.Errorf("parse lark reaction response: %w", err)
+	}
+	if env.OK != nil && !*env.OK {
+		if msg := strings.TrimSpace(env.Error.Message); msg != "" {
+			return errors.New(msg)
+		}
+		return errors.New("lark reaction API returned ok=false")
+	}
+	return nil
 }
 
 func (c *CLIClient) PatchCard(ctx context.Context, profile, cardMsgID, cardJSON string) error {

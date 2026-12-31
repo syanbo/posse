@@ -91,6 +91,14 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 	if err := lark.ValidateIdentityMode(p.Bot.IdentityMode); err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
 	}
+	if err := lark.ValidateReplyStyle(p.Bot.ReplyStyle); err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+	}
+	if p.Bot.GroupDefaults != nil {
+		if err := lark.ValidateReplyStyle(p.Bot.GroupDefaults.ReplyStyle); err != nil {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid groupDefaults.replyStyle %q (auto|card)", p.Bot.GroupDefaults.ReplyStyle)
+		}
+	}
 	if err := lark.ValidateBotPolicy(p.Bot.ReadOnlyHosts, p.Bot.TrustedScripts); err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
 	}
