@@ -377,6 +377,7 @@ func sessionChatTasksToViews(items []rpc.SessionChatTask) []chatTaskItemView {
 			ID:          it.ID,
 			Kind:        it.Kind,
 			Status:      it.Status,
+			Depth:       it.Depth,
 			Command:     it.Command,
 			Description: it.Description,
 			TerminalID:  it.TerminalID,

@@ -236,3 +236,105 @@ func TestDiscussionLocalLateRemotePollCannotChangeDiscussions(t *testing.T) {
 	}
 	assertNoRemoteDiscussion(t, remote, "")
 }
+
+// TestDiscussionLocalNewPhase3RPCsIgnoreRemoteViewer 验证阶段 3 全部机器人新 RPC（预发送队列 5 接口、软停、
+// 离线上下文明细 session.chat.context、已结束任务 task.show 与终端速览 terminal.read）即使从远端视图发起，
+// 也严格走本机 windowOwner().discussionRequest()，零漏发到远端主机。
+func TestDiscussionLocalNewPhase3RPCsIgnoreRemoteViewer(t *testing.T) {
+	methods := []string{
+		"discussion.queue.enqueue",
+		"discussion.queue.recall",
+		"discussion.queue.remove",
+		"discussion.queue.sendNow",
+		"discussion.queue.resume",
+		"discussion.stop",
+		"session.chat.context",
+		"task.show",
+		"terminal.read",
+	}
+	handlers := map[string]rpc.Handler{}
+	for _, method := range methods {
+		m := method
+		handlers[m] = func(context.Context, json.RawMessage) (any, error) {
+			switch m {
+			case "session.chat.context":
+				return rpc.SessionChatContextResult{Known: true, TotalTokens: 12000, MaxTokens: 200000}, nil
+			case "task.show":
+				return map[string]any{"id": "k_11223344", "status": "done"}, nil
+			case "terminal.read":
+				return map[string]any{"lines": []string{"ok"}}, nil
+			case "discussion.queue.recall":
+				return map[string]any{"discussion": "room", "recalledToken": "tok_local", "item": map[string]any{"id": "dq_1", "body": "recalled"}, "queuedDrafts": []any{}}, nil
+			default:
+				return map[string]any{"discussion": "room", "queuedDrafts": []any{}}, nil
+			}
+		}
+	}
+	_, a, b, local, remote := localDiscussionFixture(t, handlers)
+	a.disc.sel = "room"
+	a.disc.d = &discDetail{
+		key:  "room",
+		info: discSummary{Key: "room", Status: "active"},
+		execs: map[string]discExec{
+			"x_run": {ID: "x_run", Member: "mb1", State: "running", Worker: "t_local"},
+		},
+	}
+
+	// 1. 直接经远端 viewer 的 discussionRequest() 调用全部新方法，均必须命中 local 且零漏发到 remote
+	for _, method := range methods {
+		err := b.discussionRequest().call(method, map[string]any{"discussion": "room", "id": "dq_1", "execution": "x_run", "member": "mb1", "task": "k_11223344", "terminal": "t_local"}, nil, time.Second)
+		if err != nil {
+			t.Fatalf("%s failed through remote viewer discussionRequest: %v", method, err)
+		}
+		if _, ok := local.find(method); !ok {
+			t.Fatalf("%s did not reach local daemon", method)
+		}
+	}
+
+	// 2. 通过高层业务入口从远端 viewer b 触发队列、软停、上下文与已结束任务查询，确认全部隔离在 local
+	local.mu.Lock()
+	local.calls = nil
+	local.mu.Unlock()
+
+	ds := a.discDockFor("room")
+	b.enqueueDiscMessage("room", map[string]any{"discussion": "room", "body": "queued"}, true)
+	waitDraftUpdate(t, a, func() bool { _, ok := local.find("discussion.queue.enqueue"); return ok })
+
+	b.recallDiscQueueItem("room", ds, "dq_1")
+	waitDraftUpdate(t, a, func() bool { _, ok := local.find("discussion.queue.recall"); return ok })
+
+	b.removeDiscQueueItem("room", ds, "dq_1", "a_1")
+	waitDraftUpdate(t, a, func() bool { _, ok := local.find("discussion.queue.remove"); return ok })
+
+	b.sendNowDiscQueueItem("room", ds, "dq_1")
+	waitDraftUpdate(t, a, func() bool { _, ok := local.find("discussion.queue.sendNow"); return ok })
+
+	b.resumeDiscQueue("room", ds)
+	waitDraftUpdate(t, a, func() bool { _, ok := local.find("discussion.queue.resume"); return ok })
+
+	b.stopDiscActiveExec("room", a.disc.d, ds)
+	waitDraftUpdate(t, a, func() bool { _, ok := local.find("discussion.stop"); return ok })
+
+	b.fetchDiscContextBreakdown("room", "mb1", "", ds, false)
+	waitDraftUpdate(t, a, func() bool { _, ok := local.find("session.chat.context"); return ok })
+
+	b.openDiscTaskItem(nil, "room", chatTaskItemView{ID: "worker:k_11223344", Kind: "worker", Status: "completed"})
+	waitDraftUpdate(t, a, func() bool { _, ok := local.find("task.show"); return ok })
+
+	b.openDiscTermPeek("room", "w1", "t_local", ds)
+	waitDraftUpdate(t, a, func() bool { _, ok := local.find("terminal.read"); return ok })
+
+	// 核对远端 daemon 未收到任何讨论/队列/上下文/任务/终端速览调用
+	assertNoRemoteDiscussion(t, remote, "")
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	for _, c := range remote.calls {
+		method := c.method
+		if c.method == "desktop.call" {
+			method, _ = c.params["method"].(string)
+		}
+		if method == "session.chat.context" || method == "task.show" || method == "terminal.read" {
+			t.Fatalf("local discussion helper leaked %s to remote daemon", method)
+		}
+	}
+}

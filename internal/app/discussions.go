@@ -26,6 +26,8 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/errtext"
+	"posse/internal/history"
+	"posse/internal/rpc"
 	"posse/internal/store"
 	"posse/locales"
 )
@@ -124,17 +126,19 @@ type discList struct {
 }
 
 type discPerm struct {
-	ID          string    `json:"id"`
-	ExecID      string    `json:"execId"`
-	Worker      string    `json:"worker"`
-	Member      string    `json:"member"`
-	Agent       string    `json:"agent"`
-	Tool        string    `json:"tool"`
-	Summary     string    `json:"summary"`
-	FullCommand string    `json:"fullCommand,omitempty"`
-	Workspace   string    `json:"workspace,omitempty"`
-	RuleLabel   string    `json:"ruleLabel,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID                 string    `json:"id"`
+	ExecID             string    `json:"execId"`
+	Worker             string    `json:"worker"`
+	Member             string    `json:"member"`
+	Agent              string    `json:"agent"`
+	Tool               string    `json:"tool"`
+	Summary            string    `json:"summary"`
+	FullCommand        string    `json:"fullCommand,omitempty"`
+	Workspace          string    `json:"workspace,omitempty"`
+	BlockedSegments    []string  `json:"blockedSegments,omitempty"`
+	RuleLabel          string    `json:"ruleLabel,omitempty"`
+	AllowRoundEligible bool      `json:"allowRoundEligible,omitempty"`
+	CreatedAt          time.Time `json:"createdAt"`
 }
 
 type discResolvedPerm struct {
@@ -164,6 +168,14 @@ type discView struct {
 	Progress            map[string]discProgress // 活跃执行的实时进度（仅本机拥有）
 	Permissions         []discPerm              // 活跃 worker 上挂起等待审批的工具权限请求（仅本机拥有）
 	ResolvedPermissions []discResolvedPerm      // 近期已裁决的工具权限回显（含决策来源）
+	// 以下顶层实时字段仅在全量加载与 since > 0 增量轮询时刷新；历史翻页（before/after/around）绝不覆盖清空。
+	QueuedDrafts     []store.DiscQueuedMessage              `json:"queuedDrafts,omitempty"`
+	QueuePaused      bool                                   `json:"queuePaused,omitempty"`
+	QueuePauseReason string                                 `json:"queuePauseReason,omitempty"`
+	QueuePauseError  string                                 `json:"queuePauseError,omitempty"`
+	MemberTasks      map[string]rpc.SessionChatTasksState   `json:"memberTasks,omitempty"`
+	MemberTodos      map[string][]history.TodoItem          `json:"memberTodos,omitempty"`
+	MemberContext    map[string]rpc.SessionChatContextBrief `json:"memberContext,omitempty"`
 }
 
 // discPoll 是一次轮询拿到的讨论数据：列表（序号没变时 Items 为空）和打开的讨论（全量或增量）。
@@ -239,30 +251,37 @@ type discDetail struct {
 	// moreAfter 是读进来的不是最新的一段（定位到远处、往前翻丢掉了后面）：新消息不接上来，给「跳到最新」
 	moreAfter                bool
 	rev                      int64
-	md                       map[string][]mdBlock                 // 消息 ID → 解析好的 Markdown，配合 mdBody 按正文变化增量重解析
-	mdBody                   map[string]string                    // 消息 ID → 已解析的原文，用于流式正文更新时精准失效缓存
-	mdChunks                 map[string][]discMDChunk             // 消息 ID → 块级虚拟化切分结果缓存（nil 表示未超阈值无需拆分）
-	disableMDChunk           bool                                 // 仅单测/基准开关：关闭块级虚拟化用于同场景对比基线
-	live                     map[string]string                    // worker 终端的实时状态，每次轮询都换
-	progress                 map[string]discProgress              // 本机活跃执行的实时进度，每次轮询都换
-	perms                    []discPerm                           // 本机活跃 worker 上挂起等待裁决的权限请求，每次轮询都换
-	resolvedPerms            []discResolvedPerm                   // 近期已裁决的权限审批回显（含决策来源）
-	scroll                   *ui.ScrollState                      // 每个群聊独立的滚动状态，防止分屏双群聊共用 Handle 或切焦点跳顶
-	listEl                   *ui.ListElement[discListRow, string] // 当前挂载的消息区虚拟列表（按群聊独立保持）
-	listEpoch                uint64                               // 仅在 around 远距整页替换时递增，驱动重建干净滚动上下文
-	listReady                bool                                 // 是否已完成首帧 FollowEnd 初始化
-	pendingScrollEnd         bool                                 // 待下一帧列表挂载后立即滚到底部
-	pendingHoldPlace         bool                                 // 待下一帧列表挂载后保持当前位置
-	follow                   bool                                 // 停在底部：新消息来了跟着滚（按群聊独立保持）
-	seen                     int64                                // 该群聊看过的最新序号（按群聊独立计算未读气泡）
-	loadingOlder             bool                                 // 该群聊正在拉取更早一页
-	olderErr                 string                               // 该群聊上次拉取更早一页失败文案
-	olderRetryAt             time.Time                            // 该群聊更早页自动预加载失败退避截止时间
-	loadingNewer             bool                                 // 该群聊正在拉取更新一页
-	newerErr                 string                               // 该群聊上次拉取更新一页失败文案
-	newerRetryAt             time.Time                            // 该群聊更新页自动预加载失败退避截止时间
-	loadingAround            bool                                 // 该群聊正在执行远距定位整页拉取
-	pendingManualOlderReveal string                               // 手动点顶部加载旧页后的一次性温和揭示锚点 ID
+	md                       map[string][]mdBlock                   // 消息 ID → 解析好的 Markdown，配合 mdBody 按正文变化增量重解析
+	mdBody                   map[string]string                      // 消息 ID → 已解析的原文，用于流式正文更新时精准失效缓存
+	mdChunks                 map[string][]discMDChunk               // 消息 ID → 块级虚拟化切分结果缓存（nil 表示未超阈值无需拆分）
+	disableMDChunk           bool                                   // 仅单测/基准开关：关闭块级虚拟化用于同场景对比基线
+	live                     map[string]string                      // worker 终端的实时状态，每次轮询都换
+	progress                 map[string]discProgress                // 本机活跃执行的实时进度，每次轮询都换
+	perms                    []discPerm                             // 本机活跃 worker 上挂起等待裁决的权限请求，每次轮询都换
+	resolvedPerms            []discResolvedPerm                     // 近期已裁决的权限审批回显（含决策来源）
+	queuedDrafts             []store.DiscQueuedMessage              // 持久化预发送队列（不落 disc_messages，不提前发飞书）
+	queuePaused              bool                                   // 预发送队列是否处于暂停态
+	queuePauseReason         string                                 // 暂停原因（user_stop | send_failed）
+	queuePauseError          string                                 // send_failed 时的失败明细
+	memberTasks              map[string]rpc.SessionChatTasksState   // 成员多级后台任务树快照
+	memberTodos              map[string][]history.TodoItem          // 成员实时 Todo 列表
+	memberContext            map[string]rpc.SessionChatContextBrief // 成员上下文窗口占用摘要（含空闲回收离线回退）
+	scroll                   *ui.ScrollState                        // 每个群聊独立的滚动状态，防止分屏双群聊共用 Handle 或切焦点跳顶
+	listEl                   *ui.ListElement[discListRow, string]   // 当前挂载的消息区虚拟列表（按群聊独立保持）
+	listEpoch                uint64                                 // 仅在 around 远距整页替换时递增，驱动重建干净滚动上下文
+	listReady                bool                                   // 是否已完成首帧 FollowEnd 初始化
+	pendingScrollEnd         bool                                   // 待下一帧列表挂载后立即滚到底部
+	pendingHoldPlace         bool                                   // 待下一帧列表挂载后保持当前位置
+	follow                   bool                                   // 停在底部：新消息来了跟着滚（按群聊独立保持）
+	seen                     int64                                  // 该群聊看过的最新序号（按群聊独立计算未读气泡）
+	loadingOlder             bool                                   // 该群聊正在拉取更早一页
+	olderErr                 string                                 // 该群聊上次拉取更早一页失败文案
+	olderRetryAt             time.Time                              // 该群聊更早页自动预加载失败退避截止时间
+	loadingNewer             bool                                   // 该群聊正在拉取更新一页
+	newerErr                 string                                 // 该群聊上次拉取更新一页失败文案
+	newerRetryAt             time.Time                              // 该群聊更新页自动预加载失败退避截止时间
+	loadingAround            bool                                   // 该群聊正在执行远距定位整页拉取
+	pendingManualOlderReveal string                                 // 手动点顶部加载旧页后的一次性温和揭示锚点 ID
 	// summaryMD 是解析好的摘要，summarySrc 是它对应的原文（摘要换了才重新解析）
 	summaryMD  []mdBlock
 	summarySrc string
@@ -608,9 +627,30 @@ func (d *discDetail) merge(v discView) {
 }
 
 func newDiscDetail(v discView) *discDetail {
-	d := &discDetail{key: v.Discussion.Key, info: v.Discussion, msgs: v.Messages, members: v.Members, keyMsgs: v.Key, more: v.More,
-		moreAfter: v.MoreAfter, rev: v.Discussion.Rev, execs: map[string]discExec{}, md: map[string][]mdBlock{}, live: v.Live, progress: v.Progress, perms: v.Permissions, resolvedPerms: v.ResolvedPermissions,
-		follow: true}
+	d := &discDetail{
+		key:              v.Discussion.Key,
+		info:             v.Discussion,
+		msgs:             v.Messages,
+		members:          v.Members,
+		keyMsgs:          v.Key,
+		more:             v.More,
+		moreAfter:        v.MoreAfter,
+		rev:              v.Discussion.Rev,
+		execs:            map[string]discExec{},
+		md:               map[string][]mdBlock{},
+		live:             v.Live,
+		progress:         v.Progress,
+		perms:            v.Permissions,
+		resolvedPerms:    v.ResolvedPermissions,
+		queuedDrafts:     v.QueuedDrafts,
+		queuePaused:      v.QueuePaused,
+		queuePauseReason: v.QueuePauseReason,
+		queuePauseError:  v.QueuePauseError,
+		memberTasks:      v.MemberTasks,
+		memberTodos:      v.MemberTodos,
+		memberContext:    v.MemberContext,
+		follow:           true,
+	}
 	for _, x := range v.Executions {
 		d.execs[x.ID] = x
 	}
@@ -712,8 +752,9 @@ type discBoard struct {
 	insTab            map[string]string
 	memCache          map[string]discBotMemCache
 
-	// 会话内 Tab 栏（终端 / 文件 / Diff）、内嵌终端连接与右侧复用侧边栏当前页签
+	// 会话内 Tab 栏（终端 / 文件 / Diff）、底部停靠栈状态、内嵌终端连接与右侧复用侧边栏当前页签
 	tabStates      map[string]*discTabState
+	dockStates     map[string]*discDockState
 	termViews      map[string]*termView
 	rightTab       string // ""=会话 | "files"=文件 | "history"=历史 | "skills"=技能
 	returnKey      string // 只读查看已归档会话时记住来源活跃会话，支持不恢复归档直接一键返回
@@ -886,11 +927,21 @@ func (a *app) applyDiscussions(p *discPoll) {
 		case b.d != nil && b.d.key == p.key && b.d.rev == p.since:
 			b.d.merge(*v)
 		}
-		if b.d != nil && b.d.key == p.key && v.Live != nil {
-			b.d.live = v.Live
-			b.d.progress = v.Progress
-			b.d.perms = v.Permissions
-			b.d.resolvedPerms = v.ResolvedPermissions
+		if b.d != nil && b.d.key == p.key {
+			if v.Live != nil {
+				b.d.live = v.Live
+				b.d.progress = v.Progress
+				b.d.perms = v.Permissions
+				b.d.resolvedPerms = v.ResolvedPermissions
+			}
+			// 非历史翻页（全量首屏与 since > 0 增量轮询）统一同步顶层实时队列、多级任务树、Todo 与上下文读数。
+			b.d.queuedDrafts = v.QueuedDrafts
+			b.d.queuePaused = v.QueuePaused
+			b.d.queuePauseReason = v.QueuePauseReason
+			b.d.queuePauseError = v.QueuePauseError
+			b.d.memberTasks = v.MemberTasks
+			b.d.memberTodos = v.MemberTodos
+			b.d.memberContext = v.MemberContext
 		}
 		if b.d != nil {
 			if b.details == nil {
@@ -935,6 +986,10 @@ func (b *discBoard) pruneRemovedDetailState(detail *discDetail) {
 	}
 	delete(b.filter, detail.key)
 	delete(b.insTab, detail.key)
+	if ds := b.dockStates[detail.key]; ds != nil {
+		ds.cancelTimers()
+		delete(b.dockStates, detail.key)
+	}
 	for _, msg := range detail.msgs {
 		delete(b.extCardFallback, msg.ID)
 		delete(b.chatterExpanded, "chatter-"+msg.ID)
@@ -1125,8 +1180,11 @@ func (a *app) selectDiscussion(key string) {
 	}
 	*b = discBoard{list: b.list, d: cached, details: b.details, panel: b.panel, self: b.self,
 		discDraft: b.drafts[key], drafts: b.drafts, searchSeq: b.searchSeq,
-		tabStates: b.tabStates, termViews: b.termViews, rightTab: b.rightTab, returnKey: nextReturn, hist: b.hist, botMenuOpen: b.botMenuOpen}
+		tabStates: b.tabStates, dockStates: b.dockStates, termViews: b.termViews, rightTab: b.rightTab, returnKey: nextReturn, hist: b.hist, botMenuOpen: b.botMenuOpen}
 	b.sel = key
+	if ds := b.dockStates[key]; ds != nil && ds.textSig != nil && ds.textSig.Peek() != b.text {
+		ds.textSig.Set(b.text)
+	}
 	a.releaseInactiveDiscTermViews()
 	var rev int64
 	if cached != nil {
@@ -2085,129 +2143,220 @@ func (a *app) discDetailUpper(d *discDetail, isVisible func() bool, col ui.Eleme
 	return a.discDetailBanners(d, col)
 }
 
-// discChatPaneView 将对话主区拆成「持久消息虚拟列表」、「状态横幅」与「底部输入区」三个独立响应槽：
-// 消息流在同讨论实例下跨 discSig、分页、新消息、滚动与引用/高亮持久化挂载，避免翻页或状态变化销毁重建整棵 ui.List。
+// discChatPaneView 将对话主区拆成「持久消息虚拟列表」与「对齐活跃会话的底部停靠栈（限高滚动横幅区 → 独立排队托盘 → NoShrink 零抖动输入卡）」：
+// 消息流与输入卡各自持久化挂载，后台轮询、状态切变、增删附件与引用切换均绝不销毁重建 TextArea。
 func (a *app) discChatPaneView(roomKey string, archived bool, discHold *dragHoldState, discHoldSig *ui.Signal[uint64], isCovered func() bool) {
 	c := ui.Current()
+	ds := a.discDockFor(roomKey)
 	col := ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable()
-	col.Children(func() {
-		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
-			type msgMountKey struct {
-				detail       *discDetail
-				listEpoch    uint64
-				theme        *ui.Theme
-				reduceMotion bool
-				locale       string
-				mdSize       float32
-			}
-			var lastMount msgMountKey
-			var hasMount bool
-			ui.DynamicOn(func() msgMountKey {
-				a.sigs.discSig().Get()
-				discHoldSig.Get()
-				th := curTheme()
-				rm := reduceMotion(ui.Current())
-				if hasMount && discHold.active() && lastMount.theme == th {
-					return lastMount
-				}
-				d := a.discDetailFor(roomKey)
-				var epoch uint64
-				if d != nil {
-					epoch = d.listEpoch
-				}
-				lastMount = msgMountKey{
-					detail:       d,
-					listEpoch:    epoch,
-					theme:        th,
-					reduceMotion: rm,
-					locale:       c.Locale(),
-					mdSize:       a.mdSize(),
-				}
-				hasMount = true
-				return lastMount
-			}, func(k msgMountKey) {
-				a.sigs.inBuild++
-				defer func() { a.sigs.inBuild-- }()
-				if k.detail == nil {
-					return
-				}
-				a.discMessagesPersistent(k.detail, func() bool { return !isCovered() }, discHold, discHoldSig)
-			})
-		})
-
-		type bannerKey struct {
-			hash         uint64
-			theme        *ui.Theme
-			reduceMotion bool
-			locale       string
+	col.OnFileDrop(func(dropped []string) {
+		if archived || len(dropped) == 0 {
+			return
 		}
-		var lastBanner bannerKey
-		var hasBanner bool
-		ui.DynamicOn(func() bannerKey {
-			a.sigs.discSig().Get()
-			discHoldSig.Get()
-			th := curTheme()
-			rm := reduceMotion(ui.Current())
-			if hasBanner && discHold.active() && lastBanner.theme == th {
-				return lastBanner
-			}
-			lastBanner = bannerKey{
-				hash:         a.discBannerHash(roomKey),
-				theme:        th,
-				reduceMotion: rm,
-				locale:       c.Locale(),
-			}
-			hasBanner = true
-			return lastBanner
-		}, func(bannerKey) {
-			a.sigs.inBuild++
-			defer func() { a.sigs.inBuild-- }()
-			d := a.discDetailFor(roomKey)
-			if d == nil {
-				return
-			}
-			withMenuHold(discHold, func() {
-				a.discDetailBanners(d, col)
+		a.attachDiscDraftPaths(roomKey, ds, dropped)
+	})
+	col.OnKey(func(ev ui.KeyEvent) bool {
+		if archived {
+			return false
+		}
+		d := a.discDetailFor(roomKey)
+		return a.handleDiscPermKey(roomKey, d, ds, ev.Key, ev.Mods)
+	})
+	col.Children(func() {
+		ui.Box().Key("disc-chat-stage:"+roomKey).Style(
+			style.Grow(1),
+			style.MinHeight(0),
+			style.Width(style.Fill),
+			style.Overflow(style.Clip),
+		).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
+				type msgMountKey struct {
+					detail       *discDetail
+					listEpoch    uint64
+					theme        *ui.Theme
+					reduceMotion bool
+					locale       string
+					mdSize       float32
+				}
+				var lastMount msgMountKey
+				var hasMount bool
+				ui.DynamicOn(func() msgMountKey {
+					a.sigs.discSig().Get()
+					discHoldSig.Get()
+					th := curTheme()
+					rm := reduceMotion(ui.Current())
+					if hasMount && discHold.active() && lastMount.theme == th {
+						return lastMount
+					}
+					d := a.discDetailFor(roomKey)
+					var epoch uint64
+					if d != nil {
+						epoch = d.listEpoch
+					}
+					lastMount = msgMountKey{
+						detail:       d,
+						listEpoch:    epoch,
+						theme:        th,
+						reduceMotion: rm,
+						locale:       c.Locale(),
+						mdSize:       a.mdSize(),
+					}
+					hasMount = true
+					return lastMount
+				}, func(k msgMountKey) {
+					a.sigs.inBuild++
+					defer func() { a.sigs.inBuild-- }()
+					if k.detail == nil {
+						return
+					}
+					a.discMessagesPersistent(k.detail, func() bool { return !isCovered() }, discHold, discHoldSig)
+				})
 			})
+			a.discTermPeekOverlay(roomKey, ds)
+			a.discDraftAndQueueLightbox(c, roomKey, ds)
 		})
 
-		if !archived {
-			type composerKey struct {
+		if archived {
+			type bannerKey struct {
 				hash         uint64
 				theme        *ui.Theme
 				reduceMotion bool
 				locale       string
 			}
-			var lastComposer composerKey
-			var hasComposer bool
-			ui.DynamicOn(func() composerKey {
+			var lastBanner bannerKey
+			var hasBanner bool
+			ui.DynamicOn(func() bannerKey {
 				a.sigs.discSig().Get()
 				discHoldSig.Get()
 				th := curTheme()
 				rm := reduceMotion(ui.Current())
-				if hasComposer && discHold.active() && lastComposer.theme == th {
-					return lastComposer
+				if hasBanner && discHold.active() && lastBanner.theme == th {
+					return lastBanner
 				}
-				lastComposer = composerKey{
-					hash:         a.discComposerHash(roomKey),
+				lastBanner = bannerKey{
+					hash:         a.discBannerHash(roomKey),
 					theme:        th,
 					reduceMotion: rm,
 					locale:       c.Locale(),
 				}
-				hasComposer = true
-				return lastComposer
-			}, func(composerKey) {
+				hasBanner = true
+				return lastBanner
+			}, func(bannerKey) {
 				a.sigs.inBuild++
 				defer func() { a.sigs.inBuild-- }()
 				d := a.discDetailFor(roomKey)
-				if d == nil || d.info.Status == "archived" {
+				if d == nil {
 					return
 				}
 				withMenuHold(discHold, func() {
-					a.discComposer(d)
+					a.discDetailBanners(d, col)
 				})
 			})
+			return
 		}
+
+		// 底部停靠栈严格对齐活跃会话顺序（session_card.go:1052-1070）：
+		// 限高 440pt 滚动横幅区（Todo → 多级后台任务条 → 垂直编号权限审批卡 → 暂停恢复横幅）→ 独立圆角排队消息托盘 → NoShrink 零抖动输入卡
+		ui.Column().Key("disc-dock:"+roomKey).Style(
+			style.Width(style.Fill),
+			style.Padding(0, 0, 12, 0),
+			style.Gap(8),
+			style.Shrink(1),
+			style.MinHeight(0),
+		).Children(func() {
+			ui.ScrollView().Key("disc-dock-banners:"+roomKey).Style(
+				style.Width(style.Fill),
+				style.Shrink(1),
+				style.MinHeight(0),
+				style.MaxHeight(sz(440)),
+			).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					a.discTodoBar(c, roomKey, ds)
+					a.discTasksBar(c, roomKey, ds)
+					a.discPermissionDockView(c, roomKey, ds)
+
+					type bannerKey struct {
+						hash         uint64
+						theme        *ui.Theme
+						reduceMotion bool
+						locale       string
+					}
+					var lastBanner bannerKey
+					var hasBanner bool
+					ui.DynamicOn(func() bannerKey {
+						a.sigs.discSig().Get()
+						discHoldSig.Get()
+						th := curTheme()
+						rm := reduceMotion(ui.Current())
+						if hasBanner && discHold.active() && lastBanner.theme == th {
+							return lastBanner
+						}
+						lastBanner = bannerKey{
+							hash:         a.discBannerHash(roomKey),
+							theme:        th,
+							reduceMotion: rm,
+							locale:       c.Locale(),
+						}
+						hasBanner = true
+						return lastBanner
+					}, func(bannerKey) {
+						a.sigs.inBuild++
+						defer func() { a.sigs.inBuild-- }()
+						d := a.discDetailFor(roomKey)
+						if d == nil {
+							return
+						}
+						withMenuHold(discHold, func() {
+							a.discPausedBanner(d)
+						})
+					})
+				})
+			})
+
+			a.discQueueTray(c, roomKey, ds)
+
+			// 输入卡显式 NoShrink，确保矮窗压缩时仅折叠上方 banners 滚动区，底栏输入卡绝不被裁切。
+			ui.Box().Key("disc-dock-composer:"+roomKey).Style(
+				style.Width(style.Fill),
+				style.NoShrink(true),
+			).Children(func() {
+				type composerKey struct {
+					hash         uint64
+					theme        *ui.Theme
+					reduceMotion bool
+					locale       string
+				}
+				var lastComposer composerKey
+				var hasComposer bool
+				ui.DynamicOn(func() composerKey {
+					a.sigs.discSig().Get()
+					discHoldSig.Get()
+					th := curTheme()
+					rm := reduceMotion(ui.Current())
+					if hasComposer && discHold.active() && lastComposer.theme == th {
+						return lastComposer
+					}
+					lastComposer = composerKey{
+						hash:         a.discComposerHash(roomKey),
+						theme:        th,
+						reduceMotion: rm,
+						locale:       c.Locale(),
+					}
+					hasComposer = true
+					return lastComposer
+				}, func(composerKey) {
+					a.sigs.inBuild++
+					defer func() { a.sigs.inBuild-- }()
+					d := a.discDetailFor(roomKey)
+					if d == nil || d.info.Status == "archived" {
+						return
+					}
+					withMenuHold(discHold, func() {
+						a.discComposer(d)
+					})
+				})
+			})
+		})
 	})
 }
 
@@ -3042,8 +3191,9 @@ func (a *app) discStructHash(roomKey string) uint64 {
 	return h
 }
 
-// discComposerHash 计算底部输入区自身依赖的结构指纹（零堆分配），
-// 与消息流、执行进度/trace、缩略图及全局 mainRev 隔离，防止后台刷新或无关 markDirty 重建输入框造成焦点与光标抖动。
+// discComposerHash 计算底部输入区自身依赖的最小稳定结构指纹（零堆分配），
+// 彻底剔除运行态/草稿态字段（busyExec、Worker、TaskID、sending、quote、answerQ、atts、syncToLark、ApplyPending、projects/workspaces/modelCatalogs 等），
+// 确保同一房间内 disc-input TextArea 全生命周期仅挂载一次，绝不因轮询、状态切变、增删附件或引用切换重建而打断中文 IME 预编辑。
 func (a *app) discComposerHash(roomKey string) uint64 {
 	const (
 		offset64 = 14695981039346656037
@@ -3076,166 +3226,9 @@ func (a *app) discComposerHash(roomKey string) uint64 {
 	if d == nil {
 		return h
 	}
-	focusedRoom := b.sel == d.key
-	members := activeMembers(d)
-	roles := a.availableGlobalRoles()
-	if focusedRoom {
-		// 先于指纹计算清洗失效的问题引用，避免构建期原地改写草稿导致下一拍哈希跳变多重建一次输入框。
-		a.sanitizeDiscComposerDraft(d)
-	}
-	mixBool(focusedRoom)
-	mixBool(b.sending)
+	mixBool(b.sel == d.key)
 	mixStr(d.info.Status)
-	mixStr(d.info.BotID)
-	mixStr(d.info.ProjectID)
-	mixStr(d.info.ProjectName)
-	mixStr(d.info.WorkspaceID)
-	mixBool(d.info.Lark)
-	mixStr(d.info.LarkChatType)
 	mixBool(d.writable())
-	if !focusedRoom {
-		dr := b.drafts[d.key]
-		mixStr(dr.text)
-		mixStr(dr.quote)
-		mixStr(dr.answerQ)
-		mixBool(dr.syncToLark)
-		mixU64(uint64(len(dr.atts)))
-		for _, att := range dr.atts {
-			mixStr(att)
-		}
-	} else {
-		mixStr(b.quote)
-		mixBool(b.syncToLark)
-		if b.quote != "" {
-			if q := d.msg(b.quote); q != nil {
-				mixBool(true)
-				mixStr(q.AuthorName)
-				mixStr(q.Body)
-			} else {
-				mixBool(false)
-			}
-		}
-		mixStr(b.answerQ)
-		if b.answerQ != "" {
-			var q *discMessage
-			for i := range d.msgs {
-				if d.msgs[i].Kind == "question" && d.msgs[i].Question == b.answerQ {
-					q = &d.msgs[i]
-				}
-			}
-			if q != nil && !answered(d, *q) {
-				mixBool(true)
-				mixStr(q.ID)
-				mixStr(q.AuthorName)
-			} else {
-				mixBool(false)
-			}
-		}
-		mixU64(uint64(len(b.atts)))
-		for _, att := range b.atts {
-			mixStr(att)
-		}
-	}
-
-	mixU64(uint64(len(members)))
-	for i := range members {
-		mem := &members[i]
-		mixStr(mem.ID)
-		mixStr(mem.Name)
-		mixStr(mem.BotID)
-		mixStr(mem.Agent)
-		mixStr(mem.Owner)
-		mixStr(mem.WorkspaceID)
-		mixStr(mem.WorkspaceLabel)
-		mixStr(mem.Permission)
-		mixStr(mem.Model)
-		mixStr(mem.Effort)
-		mixStr(mem.Worker)
-		mixStr(mem.TaskID)
-		mixBool(mem.ApplyPending)
-		mixU64(uint64(mem.ConfigVersion))
-		mixU64(uint64(mem.WorkerConfig))
-	}
-	if directBot := singleDirectBotMember(d, members); directBot != nil {
-		mixBool(true)
-		busyExec := d.activeExecForMember(directBot.ID, "")
-		mixBool(busyExec != nil)
-		if busyExec != nil {
-			mixStr(busyExec.WorkspaceID)
-			mixStr(busyExec.WorkspaceLabel)
-			mixStr(busyExec.Model)
-			mixStr(busyExec.Effort)
-		}
-		if aw, ok := b.pendingWorker[d.key]; ok {
-			mixBool(true)
-			mixStr(aw.Worker)
-			mixStr(aw.WorkspaceID)
-			mixStr(aw.WorkspaceLabel)
-			mixStr(aw.Model)
-			mixStr(aw.Effort)
-		} else {
-			mixBool(false)
-		}
-		if d.info.BotID != "" {
-			mixU64(uint64(len(a.projects)))
-			for i := range a.projects {
-				mixStr(a.projects[i].ID)
-				mixStr(a.projects[i].Name)
-			}
-			mixU64(uint64(len(a.workspaces)))
-			for i := range a.workspaces {
-				w := &a.workspaces[i]
-				mixStr(w.ID)
-				mixStr(w.ProjectID)
-				mixStr(w.Label)
-				mixStr(w.Branch)
-				mixBool(w.Missing)
-			}
-			mixU64(uint64(a.modelCatalogRev))
-			agName := agent.NormalizeName(directBot.Agent)
-			if list, ok := a.modelCatalogs[agName]; ok {
-				mixBool(true)
-				mixStr(list.DefaultModel)
-				mixStr(list.DefaultEffort)
-				mixBool(list.DefaultFast)
-				mixBool(list.SupportsFast)
-				mixU64(uint64(len(list.Efforts)))
-				for _, ef := range list.Efforts {
-					mixStr(ef)
-				}
-				mixU64(uint64(len(list.Models)))
-				for i := range list.Models {
-					mod := &list.Models[i]
-					mixStr(mod.ID)
-					mixStr(mod.Label)
-					mixStr(mod.DefaultEffort)
-					mixBool(mod.Default)
-					mixBool(mod.SupportsFast)
-					mixBool(mod.FastUnknown)
-					mixU64(uint64(len(mod.Efforts)))
-					for _, ef := range mod.Efforts {
-						mixStr(ef)
-					}
-				}
-			} else {
-				mixBool(false)
-			}
-		}
-	} else {
-		mixBool(false)
-	}
-	mixBool(a.roles.loaded)
-	mixU64(uint64(len(roles)))
-	for i := range roles {
-		r := &roles[i]
-		mixStr(r.ID)
-		mixStr(r.Name)
-		mixStr(r.Agent)
-		mixStr(r.Avatar)
-		mixU64(uint64(r.Color))
-		mixStr(r.DefaultWorkspaceID)
-		mixStr(r.Permission)
-	}
 	return h
 }
 
@@ -3823,9 +3816,6 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 				}
 			}
 		}
-		for _, perm := range pendingPerms {
-			a.discPermCard(perm)
-		}
 		if liveWaiting {
 			a.discLiveWaitingCard(d, x, d.progress[x.ID].WaitingMessage)
 		}
@@ -3876,10 +3866,8 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 				})
 			case "running", "waiting":
 				pressable(compactButton(m.DiscStop())).OnClick(func() {
-					q := a.discussionRequest()
-					a.confirm(m.DiscStopConfirm(name), m.DiscStopBody(), m.DiscStop(), func() {
-						q.discCall("discussion.stop", map[string]any{"execution": x.ID})
-					})
+					// 机器人软停无弹窗直达，原子暂停预发送队列由常驻进程保证。
+					go a.discussionRequest().discCall("discussion.stop", map[string]any{"execution": x.ID})
 				})
 			case "failed", "interrupted", "stopped", "cancelled":
 				if member != nil && member.RemovedAt == nil && !retried(d, x) {
@@ -3962,10 +3950,12 @@ func (a *app) discPausedBanner(d *discDetail) {
 	t, p := curPalette()
 	m := L()
 	pausedRow := func(memID string, ic *ui.SVG, text, verb string, onClick func()) {
-		elevSheet(ui.Row().Key("paused-"+memID)).Style(style.Gap(8), style.Padding(8, cardPad), style.Background(soft(t, p.honey)), style.Align(style.Center)).Children(func() {
-			styledIcon(ic, fsBody, p.honey)
-			ui.Text(text).Style(style.FontSize(fsSmall), style.LineHeight(1.45), style.Grow(1), style.Shrink(1))
-			pressable(accentButton(verb)).OnClick(onClick)
+		chatCenteredColumn(a.transcriptWidth(), func() {
+			elevSheet(ui.Row().Key("paused-"+memID)).Style(style.Width(style.Fill), style.Gap(8), style.Padding(8, cardPad), style.Radius(rCard), style.Background(soft(t, p.honey)), style.Align(style.Center)).Children(func() {
+				styledIcon(ic, fsBody, p.honey)
+				ui.Text(text).Style(style.FontSize(fsSmall), style.LineHeight(1.45), style.Grow(1), style.Shrink(1))
+				pressable(accentButton(verb)).OnClick(onClick)
+			})
 		})
 	}
 	for _, mem := range activeMembers(d) {
@@ -3988,73 +3978,109 @@ func (a *app) discPausedBanner(d *discDetail) {
 	}
 }
 
-// discComposer 是输入区：引用、附件、正文与机器人环境栏，↩ 发送、⇧↩ 换行（兼容 ⌘↩）。回答问题时换成回答模式。
-func (a *app) discComposer(d *discDetail) {
-	t, p := curPalette()
-	m := L()
+// discComposer 是零抖动独立圆角输入卡：引用、待发附件、环境栏、上下文表盘与发送/停止按钮全拆局部 DynamicOn 槽位，
+// 保证 disc-input TextArea 在同一房间全周期只挂载一次，状态切变、增删附件与引用切换绝不打断中文 IME 预编辑。
+func (a *app) discComposer(d0 *discDetail) {
+	c := ui.Current()
 	b := &a.disc
-	// 分屏并排展示多个会话时，非焦点格只从各自独立的 b.drafts[d.key] 只读渲染，
-	// 严禁改写或绑定焦点格的 b.discDraft，点击后先切为活动会话再进入编辑。
-	if b.sel != d.key {
-		a.discComposerInactive(d)
+	if d0 == nil {
 		return
 	}
-	a.ensureRolesLoaded()
-	globalRoles := a.availableGlobalRoles()
-	roleByID := func(id string) *store.Bot {
-		for i := range globalRoles {
-			if globalRoles[i].ID == id {
-				return &globalRoles[i]
-			}
-		}
-		return nil
+	// 分屏并排展示多个会话时，非焦点格只从各自独立的 b.drafts[d.key] 只读渲染，
+	// 严禁改写或绑定焦点格的 b.discDraft，点击后先切为活动会话再进入编辑。
+	if b.sel != d0.key {
+		a.discComposerInactive(d0)
+		return
 	}
-	members := activeMembers(d)
-	directBot := singleDirectBotMember(d, members)
-	question := a.sanitizeDiscComposerDraft(d)
-	box := ui.Column().Style(style.Padding(8, discContentInset, discContentInset, discContentInset))
+	roomKey := d0.key
+	ds := a.discDockFor(roomKey)
+	curDisc := func() *discDetail {
+		if d := a.discDetailFor(roomKey); d != nil {
+			return d
+		}
+		return d0
+	}
+	a.ensureRolesLoaded()
+	a.ensureDiscSlashSkills(roomKey, d0, ds)
+
 	doSend := func() {
-		if b.sending || strings.TrimSpace(b.text) == "" && (len(b.atts) == 0 || question != nil) {
+		d := curDisc()
+		if d == nil || !d.writable() {
+			return
+		}
+		txt := b.text
+		if ds.textSig != nil {
+			txt = ds.textSig.Peek()
+			b.text = txt
+		}
+		question := a.sanitizeDiscComposerDraft(d)
+		hasAttachments := len(b.atts) > 0 || len(b.recalledAtts) > 0
+		if b.sending || (strings.TrimSpace(txt) == "" && (!hasAttachments || question != nil)) {
 			return
 		}
 		if question != nil {
 			b.sending = true
-			a.sendDiscAnswer(question.Question, strings.TrimSpace(b.text), true)
+			a.sendDiscAnswer(question.Question, strings.TrimSpace(txt), true)
+			ds.bumpComp()
 			a.markDiscDirty()
 			return
 		}
-		trimmed := strings.TrimSpace(b.text)
-		if trimmed == "/new" && len(b.atts) == 0 && d.info.Status != "archived" && (d.info.BotID != "" || d.info.Lark) {
+		trimmed := strings.TrimSpace(txt)
+		if trimmed == "/new" && !hasAttachments && d.info.Status != "archived" && (d.info.BotID != "" || d.info.Lark) {
 			b.text = ""
 			b.quote = ""
 			b.clientID = ""
+			ds.slashSkipText = ""
+			setTextAreaTextAtEnd(ds.inputEl, ds.textSig, "", true)
 			b.saveDraft()
+			ds.bumpComp()
 			a.resetBotDirectChat(d.info.BotID, d.key)
 			a.markDiscDirty()
 			return
 		}
-		if b.clientID == "" {
-			b.clientID = fmt.Sprintf("c_%x", time.Now().UnixNano())
-		}
-		b.sending = true
+		members := activeMembers(d)
+		directBot := singleDirectBotMember(d, members)
 		targetID := ""
 		if directBot != nil {
 			targetID = directBot.ID
 		}
-		params := map[string]any{"discussion": d.key, "body": strings.TrimSpace(b.text), "target": targetID, "quote": b.quote, "clientId": b.clientID}
+		params := map[string]any{
+			"discussion": d.key,
+			"body":       trimmed,
+			"target":     targetID,
+			"quote":      b.quote,
+		}
 		if d.info.Lark && d.info.LarkChatType == "group" && b.syncToLark {
 			params["syncToLark"] = true
 		}
-		var atts []map[string]string
-		for _, path := range b.atts {
-			atts = append(atts, map[string]string{"path": path})
+		if len(b.atts) > 0 {
+			atts := make([]map[string]string, 0, len(b.atts))
+			for _, path := range b.atts {
+				atts = append(atts, map[string]string{"path": path})
+			}
+			params["attachments"] = atts
 		}
-		params["attachments"] = atts
+		if len(b.recalledAtts) > 0 {
+			recs := make([]store.RecalledAttachmentRef, 0, len(b.recalledAtts))
+			for _, ra := range b.recalledAtts {
+				recs = append(recs, store.RecalledAttachmentRef{
+					Token:        ra.Token,
+					AttachmentID: ra.AttachmentID,
+				})
+			}
+			params["recalledAttachments"] = recs
+		}
+		if a.discShouldEnqueue(d, directBot) {
+			a.enqueueDiscMessage(d.key, params, len(b.recalledAtts) == 0)
+			a.markDiscDirty()
+			return
+		}
 		a.sendDiscMessage(d.key, params)
 		a.markDiscDirty()
 	}
+
 	if b.enterSendKey != "" {
-		if b.enterSendKey == d.key {
+		if b.enterSendKey == roomKey {
 			b.text = b.enterSendText
 			b.enterSendKey, b.enterSendText = "", ""
 			doSend()
@@ -4062,82 +4088,94 @@ func (a *app) discComposer(d *discDetail) {
 			b.enterSendKey, b.enterSendText = "", ""
 		}
 	}
-	textSig := ptrSignal(&b.text, nil)
-	box.Children(func() {
-		card := ui.Column().Key("disc-composer-card").Style(style.Padding(8, 12), style.Gap(8))
-		// 先挂焦点样式再构子元素，确保子 TextArea 在挂载瞬间 Focus() 时外框首帧就带 FocusWithin 焦点环。
-		discComposerSurface(card, false)
+	textSig := ds.ensureTextSig(b.text)
+
+	chatCenteredColumn(a.transcriptWidth(), func() {
+		card := ui.Column().Key("disc-composer-card").Style(style.Width(style.Fill), style.Padding(8, 12, 6, 12), style.Gap(6), style.MinWidth(0))
+		chatComposerCardSurface(card)
+		card.OnFileDrop(func(dropped []string) {
+			if len(dropped) == 0 {
+				return
+			}
+			a.attachDiscDraftPaths(roomKey, ds, dropped)
+		})
 		var in *ui.TextAreaElement
 		card.Children(func() {
-			if question != nil {
-				ui.Row().Style(style.Gap(8), style.Padding(6, 8), style.Radius(rControl), style.Background(soft(t, p.honey)), style.Align(style.Center)).Children(func() {
-					styledIcon(iconReply, fsSmall, p.honey)
-					smallText(m.DiscAnsweringTo(question.AuthorName), p.honey, style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					pressable(iconButtonSized(iconClose, m.CommonCancel(), miniBox(), fsSmall)).OnClick(func() { b.answerQ = ""; a.markDiscDirty() })
-				})
-			} else if b.quote != "" {
-				// 引用预览嵌入输入卡内，关闭按钮收在引用条内部右侧，避免悬空脱节
-				ui.Row().Style(style.Gap(8), style.Padding(6, 6, 6, 12), style.Radius(rControl), style.Background(p.card), style.Align(style.Center)).Children(func() {
-					accentBar(2, style.Palette.Accent)
-					ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-						if q := d.msg(b.quote); q == nil {
-							mutedText(m.DiscQuotedEarlier())
-						} else {
-							mutedText(discQuoteAuthor(m, d, q), style.FontWeight(style.Weight(fwMedium)))
-							mutedText(firstLineText(q.Body), style.MaxLines(2), style.LineHeight(1.35))
-						}
-					})
-					pressable(iconButtonSized(iconClose, m.CommonCancel(), miniBox(), fsSmall)).OnClick(func() { a.clearDiscQuote(); a.markDiscDirty() })
-				})
-			}
-			if question == nil && len(b.atts) > 0 {
-				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-					for i, attPath := range b.atts {
-						idx := i
-						ui.Row().Key(fmt.Sprint("draft-att-", idx)).Style(style.Gap(4), style.Padding(2, 4, 2, 8), style.Radius(rRow), style.Background(p.card), style.Align(style.Center)).Children(func() {
-							fileGlyph(attPath, fsSmall)
-							ui.Text(filepath.Base(attPath)).Style(style.FontSize(fsSmall), style.MaxLines(1))
-							pressable(iconButtonSized(iconClose, m.CommonRemove(), miniBox(), fsSmall)).OnClick(func() {
-								if idx >= 0 && idx < len(b.atts) {
-									removePasted(b.atts[idx : idx+1])
-									b.atts = slices.Delete(slices.Clone(b.atts), idx, idx+1)
-									a.markDiscDirty()
-								}
-							})
-						})
-					}
-				})
-			}
-			var directBotRole *store.Bot
-			if directBot != nil && d.info.BotID != "" {
-				directBotRole = roleByID(d.info.BotID)
-			}
-			botBusy := directBot != nil && d.activeExecForMember(directBot.ID, "") != nil
-			placeholder := m.DiscPlaceholder()
-			if question != nil {
-				placeholder = m.DiscAnswerPlaceholder()
-			} else if directBot != nil {
-				if botBusy {
-					placeholder = m.DiscQueuePlaceholder(directBot.Name)
-				} else {
-					placeholder = m.DiscPlaceholderTo(directBot.Name)
+			// 1. 局部动态槽：回答提示条 / 无竖杠单行引用条
+			a.discComposerQuoteAndAnswerSlot(c, roomKey, d0, ds)
+
+			// 2. 局部动态槽：48×48 图片缩略图 + 文件胶囊（支持本机新附件与召回附件）
+			a.discComposerAttachmentsSlot(c, roomKey, d0, ds)
+
+			// 3. 局部动态槽：发送/队列错误提示条
+			a.discComposerNoticeSlot(c, ds)
+
+			// 4. 持久化多行输入框（动态占位文案，不随运行态或草稿态重建）
+			placeholder := func() string {
+				a.sigs.discSig().Get()
+				ds.compSig.Get()
+				m := locales.In(c.Locale())
+				d := curDisc()
+				if d == nil {
+					return m.DiscPlaceholder()
 				}
+				if a.sanitizeDiscComposerDraft(d) != nil {
+					return m.DiscAnswerPlaceholder()
+				}
+				if directBot := singleDirectBotMember(d, activeMembers(d)); directBot != nil {
+					if d.activeExecForMember(directBot.ID, "") != nil || d.queuePaused || len(d.queuedDrafts) > 0 {
+						return m.DiscQueuePlaceholder(directBot.Name)
+					}
+					return m.DiscPlaceholderTo(directBot.Name)
+				}
+				return m.DiscPlaceholder()
 			}
-			in = ui.TextAreaBase(textSig).Placeholder(placeholder)
-			// 右侧扩到卡片内边距让滚动条贴边，再由自身右内边距把文字缩回，避免滚动条悬在中间且压字
-			in.Key("disc-input").Label(placeholder).Style(style.Height(sz(56)), style.FontSize(fsBody), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0))
+			in = ui.TextAreaBase(textSig).Placeholder(placeholder).Lines(1, 9)
+			in.Key("disc-input").Label(placeholder).Style(
+				style.MinHeight(sz(28)),
+				style.FontSize(fsBody),
+				style.Margin(0, -12, 0, 0),
+				style.Padding(2, 12, 2, 0),
+			)
+			in.TextRanges(func() []ui.TextRange {
+				a.sigs.discSig().Get()
+				ds.compSig.Get()
+				return a.discSlashInputRanges(c, curDisc(), ds, textSig.Get())
+			})
+			ds.inputEl = in
+			ui.OnCleanup(func() {
+				if ds.inputEl == in {
+					ds.inputEl = nil
+					ds.inputFocused = false
+				}
+			})
 			in.OnFocus(func(focused bool) {
+				if ds.inputFocused != focused {
+					ds.inputFocused = focused
+					ds.bumpComp()
+				}
 				if focused {
-					b.inputFocusedKey = d.key
-				} else if a.sigs.inBuild == 0 && b.inputFocusedKey == d.key {
+					b.inputFocusedKey = roomKey
+				} else if a.sigs.inBuild == 0 && b.inputFocusedKey == roomKey {
 					b.inputFocusedKey = ""
 				}
 			})
-			if b.focusInput == d.key {
+			in.OnChange(func() {
+				txt := textSig.Peek()
+				b.text = txt
+				if ds.slashSkipText != "" && txt != ds.slashSkipText {
+					ds.slashSkipText = ""
+				}
+				if ds.composerErr != "" {
+					ds.composerErr = ""
+				}
+				ds.bumpComp()
+			})
+			if b.focusInput == roomKey {
 				b.focusInput = ""
-				b.inputFocusedKey = d.key
+				b.inputFocusedKey = roomKey
 				in.Focus()
-			} else if b.inputFocusedKey == d.key && !ui.Current().ModalOpen() {
+			} else if b.inputFocusedKey == roomKey && !ui.Current().ModalOpen() {
 				in.Focus()
 			}
 			a.bindShortcutIn(in.Element, "sendMessage", func() {
@@ -4145,13 +4183,62 @@ func (a *app) discComposer(d *discDetail) {
 					doSend()
 				}
 			})
-			hasSendPayload := question == nil && len(b.atts) > 0
-			roomKey := d.key
 			in.OnTextKey(func(k ui.TextKey) bool {
 				txt := k.Text()
+				d := curDisc()
+				if items := a.discSlashItems(c, d, ds, txt); len(items) > 0 {
+					switch k.Key {
+					case ui.KeyUp:
+						if ds.slashHot > 0 {
+							ds.slashHot--
+						} else {
+							ds.slashHot = len(items) - 1
+						}
+						ds.setSlashHot(ds.slashHot)
+						return true
+					case ui.KeyDown:
+						ds.slashHot = (ds.slashHot + 1) % len(items)
+						ds.setSlashHot(ds.slashHot)
+						return true
+					case ui.KeyTab, ui.KeyEnter:
+						if k.Mods == 0 {
+							idx := min(max(ds.slashHot, 0), len(items)-1)
+							item := items[idx]
+							k.Replace(0, utf8.RuneCountInString(txt), item.Insert)
+							b.text = item.Insert
+							ds.setSlashHot(0)
+							ds.slashSkipText = item.Insert
+							b.saveDraft()
+							ds.bumpComp()
+							return true
+						}
+					case ui.KeyEscape:
+						ds.slashSkipText = txt
+						ds.bumpComp()
+						return true
+					}
+				}
+				if strings.TrimSpace(txt) == "" && len(b.atts) == 0 && len(b.recalledAtts) == 0 && b.answerQ == "" && d != nil && len(d.perms) > 0 {
+					if a.handleDiscPermKey(roomKey, d, ds, k.Key, k.Mods) {
+						return true
+					}
+				}
+				if k.Key == ui.KeyEscape && k.Mods == 0 {
+					if ds.termPeekOpen {
+						a.closeDiscTermPeek(ds)
+						return true
+					}
+					if strings.TrimSpace(txt) == "" && a.discActiveExec(d) != nil {
+						a.stopDiscActiveExec(roomKey, d, ds)
+						return true
+					}
+					return false
+				}
 				if k.Key == ui.KeyEnter && k.Mods == 0 {
-					// OnTextKey 在 IME 组合输入时不会触发，中文选词按回车不会误发；Shift+Enter 放行换行；发送中不重复排队
-					if !b.sending && (strings.TrimSpace(txt) != "" || hasSendPayload) {
+					question := a.sanitizeDiscComposerDraft(d)
+					hasPayload := question == nil && (len(b.atts) > 0 || len(b.recalledAtts) > 0)
+					// OnTextKey 在 IME 组合选词时不触发，中文选词按回车不会误发；Shift+Enter 放行换行。
+					if !b.sending && (strings.TrimSpace(txt) != "" || hasPayload) {
 						b.text = txt
 						textSig.Set(txt)
 						b.enterSendKey, b.enterSendText = roomKey, txt
@@ -4162,86 +4249,230 @@ func (a *app) discComposer(d *discDetail) {
 				}
 				return false
 			})
-			// 粘贴剪贴板里的图片（没有文字）：存成临时文件当附件
-			if question == nil {
-				in.OnPaste(func(text string) bool {
-					if text != "" {
-						return false
+			in.OnPaste(func(text string) bool {
+				d := curDisc()
+				if d == nil || a.sanitizeDiscComposerDraft(d) != nil {
+					return false
+				}
+				if paths := matchCopiedClipboardFiles(text); len(paths) > 0 {
+					if a.attachDiscDraftPaths(roomKey, ds, paths) {
+						return true
 					}
-					png := mygo.Clipboard.ReadImage()
-					if len(png) == 0 {
-						return false
+				}
+				if text != "" {
+					return false
+				}
+				png := chatClipboardReadImage()
+				if len(png) == 0 {
+					return false
+				}
+				a.pasteDiscImage(png)
+				return true
+			})
+
+			// 5. 底部工具栏：左半无底色环境栏 + 228.5° 上下文表盘，右半飞书同步开关 + 圆形发送/停止按钮
+			ui.Row().Key("disc-composer-footer").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				// 左半：附件 + 无底色 discBotEnvBar + 下轮生效提示 + 228.5° 上下文表盘
+				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					type leftEnvKey struct {
+						answering bool
+						envHash   uint64
+						theme     *ui.Theme
+						locale    string
 					}
-					a.pasteDiscImage(png)
-					return true
-				})
-			}
-			// 底部统一工具栏：左侧附件与机器人环境栏，右侧同步开关与发送按钮
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					if question != nil {
-						return
-					}
-					pressable(iconButtonSized(iconPaperclip, m.DiscAttach(), compactBox(), smallIcon())).OnClick(func() {
-						a.pickAttachments(m)
-					})
-					if directBot != nil && d.info.BotID != "" {
-						a.discBotEnvBar(d, directBot, directBotRole)
-						a.discBotPendingHint(d, directBot)
-					}
-				})
-				if question == nil && d.info.Lark && d.info.LarkChatType == "group" {
-					syncOn := b.syncToLark
-					syncLbl := m.DiscLarkSendLocal()
-					syncTip := m.DiscLarkSendLocalTip()
-					syncBg, syncFg := p.card, style.Palette.TextMuted
-					if syncOn {
-						syncLbl = m.DiscLarkSendGroup()
-						syncTip = m.DiscLarkSendGroupTip()
-						syncBg, syncFg = soft(t, p.sky), p.sky
-					}
-					syncBtn := ui.Row().Key("lark-sync-out-"+d.key).Style(
-						style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 8), style.Radius(rRow),
-						style.Align(style.Center), style.Background(syncBg),
-						style.Hover(style.Background(p.fillHi)), hoverColorTransition, style.NoShrink(true),
-					).Role(ui.RoleButton).Label(syncLbl).Tooltip(syncTip)
-					pressable(syncBtn)
-					syncBtn.Children(func() {
-						if syncOn {
-							larkIcon(smallIcon()-2, syncLbl)
-						} else {
-							styledIcon(iconLock, fsSmall, syncFg)
+					ui.DynamicOn(func() leftEnvKey {
+						a.sigs.track()
+						a.sigs.discSig().Get()
+						ds.compSig.Get()
+						d := curDisc()
+						if d == nil {
+							return leftEnvKey{theme: currentTheme(c), locale: c.Locale()}
 						}
-						smallText(syncLbl, syncFg, style.SingleLine(true))
+						if a.sanitizeDiscComposerDraft(d) != nil {
+							return leftEnvKey{answering: true, theme: currentTheme(c), locale: c.Locale()}
+						}
+						directBot := singleDirectBotMember(d, activeMembers(d))
+						var role *store.Bot
+						if directBot != nil && d.info.BotID != "" {
+							role = a.findGlobalRole(d.info.BotID)
+						}
+						return leftEnvKey{
+							envHash: a.discEnvBarHash(d, directBot, role),
+							theme:   currentTheme(c),
+							locale:  c.Locale(),
+						}
+					}, func(k leftEnvKey) {
+						if k.answering {
+							return
+						}
+						d := curDisc()
+						if d == nil {
+							return
+						}
+						m := locales.In(k.locale)
+						pressable(iconButtonSized(iconPaperclip, m.DiscAttach(), compactBox(), smallIcon())).Key("disc-attach-btn").KeepFocus().OnClick(func() {
+							a.pickAttachments(m)
+						})
+						directBot := singleDirectBotMember(d, activeMembers(d))
+						if directBot != nil && d.info.BotID != "" {
+							role := a.findGlobalRole(d.info.BotID)
+							a.discBotEnvBar(d, directBot, role)
+							a.discBotPendingHint(d, directBot)
+						}
 					})
-					syncBtn.OnClick(func() {
-						b.syncToLark = !b.syncToLark
-						a.markDiscDirty()
+					a.discContextControl(c, roomKey, d0, ds)
+				})
+
+				// 右半：飞书群聊同步开关 / 飞书任务提示 + 圆形 ↑ 发送与红方块 ■ 停止按钮
+				ui.Row().Key("disc-composer-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					type larkCtrlKey struct {
+						answering bool
+						lark      bool
+						chatType  string
+						syncOn    bool
+						theme     *ui.Theme
+						locale    string
+					}
+					ui.DynamicOn(func() larkCtrlKey {
+						a.sigs.discSig().Get()
+						ds.compSig.Get()
+						d := curDisc()
+						k := larkCtrlKey{
+							theme:  currentTheme(c),
+							locale: c.Locale(),
+						}
+						if d == nil {
+							return k
+						}
+						k.answering = a.sanitizeDiscComposerDraft(d) != nil
+						k.lark = d.info.Lark
+						k.chatType = d.info.LarkChatType
+						k.syncOn = b.syncToLark
+						return k
+					}, func(k larkCtrlKey) {
+						if k.answering || !k.lark {
+							return
+						}
+						p := colors(k.theme)
+						m := locales.In(k.locale)
+						if k.chatType == "group" {
+							syncLbl := m.DiscLarkSendLocal()
+							syncTip := m.DiscLarkSendLocalTip()
+							syncBg, syncFg := style.Transparent, style.Palette.TextMuted
+							if k.syncOn {
+								syncLbl = m.DiscLarkSendGroup()
+								syncTip = m.DiscLarkSendGroupTip()
+								syncBg, syncFg = soft(k.theme, p.sky), p.sky
+							}
+							syncBtn := ui.Row().Key("lark-sync-out-"+roomKey).Style(
+								style.Gap(4), style.Height(compactBox()), style.Padding(0, 8), style.Radius(rRow),
+								style.Align(style.Center), style.Background(syncBg),
+								style.Hover(style.Background(p.wash)), hoverColorTransition, style.NoShrink(true),
+							).Role(ui.RoleButton).Label(syncLbl).Tooltip(syncTip).KeepFocus()
+							pressable(syncBtn)
+							syncBtn.Children(func() {
+								if k.syncOn {
+									larkIcon(smallIcon()-2, syncLbl)
+								} else {
+									styledIcon(iconLock, fsSmall, syncFg)
+								}
+								smallText(syncLbl, syncFg, style.SingleLine(true))
+							})
+							syncBtn.OnClick(func() {
+								b.syncToLark = !b.syncToLark
+								b.saveDraft()
+								ds.bumpComp()
+								a.markDiscDirty()
+							})
+						}
+						if k.chatType == "task" {
+							ui.Row().Key("lark-task-hint-"+roomKey).Style(
+								style.Gap(4), style.Height(compactBox()), style.Padding(0, 8), style.Radius(rRow),
+								style.Align(style.Center), style.Background(p.wash), style.Shrink(1), style.MinWidth(0),
+							).Tooltip(m.DiscLarkTaskLocalHint()).Children(func() {
+								larkIcon(smallIcon()-2, m.BotsLarkTaskBadge())
+								smallText(m.DiscLarkTaskLocalHint(), style.Palette.TextMuted, style.SingleLine(true), style.Shrink(1))
+							})
+						}
 					})
-				}
-				if question == nil && d.info.Lark && d.info.LarkChatType == "task" {
-					ui.Row().Key("lark-task-hint-"+d.key).Style(
-						style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 8), style.Radius(rRow),
-						style.Align(style.Center), style.Background(p.card), style.Shrink(1), style.MinWidth(0),
-					).Tooltip(m.DiscLarkTaskLocalHint()).Children(func() {
-						larkIcon(smallIcon()-2, m.BotsLarkTaskBadge())
-						smallText(m.DiscLarkTaskLocalHint(), style.Palette.TextMuted, style.SingleLine(true), style.Shrink(1))
+
+					type actionBtnKey struct {
+						answering    bool
+						sending      bool
+						stopping     bool
+						working      bool
+						shouldQueue  bool
+						canWrite     bool
+						hasInput     bool
+						theme        *ui.Theme
+						reduceMotion bool
+						locale       string
+					}
+					ui.DynamicOn(func() actionBtnKey {
+						a.sigs.discSig().Get()
+						ds.compSig.Get()
+						txt := textSig.Get()
+						d := curDisc()
+						question := a.sanitizeDiscComposerDraft(d)
+						var directBot *discMember
+						if d != nil {
+							directBot = singleDirectBotMember(d, activeMembers(d))
+						}
+						activeExec := a.discActiveExec(d)
+						working := question == nil && activeExec != nil
+						hasInput := strings.TrimSpace(txt) != "" || (question == nil && (len(b.atts) > 0 || len(b.recalledAtts) > 0))
+						return actionBtnKey{
+							answering:    question != nil,
+							sending:      b.sending,
+							stopping:     ds.stopping,
+							working:      working,
+							shouldQueue:  question == nil && a.discShouldEnqueue(d, directBot),
+							canWrite:     d != nil && d.writable(),
+							hasInput:     hasInput,
+							theme:        currentTheme(c),
+							reduceMotion: reduceMotion(c),
+							locale:       clockLocale(c.Locale(), c.Region().Get().HourCycle),
+						}
+					}, func(k actionBtnKey) {
+						m := locales.In(k.locale)
+						submitLabel := m.ChatComposerSend()
+						switch {
+						case k.answering:
+							submitLabel = m.TasksReplyButton()
+						case k.shouldQueue:
+							submitLabel = m.ChatComposerEnqueue()
+						}
+						stopTip := m.ChatComposerStop()
+						if k.stopping {
+							stopTip = m.ChatStopping()
+						}
+						chatCircleActionButtons(chatCircleActionButtonsConfig{
+							KeyPrefix:    "disc",
+							Working:      k.working,
+							Stopping:     k.stopping,
+							Sending:      k.sending,
+							CanWrite:     k.canWrite,
+							HasInput:     k.hasInput,
+							SubmitLabel:  submitLabel,
+							StopLabel:    m.ChatComposerStop(),
+							StopTip:      stopTip,
+							Theme:        k.theme,
+							ReduceMotion: k.reduceMotion,
+							Msg:          &m,
+							OnStop: func() {
+								a.stopDiscActiveExec(roomKey, curDisc(), ds)
+							},
+							OnSubmit: doSend,
+						})
 					})
-				}
-				verb := m.DiscSend()
-				if question != nil {
-					verb = m.TasksReplyButton()
-				} else if botBusy {
-					verb = m.DiscQueueSend()
-				}
-				discSendButton(verb, a.withKey(verb, "sendMessage"), false).Disabled(func() bool {
-					a.sigs.discSig().Get()
-					return (strings.TrimSpace(textSig.Get()) == "" && (len(b.atts) == 0 || question != nil)) || b.sending
-				}).OnClick(doSend)
+				})
 			})
 		})
-		// 原地同步外部文本清空与聚焦请求，避免为了一次聚焦或文本更新销毁重建 TextArea。
-		roomKey := d.key
+
+		// 斜杠命令浮层：ui.AttachTo 直接锚定在输入卡正上方
+		a.discSlashFloatingOverlay(c, card, roomKey, d0, ds)
+
+		// 原地同步外部文本清空、切换草稿与聚焦请求，避免为了一次聚焦或文本更新销毁重建 TextArea。
 		ui.Watch(a.sigs.discSig().Get, func(_, _ uint64) {
 			if b.sel != roomKey || in == nil {
 				return
@@ -4258,16 +4489,8 @@ func (a *app) discComposer(d *discDetail) {
 			if b.focusInput == roomKey {
 				b.focusInput = ""
 				b.inputFocusedKey = roomKey
-				if textSig.Peek() != b.text {
-					in.ReplaceText(0, math.MaxInt, b.text)
-				}
-				if textSig.Peek() != b.text {
-					textSig.Set(b.text)
-				}
-				end := utf8.RuneCountInString(b.text)
-				in.SetTextSelection(end, end)
-				in.Focus()
-			} else if textSig.Peek() != b.text {
+				setTextAreaTextAtEnd(in, textSig, b.text, true)
+			} else if textSig.Peek() != b.text && !in.Composing() {
 				textSig.Set(b.text)
 			}
 		})
@@ -4280,9 +4503,9 @@ func (a *app) discComposerInactive(d *discDetail) {
 	m := L()
 	dr := a.disc.drafts[d.key]
 	directBot := singleDirectBotMember(d, activeMembers(d))
-	box := ui.Column().Key("disc-composer-inactive-" + d.key).Style(style.Padding(8, discContentInset, discContentInset, discContentInset)).Role(ui.RoleButton)
-	box.Children(func() {
-		card := ui.Column().Style(style.Padding(8, 12), style.Gap(8))
+	chatCenteredColumn(a.transcriptWidth(), func() {
+		card := ui.Column().Key("disc-composer-inactive-"+d.key).Style(style.Width(style.Fill), style.Padding(8, 12, 6, 12), style.Gap(6)).Role(ui.RoleButton)
+		chatComposerCardSurface(card)
 		card.Children(func() {
 			preview, fg := dr.text, style.Palette.Text
 			if strings.TrimSpace(preview) == "" {
@@ -4293,17 +4516,20 @@ func (a *app) discComposerInactive(d *discDetail) {
 				}
 				fg = style.Palette.TextMuted
 			}
-			ui.Box().Style(style.Height(sz(56))).Children(func() {
+			ui.Box().Style(style.MinHeight(sz(28))).Children(func() {
 				bodyText(preview, style.TextColor(fg), style.MaxLines(3))
 			})
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Spacer()
-				discSendButton(m.DiscSend(), a.withKey(m.DiscSend(), "sendMessage"), true)
+				chatCircleActionButtons(chatCircleActionButtonsConfig{
+					KeyPrefix: "disc-inactive",
+					CanWrite:  false,
+					HasInput:  false,
+				})
 			})
 		})
-		discComposerSurface(card, false)
+		card.OnClick(func() { a.openDiscTab(d.key); a.markDirty() })
 	})
-	box.OnClick(func() { a.openDiscTab(d.key); a.markDirty() })
 }
 
 // singleDirectBotMember 返回 1:1 机器人直聊、飞书会话或单成员会话中默认直达的活跃机器人成员。
@@ -4328,6 +4554,13 @@ func singleDirectBotMember(d *discDetail, members []discMember) *discMember {
 func (a *app) sendDiscMessage(key string, params map[string]any) {
 	a = a.windowOwner()
 	q := a.discussionRequest()
+	ds := a.disc.dockStates[key]
+	if ds != nil {
+		ds.dismissCompletedTodo(a)
+		ds.dismissEndedBGTasks(a)
+		ds.composerErr = ""
+		ds.bumpComp()
+	}
 	request := a.disc.beginSend("", params["body"].(string), false)
 	params["clientId"] = request.clientID
 	go func() {
@@ -4336,9 +4569,15 @@ func (a *app) sendDiscMessage(key string, params map[string]any) {
 		a.update(func() {
 			b := &a.disc
 			b.finishSend(key, request, err == nil && q.current())
+			if err != nil && ds != nil {
+				ds.composerErr = errtext.Text(err)
+			}
 			if err == nil && q.current() && a.activeDiscKey() == key {
 				b.stickBottom()
 				a.markDiscRead(key, r.Message.Seq)
+			}
+			if ds != nil {
+				ds.bumpComp()
 			}
 		})
 		q.refresh()
@@ -4359,6 +4598,10 @@ func (a *app) insertDiscSnippet(key, text string) {
 	}
 	b.clientID = ""
 	b.focusInput = key
+	if ds := b.dockStates[key]; ds != nil {
+		setTextAreaTextAtEnd(ds.inputEl, ds.textSig, b.text, true)
+		ds.bumpComp()
+	}
 	b.saveDraft()
 	a.markDiscDirty()
 }
@@ -4388,8 +4631,9 @@ func (a *app) sendDiscSnippetDirect(d *discDetail, text string) {
 		a.insertDiscSnippet(d.key, clean)
 		return
 	}
+	directBot := singleDirectBotMember(d, members)
 	targetID := ""
-	if directBot := singleDirectBotMember(d, members); directBot != nil {
+	if directBot != nil {
 		targetID = directBot.ID
 	}
 	clientID := fmt.Sprintf("sn_%x", time.Now().UnixNano())
@@ -4404,9 +4648,50 @@ func (a *app) sendDiscSnippetDirect(d *discDetail, text string) {
 	}
 	key := d.key
 	q := a.discussionRequest()
+	ds := b.dockStates[key]
+	if ds != nil {
+		ds.dismissCompletedTodo(a)
+		ds.dismissEndedBGTasks(a)
+	}
+	useQueue := a.discShouldEnqueue(d, directBot)
 	b.sending = true
+	if ds != nil {
+		ds.bumpComp()
+	}
 	a.markDiscDirty()
 	go func() {
+		if useQueue {
+			var qres discQueueSnapshotResp
+			ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
+			err := q.invoke(ctx, "discussion.queue.enqueue", params, &qres)
+			cancel()
+			if err == nil {
+				a.update(func() {
+					b.sending = false
+					if q.current() {
+						a.applyDiscQueueSnapshot(key, qres.QueuedDrafts, qres.QueuePaused, qres.QueuePauseReason, qres.QueuePauseError)
+					}
+					if ds != nil {
+						ds.bumpComp()
+					}
+					a.markDiscDirty()
+				})
+				q.refresh()
+				return
+			}
+			if !isRPCMethodNotFound(err) {
+				a.update(func() {
+					b.sending = false
+					a.err = errtext.Text(err)
+					if ds != nil {
+						ds.composerErr = errtext.Text(err)
+						ds.bumpComp()
+					}
+					a.markDiscDirty()
+				})
+				return
+			}
+		}
 		var r struct{ Message discMessage }
 		err := q.call("discussion.post", params, &r, 30*time.Second)
 		a.update(func() {
@@ -4414,6 +4699,9 @@ func (a *app) sendDiscSnippetDirect(d *discDetail, text string) {
 			if err == nil && q.current() && a.activeDiscKey() == key {
 				b.stickBottom()
 				a.markDiscRead(key, r.Message.Seq)
+			}
+			if ds != nil {
+				ds.bumpComp()
 			}
 			a.markDiscDirty()
 		})
@@ -4455,17 +4743,31 @@ func (a *app) pickAttachments(m locales.Messages) {
 		}
 		return paths
 	}, func(paths []string) {
+		var addedImgs []string
 		a.disc.editDraft(key, func(d *discDraft) {
 			for _, p := range paths {
-				if !slices.Contains(d.atts, p) {
-					d.atts = append(d.atts, p)
+				if slices.Contains(d.atts, p) {
+					continue
+				}
+				if len(d.atts)+len(d.recalledAtts) >= discMaxDraftAttachments {
+					a.err = m.DiscTooManyAttachments(discMaxDraftAttachments)
+					if ds := a.disc.dockStates[key]; ds != nil {
+						ds.composerErr = a.err
+					}
+					break
+				}
+				d.atts = append(d.atts, p)
+				if isImagePath(p) {
+					addedImgs = append(addedImgs, p)
 				}
 			}
-			if len(d.atts) > 10 {
-				d.atts = d.atts[:10]
-				a.err = m.DiscTooManyAttachments(10)
-			}
 		})
+		if ds := a.disc.dockStates[key]; ds != nil {
+			for _, p := range addedImgs {
+				a.ensureDiscDraftThumb(key, ds, p)
+			}
+			ds.bumpComp()
+		}
 	})
 }
 
@@ -4508,11 +4810,50 @@ func (a *app) pasteDiscImage(png []byte) {
 	go func() {
 		path := filepath.Join(os.TempDir(), fmt.Sprintf("%s%d.png", pastePrefix, time.Now().UnixNano()))
 		if err := os.WriteFile(path, png, 0o600); err != nil {
-			a.update(func() { a.err = appL().AppPasteImageError(errtext.Text(err)) })
+			a.updateScoped(nil, func() {
+				msg := appL().AppPasteImageError(errtext.Text(err))
+				a.err = msg
+				if ds := a.disc.dockStates[key]; ds != nil {
+					ds.composerErr = msg
+					ds.bumpComp()
+				}
+			})
 			return
 		}
-		a.update(func() {
-			a.disc.editDraft(key, func(d *discDraft) { d.atts = append(d.atts, path) })
+		chatThumbSem <- struct{}{}
+		bm := decodeChatAttachmentThumbBytes(png)
+		<-chatThumbSem
+		a.updateScoped(nil, func() {
+			dropped := false
+			a.disc.editDraft(key, func(d *discDraft) {
+				if len(d.atts)+len(d.recalledAtts) >= discMaxDraftAttachments {
+					dropped = true
+					return
+				}
+				d.atts = append(d.atts, path)
+			})
+			if dropped {
+				os.Remove(path)
+				msg := appL().DiscTooManyAttachments(discMaxDraftAttachments)
+				a.err = msg
+				if ds := a.disc.dockStates[key]; ds != nil {
+					ds.composerErr = msg
+					ds.bumpComp()
+				}
+				return
+			}
+			if a.disc.sel == key {
+				a.disc.saveDraft()
+			}
+			if ds := a.disc.dockStates[key]; ds != nil {
+				if bm != nil {
+					if ds.draftThumbs == nil {
+						ds.draftThumbs = map[string]*ui.Bitmap{}
+					}
+					ds.draftThumbs[path] = bm
+				}
+				ds.bumpComp()
+			}
 		})
 	}()
 }

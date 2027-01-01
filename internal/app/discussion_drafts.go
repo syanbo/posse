@@ -6,17 +6,29 @@ import (
 	"time"
 )
 
+// discRecalledAttachment 保存从预发送队列召回的附件引用，支持在输入卡预览大图、单删，并以租约免重传重新提交。
+type discRecalledAttachment struct {
+	Token        string
+	AttachmentID string
+	Name         string
+	Path         string
+	Type         string
+	Size         int64
+}
+
 type discDraftContent struct {
-	text       string
-	quote      string // 引用的消息 ID
-	atts       []string
-	answerQ    string // 正在回答的问题（任务消息 ID）
-	syncToLark bool   // 飞书群会话中是否同步发往飞书群（默认 false，仅本机追问）
+	text         string
+	quote        string // 引用的消息 ID
+	atts         []string
+	recalledAtts []discRecalledAttachment
+	answerQ      string // 正在回答的问题（任务消息 ID）
+	syncToLark   bool   // 飞书群会话中是否同步发往飞书群（默认 false，仅本机追问）
 }
 
 func (d discDraftContent) equal(other discDraftContent) bool {
 	return d.text == other.text && d.quote == other.quote &&
-		d.answerQ == other.answerQ && d.syncToLark == other.syncToLark && slices.Equal(d.atts, other.atts)
+		d.answerQ == other.answerQ && d.syncToLark == other.syncToLark &&
+		slices.Equal(d.atts, other.atts) && slices.Equal(d.recalledAtts, other.recalledAtts)
 }
 
 type multiAnswerDraft struct {
@@ -89,6 +101,7 @@ func (d *discDraft) beginSend(question, body string, typed bool) *discDraftReque
 	}
 	content := d.discDraftContent
 	content.atts = slices.Clone(content.atts)
+	content.recalledAtts = slices.Clone(content.recalledAtts)
 	r := &discDraftRequest{content: content, clientID: d.clientID, question: question, body: body, typed: typed}
 	d.request, d.sending = r, true
 	return r
@@ -108,7 +121,7 @@ func (b *discBoard) finishSend(key string, request *discDraftRequest, success bo
 		if request.question == "" {
 			if d.discDraftContent.equal(request.content) {
 				removePasted(d.atts)
-				d.text, d.quote, d.atts = "", "", nil
+				d.text, d.quote, d.atts, d.recalledAtts = "", "", nil, nil
 			}
 		} else if request.typed {
 			content := d.discDraftContent
@@ -131,4 +144,12 @@ func (b *discBoard) finishSend(key string, request *discDraftRequest, success bo
 			}
 		}
 	})
+	if ds := b.dockStates[key]; ds != nil {
+		if b.sel == key && ds.textSig != nil && ds.textSig.Peek() != b.text {
+			if ds.inputEl == nil || !ds.inputEl.Valid() || !ds.inputEl.Composing() {
+				ds.textSig.Set(b.text)
+			}
+		}
+		ds.bumpComp()
+	}
 }

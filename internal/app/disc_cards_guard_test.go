@@ -215,8 +215,8 @@ func TestBotSessionCardsAndInteractionsGuard(t *testing.T) {
 		t.Fatalf("expected expanded writePaths list after click")
 	}
 
-	// 2. 目标 2：忙时排队按钮与底部克制「下轮生效」提示保留，底部冗余排队条与输入框顶部横幅均已移除
-	if !tt.HasText("排队") || !tt.HasText("下轮生效") {
+	// 2. 目标 2：忙时独立排队托盘与底部克制「下轮生效」提示保留，旧冗余排队条与输入框顶部横幅均已移除
+	if !tt.HasText("排队消息") || !tt.HasText("下轮生效") {
 		t.Fatalf("missing composer/pending-config indicators; texts=%v", tt.Texts())
 	}
 	if tt.HasText("下轮待生效") {
@@ -226,16 +226,16 @@ func TestBotSessionCardsAndInteractionsGuard(t *testing.T) {
 		t.Fatalf("bottom queue strip should be removed; texts=%v", tt.Texts())
 	}
 
-	// 3. 目标 3 & 4：流式 Markdown、完整命令展开、已决飞书来源回显
-	if !tt.HasText("允许本次") || !tt.HasText("展开完整命令") || !tt.HasText("飞书") {
-		t.Fatalf("missing permission card full-command or resolved Feishu source echo")
+	// 3. 目标 3 & 4：流式 Markdown、底部垂直编号权限审批卡完整命令展开、已决飞书来源回显
+	if !tt.HasText(L().ChatPermAllow()) || !tt.HasText(L().ChatPermShowCommand()) || !tt.HasText("飞书") {
+		t.Fatalf("missing permission card full-command or resolved Feishu source echo; texts=%v", tt.Texts())
 	}
 
-	// 4. 窄窗口下收起右侧抽屉后，主对话区正常排版无崩溃且不出现底部队列条
+	// 4. 窄窗口下收起右侧抽屉后，主对话区正常排版无崩溃且保留统一排队托盘
 	a.setDiscPanel(false)
 	tt.Resize(820, 640)
 	settle(tt)
-	if !tt.HasText("排队") || tt.HasText("排队中（2）") {
+	if !tt.HasText("排队消息") || tt.HasText("排队中（2）") {
 		t.Fatalf("unexpected composer/queue state in narrow window; texts=%v", tt.Texts())
 	}
 

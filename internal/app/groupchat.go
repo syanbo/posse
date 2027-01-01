@@ -152,6 +152,10 @@ func (a *app) closeDiscTabsForRoom(roomKey string) {
 		return
 	}
 	a.closeDiscTabsState(roomKey)
+	if ds := a.disc.dockStates[roomKey]; ds != nil {
+		ds.cancelTimers()
+		delete(a.disc.dockStates, roomKey)
+	}
 	if a.selected == discTabKey(roomKey) {
 		a.closeBoard()
 	}

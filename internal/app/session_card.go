@@ -2136,16 +2136,23 @@ func (a *app) chatStepGroupTaskLinkSig(g *chatStepGroup) uint64 {
 	if a == nil || g == nil || len(a.tasks) == 0 {
 		return 0
 	}
-	var sig uint64
+	h := fnv.New64a()
+	var buf [8]byte
+	matched := false
 	for _, item := range g.Items {
 		if item.Kind != "reasoning" || !strings.Contains(item.Text, "k_") {
 			continue
 		}
 		if s := a.chatTextTaskLinkSig(item.Text); s != 0 {
-			sig ^= s
+			binary.LittleEndian.PutUint64(buf[:], s)
+			_, _ = h.Write(buf[:])
+			matched = true
 		}
 	}
-	return sig
+	if !matched {
+		return 0
+	}
+	return h.Sum64()
 }
 
 func (a *app) chatImagesFor(termID string, cv *sessionCardView) *mdImages {

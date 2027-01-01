@@ -228,45 +228,8 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 	}
 	larkLabel := ""
 	if d.info.Lark {
-		botRefID := d.info.LarkBotID
-		if botRefID == "" {
-			if s := a.discussion(d.key); s != nil {
-				botRefID = s.LarkBotID
-			}
-		}
-		for _, lb := range a.lark.bots {
-			if lb.ID == botRefID {
-				larkLabel = cmp.Or(lb.Name, lb.Profile)
-				if d.info.LarkChatType == "task" {
-					// 任务会话在运行期受 taskAgent.maxPermission 硬收敛，检查器同步展示生效上限。
-					if capPerm := lb.EffectiveTaskMaxPermission(true); capPerm == lark.PermReadOnly {
-						perm = store.BotPermReadOnly
-					} else if capPerm == lark.PermAsk && perm != store.BotPermReadOnly {
-						perm = store.BotPermAsk
-					}
-				} else if d.info.LarkChatID != "" && (lb.IsUserMode() || d.info.LarkChatType == "group") {
-					eff, _ := lb.EffectiveForChat(d.info.LarkChatID)
-					pol := agent.EffectivePolicy(cmp.Or(perm, eff.PermissionMode), sandbox, eff.EffectiveMaxPerm, eff.EffectiveMinSandbox, "")
-					if pol.Permission != "" {
-						perm = pol.Permission
-					}
-					if pol.Sandbox != "" {
-						sandbox = pol.Sandbox
-					}
-				} else if !lb.IsUserMode() && d.info.LarkChatType == "p2p" && lb.ExternalDM != nil &&
-					lb.ExternalDM.Policy == lark.ExternalDMAllowlist && botID != "" && botID == lb.ExternalDM.TargetBotID {
-					extMax := cmp.Or(lb.ExternalDM.MaxPermission, lark.PermReadOnly)
-					pol := agent.EffectivePolicy(perm, sandbox, extMax, lb.ExternalDM.MinSandbox, "")
-					if pol.Permission != "" {
-						perm = pol.Permission
-					}
-					if pol.Sandbox != "" {
-						sandbox = pol.Sandbox
-					}
-				}
-				break
-			}
-		}
+		clamped := a.resolveDiscLarkPolicy(d, botID, perm, sandbox)
+		perm, sandbox, larkLabel = clamped.perm, clamped.sandbox, clamped.larkLabel
 		if d.info.LarkChatType == "task" {
 			if larkLabel != "" {
 				larkLabel += " · " + m.BotsLarkTaskBadge()
@@ -620,8 +583,90 @@ func discPolicyShortLabel(m locales.Messages, perm, sandbox string) string {
 	}
 }
 
-// discBotEnvBar 在 1:1 机器人直聊输入框底部提供本会话专属的项目/分支、权限、模型与思考深度选择器。
-// 所有修改仅走 bot.chat.config 作用于当前会话，不改全局默认或其他并行会话；模型与思考深度按真实 agent.models 能力动态渲染。
+type discLarkPolicyClamp struct {
+	perm       string
+	sandbox    string
+	maxPerm    string // 非空时表示飞书渠道施加的权限上限
+	minSandbox string // 非空时表示飞书渠道施加的沙箱下限
+	larkLabel  string
+}
+
+// resolveDiscLarkPolicy 统一执行飞书权限策略裁剪（taskAgent 上限、群聊/用户模式 EffectiveForChat、
+// 外部 p2p allowlist 上限），确保右侧检查器与输入卡无底色环境栏展示及可选上限完全一致。
+func (a *app) resolveDiscLarkPolicy(d *discDetail, botID, perm, sandbox string) discLarkPolicyClamp {
+	res := discLarkPolicyClamp{perm: perm, sandbox: sandbox}
+	if d == nil || !d.info.Lark {
+		return res
+	}
+	botRefID := d.info.LarkBotID
+	if botRefID == "" {
+		if s := a.discussion(d.key); s != nil {
+			botRefID = s.LarkBotID
+		}
+	}
+	for _, lb := range a.lark.bots {
+		if lb.ID != botRefID {
+			continue
+		}
+		res.larkLabel = cmp.Or(lb.Name, lb.Profile)
+		if d.info.LarkChatType == "task" {
+			// 任务会话在运行期受 taskAgent.maxPermission 硬收敛，检查器与环境栏同步展示生效上限。
+			if capPerm := lb.EffectiveTaskMaxPermission(true); capPerm == lark.PermReadOnly {
+				res.perm = store.BotPermReadOnly
+				res.maxPerm = store.BotPermReadOnly
+				res.minSandbox = agent.SandboxReadOnly
+			} else if capPerm == lark.PermAsk {
+				res.maxPerm = store.BotPermAsk
+				if res.perm != store.BotPermReadOnly {
+					res.perm = store.BotPermAsk
+				}
+			}
+		} else if d.info.LarkChatID != "" && (lb.IsUserMode() || d.info.LarkChatType == "group") {
+			eff, _ := lb.EffectiveForChat(d.info.LarkChatID)
+			res.maxPerm = eff.EffectiveMaxPerm
+			res.minSandbox = eff.EffectiveMinSandbox
+			pol := agent.EffectivePolicy(cmp.Or(res.perm, eff.PermissionMode), res.sandbox, eff.EffectiveMaxPerm, eff.EffectiveMinSandbox, "")
+			if pol.Permission != "" {
+				res.perm = pol.Permission
+			}
+			if pol.Sandbox != "" {
+				res.sandbox = pol.Sandbox
+			}
+		} else if !lb.IsUserMode() && d.info.LarkChatType == "p2p" && lb.ExternalDM != nil &&
+			lb.ExternalDM.Policy == lark.ExternalDMAllowlist && botID != "" && botID == lb.ExternalDM.TargetBotID {
+			extMax := cmp.Or(lb.ExternalDM.MaxPermission, lark.PermReadOnly)
+			res.maxPerm = extMax
+			res.minSandbox = lb.ExternalDM.MinSandbox
+			pol := agent.EffectivePolicy(res.perm, res.sandbox, extMax, lb.ExternalDM.MinSandbox, "")
+			if pol.Permission != "" {
+				res.perm = pol.Permission
+			}
+			if pol.Sandbox != "" {
+				res.sandbox = pol.Sandbox
+			}
+		}
+		break
+	}
+	return res
+}
+
+// discPolicyPresetBlocked 报告某项权限/沙箱预设是否因超出飞书渠道上限而被裁剪禁用。
+func discPolicyPresetBlocked(perm, sandbox, maxPerm, minSandbox string) bool {
+	if maxPerm == "" && minSandbox == "" {
+		return false
+	}
+	pol := agent.EffectivePolicy(perm, sandbox, maxPerm, minSandbox, "")
+	if pol.Permission != "" && pol.Permission != perm {
+		return true
+	}
+	if minSandbox != "" && pol.Sandbox != "" && !strings.EqualFold(pol.Sandbox, sandbox) {
+		return true
+	}
+	return false
+}
+
+// discBotEnvBar 在 1:1 机器人直聊输入框底部提供无底色、本会话专属的项目/分支、权限、模型与思考深度选择器。
+// 所有修改仅走 bot.chat.config 作用于当前会话，不改全局默认或其他并行会话；飞书会话完整套用飞书权限策略裁剪。
 func (a *app) discBotEnvBar(d *discDetail, mem *discMember, role *store.Bot) {
 	if mem == nil || d.info.BotID == "" || !d.writable() {
 		return
@@ -632,10 +677,13 @@ func (a *app) discBotEnvBar(d *discDetail, mem *discMember, role *store.Bot) {
 	if agentCanConfigureModel(agName) {
 		a.ensureAgentModels(agName, false)
 	}
+	if a.loaded && d.info.Lark {
+		a.ensureLarkLoaded()
+	}
 	chipStyle := func(key, tip string) ui.Element {
 		el := ui.Row().Key(key).Style(
-			style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 6), style.Radius(rRow), style.Align(style.Center),
-			style.Background(p.card), style.Hover(style.Background(p.fillHi)), hoverColorTransition, style.Shrink(1), style.MinWidth(0),
+			style.Gap(4), style.Height(compactBox()), style.Padding(0, 6), style.Radius(rRow), style.Align(style.Center),
+			style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition, style.Shrink(1), style.MinWidth(0),
 		).Role(ui.RoleButton).Tooltip(tip)
 		pressable(el)
 		return el
@@ -646,9 +694,9 @@ func (a *app) discBotEnvBar(d *discDetail, mem *discMember, role *store.Bot) {
 		wsLabel := cmp.Or(a.workspaceRecordLabel(m, mem.WorkspaceID, mem.WorkspaceLabel), a.botChatWorkspaceDisplay(m, d.info), m.BotsWorkspaceAutoOption())
 		btn := chipStyle("env-ws-"+d.key, m.DiscConfigSessionScope())
 		btn.Children(func() {
-			styledIcon(iconBranch, fsSmall, style.Palette.TextMuted)
-			smallText(wsLabel, style.Palette.Text, style.Font(monoFont), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
-			styledIcon(iconDown, fsSmall, style.Palette.TextMuted)
+			styledIcon(iconBranch, fsSmall, p.faint)
+			smallText(wsLabel, style.Palette.TextMuted, style.Font(monoFont), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+			styledIcon(iconDown, fsSmall, p.faint)
 		})
 		defWS := ""
 		if role != nil {
@@ -661,7 +709,7 @@ func (a *app) discBotEnvBar(d *discDetail, mem *discMember, role *store.Bot) {
 		})
 	}
 
-	// 2. 权限档位（4 档预设：只读 / 需审批 / 工作区自动 / 完全自动）
+	// 2. 权限档位（4 档预设：只读 / 需审批 / 工作区自动 / 完全自动；飞书会话按策略上限裁剪并禁用越权档）
 	effPerm := mem.Permission
 	effSandbox := mem.Sandbox
 	if effPerm == "" && role != nil {
@@ -670,11 +718,13 @@ func (a *app) discBotEnvBar(d *discDetail, mem *discMember, role *store.Bot) {
 	if effSandbox == "" && role != nil {
 		effSandbox = role.Sandbox
 	}
+	clamped := a.resolveDiscLarkPolicy(d, d.effectiveBotID(), effPerm, effSandbox)
+	effPerm, effSandbox = clamped.perm, clamped.sandbox
 	permLabel := cmp.Or(discPolicyShortLabel(m, effPerm, effSandbox), m.BotsPermAsk())
 	permBtn := chipStyle("env-perm-"+d.key, m.DiscConfigSessionScope())
 	permBtn.Children(func() {
-		smallText(permLabel, style.Palette.Text, style.SingleLine(true))
-		styledIcon(iconDown, fsSmall, style.Palette.TextMuted)
+		smallText(permLabel, style.Palette.TextMuted, style.SingleLine(true))
+		styledIcon(iconDown, fsSmall, p.faint)
 	})
 	curPreset := rolePolicyPresetIndex(effPerm, effSandbox)
 	menuButton(permBtn, func(pm *popMenu) {
@@ -689,7 +739,8 @@ func (a *app) discBotEnvBar(d *discDetail, mem *discMember, role *store.Bot) {
 			{3, store.BotPermSkip, agent.SandboxHost, m.BotsPermSkip()},
 		} {
 			o := opt
-			if pm.Item(o.label).Checked(curPreset == o.idx).Chosen() {
+			blocked := discPolicyPresetBlocked(o.perm, o.sandbox, clamped.maxPerm, clamped.minSandbox)
+			if pm.Item(o.label).Checked(curPreset == o.idx).Disabled(blocked).Chosen() {
 				a.updateBotChatConfig(d.key, map[string]any{"permission": o.perm, "sandbox": o.sandbox})
 			}
 		}
@@ -715,8 +766,8 @@ func (a *app) discBotEnvBar(d *discDetail, mem *discMember, role *store.Bot) {
 		}
 		mBtn := chipStyle("env-model-"+d.key, m.DiscConfigSessionScope())
 		mBtn.Children(func() {
-			smallText(modelLabel, style.Palette.Text, style.Font(monoFont), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
-			styledIcon(iconDown, fsSmall, style.Palette.TextMuted)
+			smallText(modelLabel, style.Palette.TextMuted, style.Font(monoFont), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+			styledIcon(iconDown, fsSmall, p.faint)
 		})
 		menuButton(mBtn, func(pm *popMenu) {
 			defLbl := m.DiscConfigModelAuto()
@@ -746,8 +797,8 @@ func (a *app) discBotEnvBar(d *discDetail, mem *discMember, role *store.Bot) {
 			effLabel := cmp.Or(curEffort, m.DiscConfigEffortAuto())
 			eBtn := chipStyle("env-effort-"+d.key, m.DiscConfigSessionScope())
 			eBtn.Children(func() {
-				smallText(effLabel, style.Palette.Text, style.Font(monoFont), style.SingleLine(true))
-				styledIcon(iconDown, fsSmall, style.Palette.TextMuted)
+				smallText(effLabel, style.Palette.TextMuted, style.Font(monoFont), style.SingleLine(true))
+				styledIcon(iconDown, fsSmall, p.faint)
 			})
 			menuButton(eBtn, func(pm *popMenu) {
 				if pm.Item(m.DiscConfigEffortAuto()).Checked(curEffort == "").Chosen() {

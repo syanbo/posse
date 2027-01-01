@@ -2107,7 +2107,7 @@ func TestDiscussionPendingPermsExternalIndicatorsAndSingleMemberExecCard(t *test
 		t.Fatalf("single-member exec card should render member name once above card, got %d copies; texts=%v", n, tt.Texts())
 	}
 	nameRect, okName := tt.Find("咖啡助手")
-	permRect, okPerm := tt.Find("run_command")
+	permRect, okPerm := tt.Find(L().ChatPermTitle("run_command"))
 	if !okName || !okPerm || nameRect.Y >= permRect.Y {
 		t.Fatalf("expected single-member name above perm card (name=%+v ok=%v, perm=%+v ok=%v)", nameRect, okName, permRect, okPerm)
 	}

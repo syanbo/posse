@@ -8,7 +8,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"posse/internal/errtext"
 	"posse/internal/lark"
 	"posse/internal/store"
 )
@@ -409,13 +408,21 @@ func (a *app) loadDiscTrace(execID string, force bool) {
 // quoteDiscMessage 引用某条消息。
 func (a *app) quoteDiscMessage(d *discDetail, msg discMessage) {
 	a.disc.quote = msg.ID
-	a.markDirty()
+	if d != nil {
+		if ds := a.disc.dockStates[d.key]; ds != nil {
+			ds.bumpComp()
+		}
+	}
+	a.markDiscDirty()
 }
 
 // clearDiscQuote 取消引用。
 func (a *app) clearDiscQuote() {
 	a.disc.quote = ""
-	a.markDirty()
+	if ds := a.disc.dockStates[a.disc.sel]; ds != nil {
+		ds.bumpComp()
+	}
+	a.markDiscDirty()
 }
 
 // discShouldStackChoices 复刻飞书卡片 2.0 单选选项的自适应排布策略：
@@ -473,119 +480,6 @@ func (a *app) discLiveWaitingCard(d *discDetail, x discExec, waitingMsg string) 
 				a.markDirty()
 			})
 		}
-	})
-}
-
-// discPermCard 在执行卡内嵌展示待裁决的工具权限审批：
-// 展示目录、工具、可展开的完整命令、明确单次/本会话同类/拒绝范围，防重提交并在失败时保留卡片可恢复。
-func (a *app) discPermCard(perm discPerm) {
-	c := ui.Current()
-	a = a.windowOwner()
-	t, m := currentTheme(c), L()
-	p := colors(t)
-	b := &a.disc
-	busy := b.permBusy[perm.ID]
-	fullText := strings.TrimSpace(perm.FullCommand)
-	if fullText == "" {
-		fullText = strings.TrimSpace(perm.Summary)
-	}
-	expanded := b.permExpanded[perm.ID]
-	needsExpand := strings.Count(fullText, "\n") >= 4 || len([]rune(fullText)) > 220
-	errMsg := b.permErr[perm.ID]
-
-	ui.Column().Key("perm-"+perm.ID).Style(s.Gap(6), s.Padding(8, 12), s.Radius(rControl), s.Background(p.card), s.BorderWidth(hairline), s.BorderColor(p.line), s.MinWidth(0)).Children(func() {
-		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			ui.Icon(iconHexAlert).Style(s.FontSize(fsSmall), s.TextColor(p.honey), s.NoShrink(true))
-			ui.Text(m.DiscPermRequired()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(p.honey), s.NoShrink(true))
-			if perm.Tool != "" {
-				ui.Text(perm.Tool).Style(s.FontSize(fsSmall), s.Font(monoFont), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Text), s.Padding(2, 6), s.Radius(rSmall), s.Background(p.wash), s.SingleLine(true), s.NoShrink(true))
-			}
-		})
-		if strings.TrimSpace(perm.Workspace) != "" {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Text(m.DiscPermWorkspaceLabel()+":").Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-				ui.Text(perm.Workspace).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Shrink(1), s.MinWidth(0)).Tooltip(perm.Workspace).Selectable()
-			})
-		}
-		if fullText != "" {
-			ui.Column().Style(s.Gap(4), s.Padding(6, 8), s.Radius(rSmall), s.Background(p.code)).Children(func() {
-				txt := ui.Text(fullText).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.Text), s.LineHeight(1.4)).Selectable()
-				if needsExpand && !expanded {
-					txt.Style(s.MaxLines(5))
-				}
-				if needsExpand {
-					lbl := m.DiscPermFullCommand()
-					if expanded {
-						lbl = m.DiscPermHideCommand()
-					}
-					btn := ui.Row().Key("perm-exp-"+perm.ID).Style(
-						s.Padding(2, 4), s.Radius(rSmall), s.Background(s.Transparent), s.Hover(s.Background(p.wash)), hoverColorTransition,
-					).Role(ui.RoleButton).Label(lbl)
-					pressable(btn)
-					btn.Children(func() { ui.Text(lbl).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent)) })
-					btn.OnClick(func() {
-						if b.permExpanded == nil {
-							b.permExpanded = map[string]bool{}
-						}
-						b.permExpanded[perm.ID] = !expanded
-						a.markDirty()
-					})
-				}
-			})
-		}
-		if perm.RuleLabel != "" {
-			ui.Text(m.DiscPermScopeSession(perm.RuleLabel)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.35))
-		}
-		if errMsg != "" {
-			ui.Text(m.DiscPermErrorRetry(errMsg)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
-		}
-		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-			decide := func(behavior string) {
-				if b.permBusy[perm.ID] {
-					return
-				}
-				if b.permBusy == nil {
-					b.permBusy = map[string]bool{}
-				}
-				b.permBusy[perm.ID] = true
-				delete(b.permErr, perm.ID)
-				a.markDirty()
-				q := a.discussionRequest()
-				go func() {
-					err := q.call("discussion.permission.decide", map[string]any{"permId": perm.ID, "behavior": behavior}, nil, 10*time.Second)
-					a.update(func() {
-						delete(a.disc.permBusy, perm.ID)
-						if err != nil {
-							if a.disc.permErr == nil {
-								a.disc.permErr = map[string]string{}
-							}
-							a.disc.permErr[perm.ID] = errtext.Text(err)
-						} else {
-							delete(a.disc.permErr, perm.ID)
-						}
-					})
-					q.refresh()
-				}()
-			}
-			pressable(compactAccentButton(m.DiscPermAllow()).Disabled(busy)).OnClick(func() {
-				if !busy {
-					decide("allow")
-				}
-			})
-			if perm.RuleLabel != "" {
-				btn := compactButton(m.DiscPermAllowSession()).Disabled(busy).Tooltip(perm.RuleLabel)
-				pressable(btn).OnClick(func() {
-					if !busy {
-						decide("allow_session")
-					}
-				})
-			}
-			pressable(compactDangerButton(m.DiscPermDeny()).Disabled(busy)).OnClick(func() {
-				if !busy {
-					decide("deny")
-				}
-			})
-		})
 	})
 }
 

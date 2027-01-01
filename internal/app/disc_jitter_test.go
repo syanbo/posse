@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -511,4 +512,120 @@ func TestHistorySearchTypingIsolatesGlobalRevAndRefreshesWaiting(t *testing.T) {
 	if afterMain := a.sigs.ensure().Peek(); afterMain != beforeMain {
 		t.Fatalf("typing in history search bumped global main rev: %d -> %d", beforeMain, afterMain)
 	}
+}
+
+// TestDiscussionComposerFullLifecycleIMEZeroJitter 验证机器人输入卡 disc-input 在全生命周期内零抖动、不丢焦点且绝不打断中文 IME 预编辑：
+// 覆盖 idle -> starting -> running -> waiting -> done、mem.Worker/TaskID/ApplyPending 变化、增删草稿附件、
+// 切换引用与排队/Todo/任务/上下文更新，以及全局 projects/workspaces/modelCatalogs 刷新与全量 discView 替换。
+func TestDiscussionComposerFullLifecycleIMEZeroJitter(t *testing.T) {
+	a, room, _ := setupLiveBotDiscussion(t)
+	a.disc.d.execs = map[string]discExec{}
+	a.disc.d.live = map[string]string{}
+	a.disc.d.progress = nil
+	a.disc.d.members[0].Worker = ""
+	a.disc.d.members[0].TaskID = ""
+
+	tt := newTester(a.build, 1280, 800)
+	settle(tt)
+
+	ds := a.discDockFor(room)
+	origIn := ds.inputEl
+	if origIn == nil || !origIn.Valid() {
+		t.Fatal("disc-input was not mounted")
+	}
+	origEl := origIn.Element
+	baseHash := a.discComposerHash(room)
+
+	origIn.Focus()
+	tt.Frame()
+	tt.Compose("ceshi", 5)
+	tt.Frame()
+	if !origIn.Focused() || !origIn.Composing() {
+		t.Fatalf("expected disc-input focused and composing, got focused=%v composing=%v", origIn.Focused(), origIn.Composing())
+	}
+
+	assertUnbroken := func(stage string) {
+		t.Helper()
+		tt.Frame()
+		if got := a.discComposerHash(room); got != baseHash {
+			t.Fatalf("%s: discComposerHash changed: %x -> %x", stage, baseHash, got)
+		}
+		if ds.inputEl != origIn || ds.inputEl.Element != origEl {
+			t.Fatalf("%s: disc-input TextArea rebuilt!", stage)
+		}
+		if !origIn.Focused() {
+			t.Fatalf("%s: disc-input lost focus", stage)
+		}
+		if !origIn.Composing() {
+			t.Fatalf("%s: Chinese IME composition was interrupted", stage)
+		}
+	}
+
+	// 1. idle -> starting -> running -> waiting -> done，同时变更 mem.Worker / TaskID / ApplyPending
+	for _, st := range []struct {
+		name   string
+		state  string
+		worker string
+		taskID string
+		apply  bool
+	}{
+		{"starting", "starting", "t_w1", "k_1111aaaa", false},
+		{"running", "running", "t_w1", "k_1111aaaa", true},
+		{"waiting", "waiting", "t_w1", "k_1111aaaa", true},
+		{"done", "done", "", "", false},
+	} {
+		a.disc.d.members[0].Worker = st.worker
+		a.disc.d.members[0].TaskID = st.taskID
+		a.disc.d.members[0].ApplyPending = st.apply
+		a.disc.d.execs["x_cycle"] = discExec{ID: "x_cycle", Member: "mb_hunter", State: st.state, Worker: st.worker, TaskID: st.taskID}
+		a.disc.d.live = map[string]string{st.worker: st.state}
+		a.markDiscDirty()
+		assertUnbroken("exec-" + st.name)
+	}
+
+	// 2. 增删本地附件与召回附件，点击移除钮（KeepFocus 不丢焦不打断 IME）
+	tmpFile := filepath.Join(t.TempDir(), "spec.txt")
+	if err := os.WriteFile(tmpFile, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.attachDiscDraftPaths(room, ds, []string{tmpFile})
+	assertUnbroken("attach-local-file")
+	a.disc.recalledAtts = []discRecalledAttachment{{Token: "tok_1", AttachmentID: "a_rec1", Name: "note.md", Path: "note.md"}}
+	ds.bumpComp()
+	assertUnbroken("attach-recalled-file")
+	if err := tt.Click(L().CommonRemove()); err != nil {
+		t.Fatalf("click remove attachment: %v", err)
+	}
+	assertUnbroken("remove-attachment-click")
+
+	// 3. 切换无竖杠单行引用条并点击清除钮
+	a.quoteDiscMessage(a.disc.d, a.disc.d.msgs[0])
+	assertUnbroken("quote-set")
+	if err := tt.Click(L().CommonCancel()); err != nil {
+		t.Fatalf("click clear quote: %v", err)
+	}
+	assertUnbroken("quote-clear")
+
+	// 4. 排队队列、暂停态、同步飞书、全局 projects/workspaces/modelCatalogs 变化与全局 markDirty
+	a.disc.d.queuedDrafts = []store.DiscQueuedMessage{{ID: "dq_1", Discussion: room, Body: "下一条任务", State: store.DiscQueueStateQueued}}
+	a.disc.d.queuePaused = true
+	a.disc.d.queuePauseReason = store.DiscQueuePauseUserStop
+	a.disc.syncToLark = !a.disc.syncToLark
+	a.modelCatalogRev++
+	a.projects = append(a.projects, project{ID: "p_extra", Name: "Extra"})
+	a.markDirty()
+	assertUnbroken("queue-and-global-dirty")
+
+	// 5. 全量 discussion.show 替换 *discDetail 实例时，disc-input 依然保持原实例且不中断 IME
+	full := discView{
+		Discussion: a.disc.d.info,
+		Members:    a.disc.d.members,
+		Messages:   a.disc.d.msgs,
+		Live:       map[string]string{},
+		QueuedDrafts: []store.DiscQueuedMessage{
+			{ID: "dq_2", Discussion: room, Body: "刷新后排队消息", State: store.DiscQueueStateQueued},
+		},
+	}
+	a.applyDiscussions(&discPoll{view: &full, key: room, since: 0, gen: a.discGen()})
+	assertUnbroken("full-discView-replace")
 }

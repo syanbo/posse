@@ -20,8 +20,16 @@ func (a *app) discussionRequest() discussionRequest {
 	return discussionRequest{appRequest: appRequest{app: a, client: a.c, viewGeneration: a.viewGeneration.Load()}, gen: a.discGen()}
 }
 
+// isLocalDiscussionRPCMethod 限定仅允许机器人/讨论本机通道调用的 RPC 白名单，绝不越权或路由到远端主机。
+func isLocalDiscussionRPCMethod(method string) bool {
+	return strings.HasPrefix(method, "discussion.") ||
+		method == "session.chat.context" ||
+		method == "task.show" ||
+		method == "terminal.read"
+}
+
 func (r discussionRequest) invoke(ctx context.Context, method string, params, out any) error {
-	if !r.bound() || r.client == nil || r.client.Remote || !strings.HasPrefix(method, "discussion.") {
+	if !r.bound() || r.client == nil || r.client.Remote || !isLocalDiscussionRPCMethod(method) {
 		return context.Canceled
 	}
 	if method == "discussion.show" && !r.current() {
