@@ -4,11 +4,54 @@ import Network
 import Foundation
 
 final class PosseRunnerTest: XCTestCase {
-    private final class ConnState {
-        var idleTimer: DispatchSourceTimer?
+    private final class ConnState: @unchecked Sendable {
+        // controlQueue 为并发队列，显式锁保护 idleTimer 与 closed，防止多协程 ARC 数据竞争与关闭后定时器泄漏。
+        private let lock = NSLock()
+        private var idleTimer: DispatchSourceTimer?
+        private var closed = false
+
+        func armTimer(queue: DispatchQueue, timeoutSec: Int, onTimeout: @escaping () -> Void) {
+            lock.lock()
+            if closed {
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+
+            // 先 resume 再入表，保证任何路径取出的定时器都已激活，绝不会触发 libdispatch 释放挂起对象崩溃。
+            let newTimer = DispatchSource.makeTimerSource(queue: queue)
+            newTimer.schedule(deadline: .now() + .seconds(timeoutSec))
+            newTimer.setEventHandler(handler: onTimeout)
+            newTimer.resume()
+
+            lock.lock()
+            if closed {
+                lock.unlock()
+                newTimer.cancel()
+                return
+            }
+            let oldTimer = idleTimer
+            idleTimer = newTimer
+            lock.unlock()
+
+            oldTimer?.cancel()
+        }
+
         func cancelTimer() {
-            idleTimer?.cancel()
+            lock.lock()
+            let oldTimer = idleTimer
             idleTimer = nil
+            lock.unlock()
+            oldTimer?.cancel()
+        }
+
+        func closeAndCancelTimer() {
+            lock.lock()
+            closed = true
+            let oldTimer = idleTimer
+            idleTimer = nil
+            lock.unlock()
+            oldTimer?.cancel()
         }
     }
 
@@ -57,7 +100,7 @@ final class PosseRunnerTest: XCTestCase {
         }
         stateLock.unlock()
         for (c, st) in toCancel {
-            st.cancelTimer()
+            st.closeAndCancelTimer()
             c.cancel()
         }
     }
@@ -72,7 +115,7 @@ final class PosseRunnerTest: XCTestCase {
         stateLock.lock()
         let entry = activeConns.removeValue(forKey: ObjectIdentifier(conn))
         stateLock.unlock()
-        entry?.1.cancelTimer()
+        entry?.1.closeAndCancelTimer()
     }
 
     private func finishStop() {
@@ -82,7 +125,7 @@ final class PosseRunnerTest: XCTestCase {
         activeConns.removeAll()
         stateLock.unlock()
         for (c, st) in remaining {
-            st.cancelTimer()
+            st.closeAndCancelTimer()
             c.cancel()
         }
     }
@@ -355,22 +398,18 @@ final class PosseRunnerTest: XCTestCase {
     }
 
     private func armIdleTimer(conn: NWConnection, state: ConnState) {
-        state.cancelTimer()
-        let t = DispatchSource.makeTimerSource(queue: controlQueue)
-        t.schedule(deadline: .now() + .seconds(Self.idleConnTimeoutSec))
-        t.setEventHandler { [weak self, weak conn] in
+        state.armTimer(queue: controlQueue, timeoutSec: Self.idleConnTimeoutSec) { [weak self, weak conn, weak state] in
+            state?.closeAndCancelTimer()
             guard let conn = conn else { return }
             self?.unregisterConn(conn)
             conn.cancel()
         }
-        state.idleTimer = t
-        t.resume()
     }
 
     // 先检查已有 buffer（含 Keep-Alive leftover）是否已构成完整请求，仅在字节不足时才调用 conn.receive，防止粘包死锁。
     private func processOrReceive(conn: NWConnection, state: ConnState, buffer: Data) {
         if buffer.count > Self.maxRequestBytes {
-            state.cancelTimer()
+            state.closeAndCancelTimer()
             sendJSON(conn, state: state, status: 413, obj: ["ok": false, "error": "request too large"], keepAlive: false, leftover: Data())
             return
         }
@@ -379,13 +418,13 @@ final class PosseRunnerTest: XCTestCase {
             let headerData = buffer[..<headerRange.lowerBound]
             let bodyStart = headerRange.upperBound
             guard let headerText = String(data: headerData, encoding: .utf8) else {
-                state.cancelTimer()
+                state.closeAndCancelTimer()
                 conn.cancel()
                 return
             }
             let lines = headerText.components(separatedBy: "\r\n")
             guard let reqLine = lines.first else {
-                state.cancelTimer()
+                state.closeAndCancelTimer()
                 conn.cancel()
                 return
             }
@@ -400,7 +439,7 @@ final class PosseRunnerTest: XCTestCase {
                     let v = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)
                     if k == "content-length" {
                         guard let parsed = Int(v), parsed >= 0 else {
-                            state.cancelTimer()
+                            state.closeAndCancelTimer()
                             sendJSON(conn, state: state, status: 400, obj: ["ok": false, "error": "invalid content-length"], keepAlive: false, leftover: Data())
                             return
                         }
@@ -418,12 +457,12 @@ final class PosseRunnerTest: XCTestCase {
                 }
             }
             if hasTransferEncoding {
-                state.cancelTimer()
+                state.closeAndCancelTimer()
                 sendJSON(conn, state: state, status: 400, obj: ["ok": false, "error": "transfer-encoding not supported"], keepAlive: false, leftover: Data())
                 return
             }
             if bodyStart + contentLength > Self.maxRequestBytes {
-                state.cancelTimer()
+                state.closeAndCancelTimer()
                 sendJSON(conn, state: state, status: 413, obj: ["ok": false, "error": "request too large"], keepAlive: false, leftover: Data())
                 return
             }
@@ -440,9 +479,13 @@ final class PosseRunnerTest: XCTestCase {
         }
 
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, err in
-            guard let self = self else { conn.cancel(); return }
+            guard let self = self else {
+                state.closeAndCancelTimer()
+                conn.cancel()
+                return
+            }
             if err != nil {
-                state.cancelTimer()
+                state.closeAndCancelTimer()
                 conn.cancel()
                 return
             }
@@ -452,7 +495,7 @@ final class PosseRunnerTest: XCTestCase {
             }
             if acc.isEmpty && isComplete {
                 // 客户端正常关闭空闲长连接。
-                state.cancelTimer()
+                state.closeAndCancelTimer()
                 conn.cancel()
                 return
             }
@@ -474,13 +517,13 @@ final class PosseRunnerTest: XCTestCase {
                         }
                         if acc.count - bodyStart >= contentLength {
                             let bodyData = Data(acc[bodyStart..<(bodyStart + contentLength)])
-                            state.cancelTimer()
+                            state.closeAndCancelTimer()
                             self.dispatchHTTPRequest(conn: conn, state: state, headerLines: lines, bodyData: bodyData, keepAlive: false, leftover: Data())
                             return
                         }
                     }
                 }
-                state.cancelTimer()
+                state.closeAndCancelTimer()
                 conn.cancel()
                 return
             }
@@ -489,9 +532,17 @@ final class PosseRunnerTest: XCTestCase {
     }
 
     private func dispatchHTTPRequest(conn: NWConnection, state: ConnState, headerLines: [String], bodyData: Data, keepAlive: Bool, leftover: Data) {
-        guard let reqLine = headerLines.first else { conn.cancel(); return }
+        guard let reqLine = headerLines.first else {
+            state.closeAndCancelTimer()
+            conn.cancel()
+            return
+        }
         let parts = reqLine.split(separator: " ")
-        guard parts.count >= 2 else { conn.cancel(); return }
+        guard parts.count >= 2 else {
+            state.closeAndCancelTimer()
+            conn.cancel()
+            return
+        }
         let method = String(parts[0])
         let target = String(parts[1])
 
@@ -554,7 +605,11 @@ final class PosseRunnerTest: XCTestCase {
 
         // UI / AX 操作在串行 uiQueue 排队并在主线程同步执行，入队后若 cancelEpoch 已推进或已关停则立即放弃执行。
         uiQueue.async { [weak self] in
-            guard let self = self else { conn.cancel(); return }
+            guard let self = self else {
+                state.closeAndCancelTimer()
+                conn.cancel()
+                return
+            }
             if self.isShuttingDown() || self.currentCancelEpoch() != reqEpoch {
                 self.sendJSON(conn, state: state, status: 409, obj: [
                     "ok": false,
@@ -773,7 +828,7 @@ final class PosseRunnerTest: XCTestCase {
         resp.append(body)
         conn.send(content: resp, completion: .contentProcessed { [weak self] sendErr in
             guard let self = self, sendErr == nil, keepAlive, !self.isShuttingDown() else {
-                state.cancelTimer()
+                state.closeAndCancelTimer()
                 conn.cancel()
                 return
             }

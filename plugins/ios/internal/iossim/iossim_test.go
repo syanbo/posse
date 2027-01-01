@@ -1,10 +1,16 @@
 package iossim
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"image"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -300,5 +306,123 @@ func TestBuildSimctlLaunchCmd(t *testing.T) {
 	}
 	if _, _, err := buildSimctlLaunchCmd("UDID-1", "com.example.app", LaunchOptions{Env: map[string]string{"BAD=KEY": "1"}}); err == nil {
 		t.Fatal("expected invalid env key to fail")
+	}
+}
+
+func TestToolchainScreenshotStagesViaTempDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fake simctl test requires unix")
+	}
+	dir := t.TempDir()
+	argsLog := filepath.Join(dir, "simctl-args.txt")
+	fakeSimctl := filepath.Join(dir, "fake-simctl")
+	script := `#!/bin/sh
+set -e
+printf '%s\n' "$@" > "` + argsLog + `"
+for last; do :; done
+printf 'FAKEPNGDATA' > "$last"
+`
+	if err := os.WriteFile(fakeSimctl, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tc := Toolchain{SimctlPath: fakeSimctl}
+	outPath := filepath.Join(dir, "nested", "shot.jpg")
+	if err := tc.Screenshot(context.Background(), "UDID-SIM-1", outPath); err != nil {
+		t.Fatalf("Screenshot: %v", err)
+	}
+
+	gotBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read final screenshot: %v", err)
+	}
+	if !bytes.Equal(gotBytes, []byte("FAKEPNGDATA")) {
+		t.Fatalf("final screenshot bytes = %q, want FAKEPNGDATA", gotBytes)
+	}
+
+	rawArgs, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read simctl args log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawArgs)), "\n")
+	if len(lines) < 5 {
+		t.Fatalf("unexpected simctl args: %v", lines)
+	}
+	gotSimctlOut := lines[len(lines)-1]
+	if gotSimctlOut == outPath {
+		t.Fatalf("simctl received final destination %q directly instead of temp path", gotSimctlOut)
+	}
+	tmpRoot := filepath.Clean(os.TempDir())
+	if !strings.HasPrefix(filepath.Clean(gotSimctlOut), tmpRoot+string(os.PathSeparator)) {
+		t.Fatalf("simctl output path %q is not under os.TempDir() %q", gotSimctlOut, tmpRoot)
+	}
+	foundJPEGFlag := false
+	for _, a := range lines {
+		if a == "--type=jpeg" {
+			foundJPEGFlag = true
+			break
+		}
+	}
+	if !foundJPEGFlag {
+		t.Fatalf("expected --type=jpeg for .jpg output, got args: %v", lines)
+	}
+	if _, err := os.Stat(gotSimctlOut); !os.IsNotExist(err) {
+		t.Fatalf("temp screenshot %q was not cleaned up (err=%v)", gotSimctlOut, err)
+	}
+	if _, err := os.Stat(filepath.Dir(gotSimctlOut)); !os.IsNotExist(err) {
+		t.Fatalf("temp screenshot dir %q was not cleaned up (err=%v)", filepath.Dir(gotSimctlOut), err)
+	}
+}
+
+func TestToolchainRunSimctlTimeoutKillsProcessGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix process group kill test")
+	}
+	dir := t.TempDir()
+	childPIDFile := filepath.Join(dir, "child.pid")
+	fakeSimctl := filepath.Join(dir, "hang-simctl")
+	script := `#!/bin/sh
+sleep 30 &
+echo $! > "` + childPIDFile + `"
+wait
+`
+	if err := os.WriteFile(fakeSimctl, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tc := Toolchain{SimctlPath: fakeSimctl}
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := tc.runSimctl(ctx, nil, "io", "UDID-1", "screenshot", filepath.Join(dir, "out.png"))
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("runSimctl took too long to abort on timeout: %v", elapsed)
+	}
+
+	rawPID, rerr := os.ReadFile(childPIDFile)
+	if rerr != nil {
+		t.Fatalf("expected fake simctl to record child pid before timeout: %v", rerr)
+	}
+	childPID, perr := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	if perr != nil || childPID <= 0 {
+		t.Fatalf("invalid child pid %q: %v", string(rawPID), perr)
+	}
+	// 等待内核完成信号投递后确认孙子进程已消失，绝无孤儿残留。
+	dead := false
+	for range 20 {
+		if kerr := syscall.Kill(childPID, 0); errors.Is(kerr, syscall.ESRCH) {
+			dead = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !dead {
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		t.Fatalf("child process %d survived process-group kill after simctl timeout", childPID)
 	}
 }

@@ -1045,6 +1045,23 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 		if err := iosrunner.ValidateBundleID(chosenBundle); err != nil {
 			return fail(err)
 		}
+		targetUDID := strings.TrimSpace(rep.DeviceUDID)
+		if targetUDID == "" && strings.TrimSpace(udid) != "" {
+			if physDev, perr := s.resolvePhysicalIOSDevice(ctx, udid); perr == nil {
+				targetUDID = physDev.UDID
+			} else if isManualControlError(perr) {
+				return fail(perr)
+			} else {
+				targetUDID = strings.TrimSpace(udid)
+			}
+		}
+		if targetUDID == "" || !isCanonicalIOSDeviceID(targetUDID) {
+			if herr := checkAnyIOSHold(ctx); herr != nil {
+				return fail(herr)
+			}
+		} else if herr := checkIOSHold(ctx, targetUDID); herr != nil {
+			return fail(herr)
+		}
 		if err := iosrunner.SaveConfig(dataDir, iosrunner.Config{
 			TeamID:   chosenTeam,
 			BundleID: chosenBundle,
@@ -1052,13 +1069,6 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 			CertName: chosenName,
 		}); err != nil {
 			return fail(err)
-		}
-		targetUDID := rep.DeviceUDID
-		if targetUDID == "" {
-			targetUDID = udid
-		}
-		if herr := checkIOSHold(ctx, targetUDID); herr != nil {
-			return fail(herr)
 		}
 		s.syncPhysicalRunnerBanner("")
 		buildRes, err := iosrunner.Build(ctx, iosrunner.BuildSpec{
@@ -1172,7 +1182,10 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 		if certSHA1 != "" {
 			cfg.CertSHA1 = certSHA1
 		}
-		physDev, _ := s.resolvePhysicalIOSDevice(ctx, udid)
+		physDev, perr := s.resolvePhysicalIOSDevice(ctx, udid)
+		if isManualControlError(perr) {
+			return fail(perr)
+		}
 		res, err := iosrunner.Build(ctx, iosrunner.BuildSpec{
 			DataDir:      dataDir,
 			UDID:         physDev.UDID,
@@ -1213,7 +1226,7 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 		wantUDID := strings.TrimSpace(udid)
 		if wantUDID == "" {
 			// 未指定 -u 时：仅接入 1 台真机则精准停该设备，0 台或多台则停止全部会话（绝不调用 CloseAll 置死 Manager）。
-			devs, _ := iosdevice.NewClient("").ListUSBDevices(ctx)
+			devs, _ := s.listUSBDevices(ctx)
 			if len(devs) == 1 {
 				targetUDID := devs[0].UDID
 				if herr := checkIOSHold(ctx, targetUDID); herr != nil {
@@ -1242,6 +1255,9 @@ func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit 
 			})
 		}
 		physDev, err := s.resolvePhysicalIOSDevice(ctx, wantUDID)
+		if isManualControlError(err) {
+			return fail(err)
+		}
 		targetUDID := physDev.UDID
 		if err != nil {
 			// 兼容真机刚拔线后按 UDID 停会话；若是拼错的不存在 UDID 则直接报错，绝不误杀其他真机。

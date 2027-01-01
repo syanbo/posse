@@ -333,14 +333,30 @@ func caretTapPoint(inputBounds deviceui.Rect, fallback *image.Point) *image.Poin
 	return fallback
 }
 
+func newFillAccessibilityUnavailableError() *deviceui.ActionError {
+	ae := deviceui.NewActionError(
+		deviceui.ErrCodeUnsupportedOperation,
+		deviceui.PhasePreflight,
+		deviceui.EffectNone,
+		"fill blocked: accessibility tree is unavailable or partial, cannot verify whether target field is a password input",
+	)
+	ae.Retryable = true
+	ae.Reason = "accessibility_unavailable"
+	return ae
+}
+
 // performIOSFillVerified 执行带聚焦等待、非 ASCII 剪贴板/编辑菜单回退和写后校验的模拟器文本填充：
 // 绝不在确认文本成功写入前静默返回成功或按下回车（密码框除外，避免触发明文读回）；
+// 当无法获取完整无障碍树来确认目标非密码框时 fail-closed 拒绝写入；
 // 返回最终识别到的 isPassword 状态供调用方抑制后续 OCR。
 func performIOSFillVerified(ctx context.Context, sess simFillSession, opts simFillOptions) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return opts.IsPassword, err
 	}
-	beforeObs, _ := sess.Observe(ctx)
+	beforeObs, beforeErr := sess.Observe(ctx)
+	if !opts.IsPassword && (beforeErr != nil || beforeObs == nil || beforeObs.Partial) {
+		return opts.IsPassword, newFillAccessibilityUnavailableError()
+	}
 	var beforeNode *deviceui.Node
 	if opts.Target != nil {
 		beforeNode = findEditableContainingPoint(beforeObs, *opts.Target)
@@ -354,6 +370,7 @@ func performIOSFillVerified(ctx context.Context, sess simFillSession, opts simFi
 	isPassword := opts.IsPassword ||
 		(beforeNode != nil && beforeNode.HasTrait("password")) ||
 		(opts.Target == nil && iossim.HasFocusedPasswordField(beforeObs))
+	passwordStateUnknown := false
 	beforeText := nodeVisibleText(beforeNode)
 	var trackedBounds deviceui.Rect
 	if beforeNode != nil {
@@ -378,8 +395,8 @@ func performIOSFillVerified(ctx context.Context, sess simFillSession, opts simFi
 		clipboardUsed = true
 	}
 	defer func() {
-		// 密码框走过剪贴板时立即清空模拟器剪贴板，防止明文残留在模拟器或被回传到宿主机。
-		if isPassword && clipboardUsed {
+		// 密码框或无法确认非密码框状态且走过剪贴板时，立即清空模拟器剪贴板，防止明文残留或回传到宿主机。
+		if (isPassword || passwordStateUnknown) && clipboardUsed {
 			clearCtx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 			defer cancel()
 			if opts.OnPasteboardWrite != nil {
@@ -398,10 +415,14 @@ func performIOSFillVerified(ctx context.Context, sess simFillSession, opts simFi
 			return isPassword, err
 		}
 		if !isPassword {
-			afterTapObs, _ := sess.Observe(ctx)
+			afterTapObs, afterErr := sess.Observe(ctx)
+			if afterErr != nil || afterTapObs == nil || afterTapObs.Partial {
+				passwordStateUnknown = true
+				return isPassword, newFillAccessibilityUnavailableError()
+			}
 			if iossim.HasFocusedPasswordField(afterTapObs) {
 				isPassword = true
-			} else if afterTapObs != nil {
+			} else {
 				if hit := findEditableContainingPoint(afterTapObs, *opts.Target); hit != nil {
 					if hit.HasTrait("password") {
 						isPassword = true
@@ -426,20 +447,22 @@ func performIOSFillVerified(ctx context.Context, sess simFillSession, opts simFi
 					if err := sleepCtx(ctx, 120*time.Millisecond); err != nil {
 						return isPassword, err
 					}
-					retryObs, _ := sess.Observe(ctx)
-					if retryObs != nil {
-						if iossim.HasFocusedPasswordField(retryObs) {
+					retryObs, retryErr := sess.Observe(ctx)
+					if retryErr != nil || retryObs == nil || retryObs.Partial {
+						passwordStateUnknown = true
+						return isPassword, newFillAccessibilityUnavailableError()
+					}
+					if iossim.HasFocusedPasswordField(retryObs) {
+						isPassword = true
+					} else if hit := findEditableContainingPoint(retryObs, *opts.Target); hit != nil {
+						if hit.HasTrait("password") {
 							isPassword = true
-						} else if hit := findEditableContainingPoint(retryObs, *opts.Target); hit != nil {
-							if hit.HasTrait("password") {
-								isPassword = true
-							}
-							beforeNode = hit
-							beforeText = nodeVisibleText(hit)
-							trackedBounds = hit.Bounds
-						} else if !hasFocusedEditable(retryObs) {
-							return isPassword, fmt.Errorf("tap at (%d,%d) did not focus any editable input; use [eN] ref or verify input coordinates", opts.Target.X, opts.Target.Y)
 						}
+						beforeNode = hit
+						beforeText = nodeVisibleText(hit)
+						trackedBounds = hit.Bounds
+					} else if !hasFocusedEditable(retryObs) {
+						return isPassword, fmt.Errorf("tap at (%d,%d) did not focus any editable input; use [eN] ref or verify input coordinates", opts.Target.X, opts.Target.Y)
 					}
 				}
 				if !isPassword && !hasFocusedEditable(afterTapObs) {

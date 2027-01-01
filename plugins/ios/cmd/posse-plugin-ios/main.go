@@ -107,6 +107,24 @@ type iosPluginServer struct {
 	recMu     sync.Mutex
 	recorders map[string]*iosRecorder
 	recByID   map[string]*iosRecorder
+
+	// 测试可注入的底层探测钩子，为空时使用真实 Xcode 工具链与 USB 枚举。
+	discoverToolchainFn func() (iossim.Toolchain, error)
+	listUSBDevicesFn    func(context.Context) ([]iosdevice.Device, error)
+}
+
+func (s *iosPluginServer) discoverSimToolchain() (iossim.Toolchain, error) {
+	if s != nil && s.discoverToolchainFn != nil {
+		return s.discoverToolchainFn()
+	}
+	return iossim.DiscoverToolchain("")
+}
+
+func (s *iosPluginServer) listUSBDevices(ctx context.Context) ([]iosdevice.Device, error) {
+	if s != nil && s.listUSBDevicesFn != nil {
+		return s.listUSBDevicesFn(ctx)
+	}
+	return iosdevice.NewClient("").ListUSBDevices(ctx)
 }
 
 func (s *iosPluginServer) isOCRAccurate() bool {
@@ -435,7 +453,7 @@ func (s *iosPluginServer) handleDeviceBoot(ctx context.Context, raw json.RawMess
 	if err := json.Unmarshal(raw, &p); err != nil || p.DeviceID == "" {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId required"}
 	}
-	tc, err := iossim.DiscoverToolchain("")
+	tc, err := s.discoverSimToolchain()
 	if err != nil {
 		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
 	}
@@ -459,11 +477,11 @@ func (s *iosPluginServer) handleDeviceShutdown(ctx context.Context, raw json.Raw
 	if target == "" {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId required"}
 	}
-	s.releaseDeviceResources(target)
-	tc, err := iossim.DiscoverToolchain("")
+	tc, err := s.discoverSimToolchain()
 	if err != nil {
 		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
 	}
+	s.releaseDeviceResources(target)
 	if err := tc.Shutdown(ctx, target); err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
@@ -488,7 +506,7 @@ func (s *iosPluginServer) handleDeviceDisconnect(ctx context.Context, raw json.R
 	s.releaseDeviceResources(target)
 	if phys, ok := s.findPhysicalDevice(ctx, target); ok {
 		s.setUSBDisconnected(phys.UDID, true)
-	} else if tc, err := iossim.DiscoverToolchain(""); err == nil {
+	} else if tc, err := s.discoverSimToolchain(); err == nil {
 		if sims, serr := tc.ListDevices(ctx); serr == nil {
 			for _, sim := range sims {
 				if iosdevice.SameUDID(sim.UDID, target) {

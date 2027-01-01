@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"image"
 	"testing"
 
@@ -24,6 +25,12 @@ type fakeSimFillSession struct {
 	keys             []uint32
 	chords           [][2]uint32
 	typed            []string
+	observeErr       error
+	observePartial   bool
+	observeNil       bool
+	observeErrAfter  int
+	observePartAfter int
+	observeCalls     int
 }
 
 func (f *fakeSimFillSession) Touch(action iossim.TouchAction, x, y, _, _ int) error {
@@ -100,6 +107,13 @@ func (f *fakeSimFillSession) TrySetFocusedAXValue(_ string) bool {
 }
 
 func (f *fakeSimFillSession) Observe(_ context.Context) (*deviceui.Observation, error) {
+	f.observeCalls++
+	if f.observeErr != nil && (f.observeErrAfter == 0 || f.observeCalls >= f.observeErrAfter) {
+		return nil, f.observeErr
+	}
+	if f.observeNil {
+		return nil, nil
+	}
 	traits := append([]string{"clickable", "editable"}, f.inputTraits...)
 	nodes := []deviceui.Node{
 		{Ref: "e1", Type: "text", Text: "一只妹", Bounds: deviceui.Rect{Left: 148, Top: 202, Right: 288, Bottom: 266}},
@@ -115,9 +129,11 @@ func (f *fakeSimFillSession) Observe(_ context.Context) (*deviceui.Observation, 
 			Ref: "e17", Type: "button", Text: "允许粘贴", Bounds: deviceui.Rect{Left: 300, Top: 1300, Right: 700, Bottom: 1450}, Traits: []string{"clickable"},
 		})
 	}
+	partial := f.observePartial || (f.observePartAfter > 0 && f.observeCalls >= f.observePartAfter)
 	return &deviceui.Observation{
 		Width:    1206,
 		Height:   2622,
+		Partial:  partial,
 		Nodes:    nodes,
 		AllNodes: nodes,
 	}, nil
@@ -351,5 +367,83 @@ func TestResolveSimulatorPhysicalSizeIgnoresDownscaledSurface(t *testing.T) {
 	w, h := s.resolveSimulatorPhysicalSize(udid, nil, surf)
 	if w != 1206 || h != 2622 {
 		t.Fatalf("resolveSimulatorPhysicalSize = %dx%d, want 1206x2622", w, h)
+	}
+}
+
+func TestPerformIOSFillVerified_FailClosedOnObserveErrorOrPartial(t *testing.T) {
+	inputRect := deviceui.Rect{Left: 180, Top: 1200, Right: 843, Bottom: 1300}
+	center := inputRect.Center()
+
+	cases := []struct {
+		name   string
+		sess   *fakeSimFillSession
+		target *image.Point
+		text   string
+	}{
+		{
+			name: "observe error before fill blocks write",
+			sess: &fakeSimFillSession{
+				inputBounds: inputRect,
+				observeErr:  errors.New("axp unavailable"),
+			},
+			text: "secret123",
+		},
+		{
+			name: "observe nil before fill blocks write",
+			sess: &fakeSimFillSession{
+				inputBounds: inputRect,
+				observeNil:  true,
+			},
+			text: "secret123",
+		},
+		{
+			name: "partial tree before fill blocks write and pasteboard",
+			sess: &fakeSimFillSession{
+				inputBounds:    inputRect,
+				observePartial: true,
+			},
+			text: "密码中文",
+		},
+		{
+			name: "partial tree after tap blocks write and clears pasteboard",
+			sess: &fakeSimFillSession{
+				inputBounds:      inputRect,
+				observePartAfter: 2,
+			},
+			target: &center,
+			text:   "密码中文",
+		},
+		{
+			name: "observe error after tap blocks write and clears pasteboard",
+			sess: &fakeSimFillSession{
+				inputBounds:     inputRect,
+				observeErr:      errors.New("axp crashed"),
+				observeErrAfter: 2,
+			},
+			target: &center,
+			text:   "密码中文",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := performIOSFillVerified(context.Background(), tc.sess, simFillOptions{
+				Target:     tc.target,
+				Width:      1206,
+				Height:     2622,
+				Text:       tc.text,
+				PressEnter: true,
+			})
+			var ae *deviceui.ActionError
+			if !errors.As(err, &ae) || ae.Code != deviceui.ErrCodeUnsupportedOperation || ae.Reason != "accessibility_unavailable" {
+				t.Fatalf("expected accessibility_unavailable ActionError, got %#v", err)
+			}
+			if len(tc.sess.typed) != 0 || len(tc.sess.keys) != 0 || len(tc.sess.chords) != 0 {
+				t.Fatalf("fail-closed fill must not type or press keys: typed=%v keys=%v chords=%v", tc.sess.typed, tc.sess.keys, tc.sess.chords)
+			}
+			if tc.sess.clipboard != "" {
+				t.Fatalf("fail-closed fill left sensitive text in pasteboard: %q", tc.sess.clipboard)
+			}
+		})
 	}
 }

@@ -370,15 +370,23 @@ func (s *iosPluginServer) hasFocusedPasswordFieldNow(ctx context.Context, tc ios
 }
 
 // observeIOSWithPrivacy 执行无障碍树与 Vision OCR 采集：
-// 1) 当 skipOCR 为 true 或无障碍树中存在聚焦中的密码框时，强制熔断 OCR 防止明文密码泄露（无论是否有 GUI 会话）；
-// 2) 当未显式指定 --ocr 且无障碍树节点稀少（如 Flutter/Unity/自绘 Canvas）时，自动融合 OCR 补齐可点击文字。
+// 1) 当 skipOCR 为 true、无障碍树中存在聚焦中的密码框、或快照残缺（Partial）时，强制熔断 OCR 防止明文密码泄露；
+// 2) 当未显式指定 --ocr 且完整无障碍树节点稀少（如 Flutter/Unity/自绘 Canvas）时，自动融合 OCR 补齐可点击文字。
 func (s *iosPluginServer) observeIOSWithPrivacy(ctx context.Context, tc iossim.Toolchain, udid string, useOCR, skipOCR bool, opts deviceui.FilterOptions) (deviceui.FilteredObservation, *deviceui.Observation, error) {
-	var obs *deviceui.Observation
-	var err error
 	accurate := s.isOCRAccurate()
+	observeAX := func() (*deviceui.Observation, error) {
+		if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
+			return surf.sess.Observe(ctx)
+		}
+		return iossim.ObserveHeadlessWithPool(ctx, tc, udid, s.hidPool)
+	}
 	captureOCR := func() (*deviceui.Observation, error) {
-		tmpPath := filepath.Join(os.TempDir(), fmt.Sprintf("posse-ios-ocr-%d.png", time.Now().UnixNano()))
-		defer os.Remove(tmpPath)
+		tmpDir, err := os.MkdirTemp(os.TempDir(), "posse-ios-ocr-*")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(tmpDir)
+		tmpPath := filepath.Join(tmpDir, "ocr.png")
 		if err := tc.Screenshot(ctx, udid, tmpPath); err != nil {
 			return nil, err
 		}
@@ -397,21 +405,32 @@ func (s *iosPluginServer) observeIOSWithPrivacy(ctx context.Context, tc iossim.T
 		}
 		return ocr.ToObservation(boxes, cfg.Width, cfg.Height, "ocr"), nil
 	}
+	return s.observeIOSWithPrivacyUsing(udid, useOCR, skipOCR, opts, observeAX, captureOCR)
+}
 
+func (s *iosPluginServer) observeIOSWithPrivacyUsing(
+	udid string,
+	useOCR, skipOCR bool,
+	opts deviceui.FilterOptions,
+	observeAX func() (*deviceui.Observation, error),
+	captureOCR func() (*deviceui.Observation, error),
+) (deviceui.FilteredObservation, *deviceui.Observation, error) {
+	var obs *deviceui.Observation
+	var err error
 	if useOCR {
 		// 即使显式传了 --ocr，如果检测到聚焦密码框（含无头 CLI）或刚向密码框填充过，仍强制熔断 OCR；
 		// 无障碍树探测失败或返回 Partial 快照时 fail-closed 拒绝 OCR，避免未知焦点下泄露明文密码。
 		if skipOCR {
 			return deviceui.FilteredObservation{}, nil, errors.New("OCR suppressed for password input")
 		}
-		axObs, focusedPW, axErr := s.hasFocusedPasswordFieldNow(ctx, tc, udid)
+		axObs, axErr := observeAX()
 		if axErr != nil || axObs == nil || axObs.Partial {
 			ae := deviceui.NewActionError(deviceui.ErrCodeUnsupportedOperation, deviceui.PhasePreflight, deviceui.EffectNone, "OCR blocked: accessibility tree is unavailable or partial, cannot verify password field state")
 			ae.Retryable = true
 			ae.Reason = "accessibility_unavailable"
 			return deviceui.FilteredObservation{}, nil, ae
 		}
-		if focusedPW {
+		if iossim.HasFocusedPasswordField(axObs) {
 			obs = axObs
 		}
 		if obs == nil {
@@ -421,26 +440,188 @@ func (s *iosPluginServer) observeIOSWithPrivacy(ctx context.Context, tc iossim.T
 			}
 		}
 	} else {
-		if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
-			obs, err = surf.sess.Observe(ctx)
-		} else {
-			obs, err = iossim.ObserveHeadlessWithPool(ctx, tc, udid, s.hidPool)
-		}
+		obs, err = observeAX()
 		if err != nil {
 			return deviceui.FilteredObservation{}, nil, err
 		}
-		if !skipOCR && !iossim.HasFocusedPasswordField(obs) && len(obs.Nodes) < 3 {
+		if obs == nil {
+			return deviceui.FilteredObservation{}, nil, errors.New("accessibility tree unavailable")
+		}
+		// 无障碍树残缺（Partial=true）时无法确认不存在隐藏的密码输入框，禁止对未验证画面跑全屏无脱敏 OCR。
+		if !skipOCR && !obs.Partial && !iossim.HasFocusedPasswordField(obs) && len(obs.Nodes) < 3 {
 			if ocrObs, oerr := captureOCR(); oerr == nil && ocrObs != nil && len(ocrObs.Nodes) > 0 {
 				obs = mergeAXAndOCRObservation(obs, ocrObs)
 			}
 		}
 	}
-	s.snapshotStore(udid).Save(obs, 0)
+	if !obs.Partial {
+		s.snapshotStore(udid).Save(obs, 0)
+	}
 	filtered, err := deviceui.Filter(obs, opts)
 	if err != nil {
 		return deviceui.FilteredObservation{}, nil, err
 	}
 	return filtered, obs, nil
+}
+
+// verifyFocusedPasswordForFill 评估无障碍快照以判断当前焦点是否为密码框；
+// 当无障碍树采集报错、为空或残缺（Partial=true）时 fail-closed 拒绝写入，防止密码框状态未知时走明文路径。
+func verifyFocusedPasswordForFill(axObs *deviceui.Observation, focusedPW bool, axErr error) (bool, error) {
+	if axErr != nil || axObs == nil || axObs.Partial {
+		return false, newFillAccessibilityUnavailableError()
+	}
+	return focusedPW, nil
+}
+
+func (s *iosPluginServer) checkSimulatorFocusedPasswordForFill(ctx context.Context, tc iossim.Toolchain, udid string) (bool, error) {
+	axObs, focusedPW, axErr := s.hasFocusedPasswordFieldNow(ctx, tc, udid)
+	return verifyFocusedPasswordForFill(axObs, focusedPW, axErr)
+}
+
+const defaultScreenshotTimeout = 30 * time.Second
+
+type screenshotOptions struct {
+	UDID     string
+	OutPath  string
+	Annotate bool
+	UseOCR   bool
+	Timeout  time.Duration
+}
+
+func parseScreenshotArgs(args []string) (screenshotOptions, error) {
+	var opts screenshotOptions
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-u" || arg == "--udid":
+			if i+1 >= len(args) {
+				return opts, errors.New("--udid requires a value")
+			}
+			i++
+			opts.UDID = args[i]
+		case strings.HasPrefix(arg, "-u="):
+			opts.UDID = strings.TrimPrefix(arg, "-u=")
+		case strings.HasPrefix(arg, "--udid="):
+			opts.UDID = strings.TrimPrefix(arg, "--udid=")
+		case arg == "-o" || arg == "--out":
+			if i+1 >= len(args) {
+				return opts, errors.New("--out requires a path")
+			}
+			i++
+			opts.OutPath = args[i]
+		case strings.HasPrefix(arg, "-o="):
+			opts.OutPath = strings.TrimPrefix(arg, "-o=")
+		case strings.HasPrefix(arg, "--out="):
+			opts.OutPath = strings.TrimPrefix(arg, "--out=")
+		case arg == "--annotate":
+			opts.Annotate = true
+		case arg == "--ocr":
+			opts.UseOCR = true
+		case arg == "--timeout":
+			if i+1 >= len(args) {
+				return opts, errors.New("--timeout requires a duration value (e.g. 8s)")
+			}
+			i++
+			d, err := time.ParseDuration(strings.TrimSpace(args[i]))
+			if err != nil || d <= 0 {
+				return opts, fmt.Errorf("invalid --timeout %q (use a positive duration like 8s)", args[i])
+			}
+			opts.Timeout = d
+		case strings.HasPrefix(arg, "--timeout="):
+			raw := strings.TrimSpace(strings.TrimPrefix(arg, "--timeout="))
+			d, err := time.ParseDuration(raw)
+			if err != nil || d <= 0 {
+				return opts, fmt.Errorf("invalid --timeout %q (use a positive duration like 8s)", raw)
+			}
+			opts.Timeout = d
+		}
+	}
+	return opts, nil
+}
+
+func withScreenshotTimeout(ctx context.Context, requested time.Duration) (context.Context, context.CancelFunc) {
+	if requested > 0 {
+		return context.WithTimeout(ctx, requested)
+	}
+	return context.WithTimeout(ctx, defaultScreenshotTimeout)
+}
+
+// captureSimulatorScreenshot 无论是否 --annotate，均先通过 os.TempDir() 下唯一临时文件调用 tc.Screenshot，
+// 再把图像字节落盘到目标路径，避免 simctl 直接写入 ~/Desktop 等 TCC 受保护目录时卡死在 MDItemCreate。
+func captureSimulatorScreenshot(
+	ctx context.Context,
+	tc iossim.Toolchain,
+	udid, outPath string,
+	annotate bool,
+	observeFn func(context.Context) (*deviceui.Observation, error),
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tmpDir, err := os.MkdirTemp(os.TempDir(), "posse-ios-shot-*")
+	if err != nil {
+		return fmt.Errorf("create temp screenshot dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	lowerOut := strings.ToLower(outPath)
+	wantJPEG := strings.HasSuffix(lowerOut, ".jpg") || strings.HasSuffix(lowerOut, ".jpeg")
+	tmpExt := ".png"
+	if !annotate && wantJPEG {
+		tmpExt = ".jpg"
+	}
+	tmpPath := filepath.Join(tmpDir, "raw"+tmpExt)
+	if err := tc.Screenshot(ctx, udid, tmpPath); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !annotate {
+		data, err := os.ReadFile(tmpPath)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(outPath, data, 0o644)
+	}
+
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		return err
+	}
+	srcImg, _, derr := image.Decode(f)
+	f.Close()
+	if derr != nil {
+		return derr
+	}
+	if observeFn != nil {
+		if obs, oerr := observeFn(ctx); oerr == nil && obs != nil {
+			srcImg = deviceui.AnnotateFrame(srcImg, obs)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	if wantJPEG {
+		if err := jpeg.Encode(&buf, srcImg, &jpeg.Options{Quality: 85}); err != nil {
+			return err
+		}
+	} else {
+		if err := png.Encode(&buf, srcImg); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(outPath, buf.Bytes(), 0o644)
 }
 
 // mergeAXAndOCRObservation 在 AX 节点稀少时将不重叠的 OCR 文字节点同时补充进 Nodes 与 AllNodes 并重新编号，
@@ -789,7 +970,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		return 0
 	}
 
-	tc, tcErr := iossim.DiscoverToolchain("")
+	tc, tcErr := s.discoverSimToolchain()
 	requireSimToolchain := func() bool {
 		return tcErr == nil
 	}
@@ -1233,48 +1414,36 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		})
 
 	case "screenshot":
-		var udid, outPath string
-		var annotate, useOCR bool
-		for i := 0; i < len(rest); i++ {
-			switch rest[i] {
-			case "-u", "--udid":
-				if i+1 < len(rest) {
-					i++
-					udid = rest[i]
-				}
-			case "-o", "--out":
-				if i+1 < len(rest) {
-					i++
-					outPath = rest[i]
-				}
-			case "--annotate":
-				annotate = true
-			case "--ocr":
-				useOCR = true
-			}
+		sopts, perr := parseScreenshotArgs(rest)
+		if perr != nil {
+			return fail(perr)
 		}
-		dev, err := s.resolveAnyIOSDevice(ctx, udid)
+		shotCtx, cancel := withScreenshotTimeout(ctx, sopts.Timeout)
+		defer cancel()
+
+		dev, err := s.resolveAnyIOSDevice(shotCtx, sopts.UDID)
 		if err != nil {
 			return fail(err)
 		}
+		outPath := sopts.OutPath
 		if outPath == "" {
 			outPath = filepath.Join(os.TempDir(), fmt.Sprintf("posse-ios-%d.png", time.Now().UnixMilli()))
 		} else {
 			outPath = resolveIOSLocalPath(cwd, outPath)
 		}
-		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-			return fail(err)
-		}
 		if dev.Physical {
-			img, err := s.capturePhysicalFrame(ctx, dev.PhysDev)
+			img, err := s.capturePhysicalFrame(shotCtx, dev.PhysDev)
 			if err != nil {
 				return fail(err)
 			}
 			var outImg image.Image = img
-			if annotate {
-				if _, obs, _, oerr := s.observePhysicalIOS(ctx, dev.PhysDev, useOCR, deviceui.FilterOptions{}); oerr == nil && obs != nil {
+			if sopts.Annotate {
+				if _, obs, _, oerr := s.observePhysicalIOS(shotCtx, dev.PhysDev, sopts.UseOCR, deviceui.FilterOptions{}); oerr == nil && obs != nil {
 					outImg = deviceui.AnnotateFrame(img, obs)
 				}
+			}
+			if err := shotCtx.Err(); err != nil {
+				return fail(err)
 			}
 			var buf bytes.Buffer
 			if strings.HasSuffix(strings.ToLower(outPath), ".jpg") || strings.HasSuffix(strings.ToLower(outPath), ".jpeg") {
@@ -1286,56 +1455,30 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 					return fail(err)
 				}
 			}
+			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+				return fail(err)
+			}
 			if err := os.WriteFile(outPath, buf.Bytes(), 0o644); err != nil {
 				return fail(err)
 			}
-			return emit(map[string]any{"udid": dev.UDID, "path": outPath, "annotated": annotate}, func() {
+			return emit(map[string]any{"udid": dev.UDID, "path": outPath, "annotated": sopts.Annotate}, func() {
 				fmt.Fprintln(out, outPath)
 			})
 		}
 		if !requireSimToolchain() {
 			return fail(tcErr)
 		}
-		if !annotate {
-			if err := tc.Screenshot(ctx, dev.UDID, outPath); err != nil {
-				return fail(err)
-			}
-			return emit(map[string]any{"udid": dev.UDID, "path": outPath, "annotated": false}, func() {
-				fmt.Fprintln(out, outPath)
-			})
-		}
-		tmp := filepath.Join(os.TempDir(), fmt.Sprintf("posse-ios-raw-%d.png", time.Now().UnixNano()))
-		defer os.Remove(tmp)
-		if err := tc.Screenshot(ctx, dev.UDID, tmp); err != nil {
-			return fail(err)
-		}
-		f, err := os.Open(tmp)
-		if err != nil {
-			return fail(err)
-		}
-		srcImg, _, derr := image.Decode(f)
-		f.Close()
-		if derr != nil {
-			return fail(derr)
-		}
-		_, obs, _ := s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{})
-		if obs != nil {
-			srcImg = deviceui.AnnotateFrame(srcImg, obs)
-		}
-		var buf bytes.Buffer
-		if strings.HasSuffix(strings.ToLower(outPath), ".jpg") || strings.HasSuffix(strings.ToLower(outPath), ".jpeg") {
-			if err := jpeg.Encode(&buf, srcImg, &jpeg.Options{Quality: 85}); err != nil {
-				return fail(err)
-			}
-		} else {
-			if err := png.Encode(&buf, srcImg); err != nil {
-				return fail(err)
+		var obsFn func(context.Context) (*deviceui.Observation, error)
+		if sopts.Annotate {
+			obsFn = func(octx context.Context) (*deviceui.Observation, error) {
+				_, obs, oerr := s.observeIOS(octx, tc, dev.UDID, sopts.UseOCR, deviceui.FilterOptions{})
+				return obs, oerr
 			}
 		}
-		if err := os.WriteFile(outPath, buf.Bytes(), 0o644); err != nil {
+		if err := captureSimulatorScreenshot(shotCtx, tc, dev.UDID, outPath, sopts.Annotate, obsFn); err != nil {
 			return fail(err)
 		}
-		return emit(map[string]any{"udid": dev.UDID, "path": outPath, "annotated": true}, func() {
+		return emit(map[string]any{"udid": dev.UDID, "path": outPath, "annotated": sopts.Annotate}, func() {
 			fmt.Fprintln(out, outPath)
 		})
 
@@ -1400,7 +1543,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			return fail(err)
 		}
 		matches := findTextMatchNodes(obs1, query)
-		if len(matches) == 0 && !effectiveOCR && !iossim.HasFocusedPasswordField(obs1) {
+		if len(matches) == 0 && !effectiveOCR && !obs1.Partial && !iossim.HasFocusedPasswordField(obs1) {
 			if _, ocrObs, oerr := s.observeIOS(ctx, tc, dev.UDID, true, deviceui.FilterOptions{}); oerr == nil {
 				obs1 = ocrObs
 				matches = findTextMatchNodes(obs1, query)
@@ -2564,7 +2707,11 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			text = strings.Join(pos, " ")
 		}
 		if !targetIsPassword && target == nil {
-			if _, focusedPW, _ := s.hasFocusedPasswordFieldNow(ctx, tc, dev.UDID); focusedPW {
+			focusedPW, ferr := s.checkSimulatorFocusedPasswordForFill(ctx, tc, dev.UDID)
+			if ferr != nil {
+				return fail(ferr)
+			}
+			if focusedPW {
 				targetIsPassword = true
 			}
 		}
@@ -2864,6 +3011,13 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				overallEffect = deviceui.EffectUnknown
 			}
 			ae := deviceui.WrapActionError(code, phase, overallEffect, err)
+			var origAE *deviceui.ActionError
+			if errors.As(err, &origAE) {
+				if origAE.Reason != "" {
+					ae.Reason = origAE.Reason
+				}
+				ae.Retryable = origAE.Retryable
+			}
 			ae.Message = msg
 			ae.WithBatchProgress(stepResults, completed, idx)
 			return ae
@@ -3040,7 +3194,16 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 							stepByCoord = true
 						}
 						if target == nil && !stepPassword {
-							if _, focusedPW, _ := s.hasFocusedPasswordFieldNow(ctx, tc, dev.UDID); focusedPW {
+							focusedPW, ferr := s.checkSimulatorFocusedPasswordForFill(ctx, tc, dev.UDID)
+							if ferr != nil {
+								code := deviceui.ErrCodeUnsupportedOperation
+								var origAE *deviceui.ActionError
+								if errors.As(ferr, &origAE) && origAE.Code != "" {
+									code = origAE.Code
+								}
+								return makeBatchErr(idx, "fill", code, deviceui.PhasePreflight, deviceui.EffectNone, ferr)
+							}
+							if focusedPW {
 								anyPasswordFilled = true
 								stepPassword = true
 							}
@@ -3066,7 +3229,20 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 						anyPasswordFilled = true
 					}
 					if ferr != nil {
-						return makeBatchErr(idx, "fill", deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown, ferr)
+						code, phase, effect := deviceui.ErrCodeExecutionFailed, deviceui.PhaseExecute, deviceui.EffectUnknown
+						var origAE *deviceui.ActionError
+						if errors.As(ferr, &origAE) {
+							if origAE.Code != "" {
+								code = origAE.Code
+							}
+							if origAE.Phase != "" {
+								phase = origAE.Phase
+							}
+							if origAE.Effect != "" {
+								effect = origAE.Effect
+							}
+						}
+						return makeBatchErr(idx, "fill", code, phase, effect, ferr)
 					}
 					wroteAny = true
 					stepEffect = deviceui.EffectApplied

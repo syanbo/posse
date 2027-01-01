@@ -267,14 +267,16 @@ func (s *iosPluginServer) autoSettleSimulator(ctx context.Context, tc iossim.Too
 		stats.Changed = true
 	}
 
-	// 仅在最终稳定帧执行一次稀疏树 Vision OCR 融合与 snapshotStore.Save。
-	if !skipOCR && !iossim.HasFocusedPasswordField(finalObs) && len(finalObs.Nodes) < 3 {
+	// 仅在最终稳定帧执行一次稀疏树 Vision OCR 融合与 snapshotStore.Save；残缺树禁止无脱敏 OCR。
+	if !skipOCR && !finalObs.Partial && !iossim.HasFocusedPasswordField(finalObs) && len(finalObs.Nodes) < 3 {
 		f, obs, err := s.observeIOSWithPrivacy(ctx, tc, udid, false, skipOCR, deviceui.FilterOptions{})
 		if err == nil && obs != nil {
 			return f, stats
 		}
 	}
-	s.snapshotStore(udid).Save(finalObs, 0)
+	if !finalObs.Partial {
+		s.snapshotStore(udid).Save(finalObs, 0)
+	}
 	filtered, err := deviceui.Filter(finalObs, deviceui.FilterOptions{})
 	if err != nil {
 		return nil, stats
@@ -422,8 +424,8 @@ func (s *iosPluginServer) autoSettlePhysical(ctx context.Context, dev iosdevice.
 		stats.Changed = true
 	}
 
-	// 稀疏树（<4 节点）或需要 OCR 融合时仅对最终帧跑一次完整观察。
-	if !suppressOCR && !iossim.HasFocusedPasswordField(finalObs) && len(finalObs.Nodes) < 4 {
+	// 稀疏树（<4 节点）或需要 OCR 融合时仅对最终完整帧跑一次完整观察；残缺快照禁止跑 OCR。
+	if !suppressOCR && !finalPartial && !finalObs.Partial && !iossim.HasFocusedPasswordField(finalObs) && len(finalObs.Nodes) < 4 {
 		f, obs, _, err := s.observePhysicalIOSWithPrivacy(ctx, dev, false, suppressOCR, deviceui.FilterOptions{})
 		if err == nil && obs != nil {
 			return f, stats

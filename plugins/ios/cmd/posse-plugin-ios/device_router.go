@@ -29,6 +29,34 @@ func withIOSHoldPolicy(ctx context.Context, mutating bool, heldDevices []string)
 	})
 }
 
+func isManualControlError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ae *deviceui.ActionError
+	return errors.As(err, &ae) && ae.Code == deviceui.ErrCodeManualControl
+}
+
+// isCanonicalIOSDeviceID 校验设备标识是否为标准 iOS UDID（24/25/32/36/40 位十六进制或带连字符格式），
+// 用于在人工接管校验中区分明确 UDID 与 "booted"、"all" 或设备名称别名。
+func isCanonicalIOSDeviceID(s string) bool {
+	s = strings.TrimSpace(s)
+	if looksLikeUDID(s) {
+		return true
+	}
+	// 允许无连字符 32 位十六进制模拟器 UUID（与 iosdevice.SameUDID 对齐）。
+	if len(s) == 32 {
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func checkIOSHold(ctx context.Context, udid string) error {
 	p, ok := ctx.Value(iosHoldPolicyKey{}).(iosHoldPolicy)
 	if !ok || !p.mutating || len(p.heldDevices) == 0 || strings.TrimSpace(udid) == "" {
@@ -67,11 +95,12 @@ func checkSimTargetHold(ctx context.Context, tc iossim.Toolchain, target string,
 	}
 	devs, err := tc.ListDevices(ctx)
 	if err != nil {
-		if strings.EqualFold(target, "booted") || strings.EqualFold(target, "all") || !looksLikeUDID(target) {
+		if strings.EqualFold(target, "booted") || strings.EqualFold(target, "all") || !isCanonicalIOSDeviceID(target) {
 			return checkAnyIOSHold(ctx)
 		}
 		return nil
 	}
+	matchedAny := false
 	for _, d := range devs {
 		match := false
 		switch {
@@ -83,10 +112,15 @@ func checkSimTargetHold(ctx context.Context, tc iossim.Toolchain, target string,
 			match = iosdevice.SameUDID(d.UDID, target) || strings.EqualFold(d.Name, target)
 		}
 		if match {
+			matchedAny = true
 			if herr := checkIOSHold(ctx, d.UDID); herr != nil {
 				return herr
 			}
 		}
+	}
+	// 非规范 UDID 且未命中任何已知模拟器时，在存在人工接管期间保守拒绝，防止未知别名绕过。
+	if !matchedAny && !isCanonicalIOSDeviceID(target) && !strings.EqualFold(target, "booted") && !strings.EqualFold(target, "all") {
+		return checkAnyIOSHold(ctx)
 	}
 	return nil
 }
@@ -103,7 +137,7 @@ func (s *iosPluginServer) findPhysicalDevice(ctx context.Context, want string) (
 	if strings.TrimSpace(want) == "" {
 		return iosdevice.Device{}, false
 	}
-	devs, err := iosdevice.NewClient("").ListUSBDevices(ctx)
+	devs, err := s.listUSBDevices(ctx)
 	if err != nil {
 		return iosdevice.Device{}, false
 	}
@@ -119,8 +153,8 @@ func (s *iosPluginServer) findPhysicalDevice(ctx context.Context, want string) (
 // - 显式指定 want 时，优先精确匹配物理真机，再匹配模拟器；
 // - 未指定 want 时，优先沿用已启动的模拟器（保持历史脚本兼容），若无已启动模拟器则自动命中唯一在线的 USB 真机。
 func (s *iosPluginServer) resolveAnyIOSDevice(ctx context.Context, want string) (resolvedIOSDevice, error) {
-	physList, _ := iosdevice.NewClient("").ListUSBDevices(ctx)
-	tc, tcErr := iossim.DiscoverToolchain("")
+	physList, _ := s.listUSBDevices(ctx)
+	tc, tcErr := s.discoverSimToolchain()
 	var sims []iossim.Device
 	if tcErr == nil {
 		sims, _ = tc.ListDevices(ctx)
@@ -168,7 +202,7 @@ func (s *iosPluginServer) resolveAnyIOSDevice(ctx context.Context, want string) 
 
 // resolvePhysicalIOSDevice 专用于物理真机专属命令（如仅限真机的操作），避免本地存在已启动模拟器时未传 -u 误路由到模拟器。
 func (s *iosPluginServer) resolvePhysicalIOSDevice(ctx context.Context, want string) (iosdevice.Device, error) {
-	physList, err := iosdevice.NewClient("").ListUSBDevices(ctx)
+	physList, err := s.listUSBDevices(ctx)
 	if err != nil {
 		return iosdevice.Device{}, err
 	}

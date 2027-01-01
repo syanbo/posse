@@ -1,18 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"posse/internal/deviceui"
+	"posse/plugins/ios/internal/iosdevice"
 	"posse/plugins/ios/internal/iosrunner"
 	"posse/plugins/ios/internal/iossim"
 )
@@ -462,5 +467,342 @@ func TestDeriveIOSCapabilitiesStatic(t *testing.T) {
 	simOff := srv.deriveIOSCapabilities("simulator", "UDID-SIM-OFF", false)
 	if simOff.SupportsTouch || simOff.UnavailableReasons["touch"] != "simulator_shutdown" {
 		t.Fatalf("unexpected shutdown simulator caps: %+v", simOff)
+	}
+}
+
+func TestParseScreenshotArgsAndTimeout(t *testing.T) {
+	opts, err := parseScreenshotArgs([]string{"-u", "SIM-1", "-o", "~/Desktop/out.png", "--annotate", "--ocr", "--timeout", "8s"})
+	if err != nil {
+		t.Fatalf("parseScreenshotArgs: %v", err)
+	}
+	if opts.UDID != "SIM-1" || opts.OutPath != "~/Desktop/out.png" || !opts.Annotate || !opts.UseOCR || opts.Timeout != 8*time.Second {
+		t.Fatalf("unexpected screenshot opts: %+v", opts)
+	}
+
+	opts2, err := parseScreenshotArgs([]string{"--udid=SIM-2", "--out=/tmp/a.jpg", "--timeout=1500ms"})
+	if err != nil {
+		t.Fatalf("parseScreenshotArgs(=): %v", err)
+	}
+	if opts2.UDID != "SIM-2" || opts2.OutPath != "/tmp/a.jpg" || opts2.Timeout != 1500*time.Millisecond {
+		t.Fatalf("unexpected = screenshot opts: %+v", opts2)
+	}
+
+	for _, bad := range [][]string{
+		{"--timeout"},
+		{"--timeout", "0s"},
+		{"--timeout", "-2s"},
+		{"--timeout", "notaduration"},
+		{"--timeout=bad"},
+	} {
+		if _, err := parseScreenshotArgs(bad); err == nil {
+			t.Fatalf("expected error for invalid args %v", bad)
+		}
+	}
+
+	// 默认未指定 --timeout 时兜底 30s；若父 ctx 已有更短 deadline 则保留更短 deadline。
+	defCtx, defCancel := withScreenshotTimeout(context.Background(), 0)
+	defer defCancel()
+	dl, ok := defCtx.Deadline()
+	if !ok {
+		t.Fatal("expected default screenshot deadline")
+	}
+	if rem := time.Until(dl); rem < 25*time.Second || rem > 31*time.Second {
+		t.Fatalf("unexpected default deadline remaining: %v", rem)
+	}
+
+	parentCtx, parentCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer parentCancel()
+	childCtx, childCancel := withScreenshotTimeout(parentCtx, 0)
+	defer childCancel()
+	childDL, _ := childCtx.Deadline()
+	if rem := time.Until(childDL); rem > 2500*time.Millisecond {
+		t.Fatalf("withScreenshotTimeout extended shorter parent deadline: rem=%v", rem)
+	}
+}
+
+func TestCaptureSimulatorScreenshotTempStageAndTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fake simctl test requires unix")
+	}
+	dir := t.TempDir()
+	var pngBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	img.SetRGBA(4, 4, color.RGBA{R: 12, G: 34, B: 56, A: 255})
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	samplePNG := filepath.Join(dir, "sample.png")
+	if err := os.WriteFile(samplePNG, pngBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	argsLog := filepath.Join(dir, "args.txt")
+	fakeSimctl := filepath.Join(dir, "fake-simctl")
+	script := `#!/bin/sh
+set -e
+printf '%s\n' "$@" > "` + argsLog + `"
+for last; do :; done
+cp "` + samplePNG + `" "$last"
+`
+	if err := os.WriteFile(fakeSimctl, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tc := iossim.Toolchain{SimctlPath: fakeSimctl}
+
+	// 1. 非 --annotate 分支也必须经 os.TempDir() 中转再写入最终目标路径。
+	finalPlain := filepath.Join(dir, "desktop-sim", "plain.png")
+	if err := captureSimulatorScreenshot(context.Background(), tc, "UDID-1", finalPlain, false, nil); err != nil {
+		t.Fatalf("captureSimulatorScreenshot(plain): %v", err)
+	}
+	gotPlain, err := os.ReadFile(finalPlain)
+	if err != nil || !bytes.Equal(gotPlain, pngBuf.Bytes()) {
+		t.Fatalf("plain screenshot mismatch: err=%v len=%d", err, len(gotPlain))
+	}
+	rawArgs, _ := os.ReadFile(argsLog)
+	lines := strings.Split(strings.TrimSpace(string(rawArgs)), "\n")
+	simctlTarget := lines[len(lines)-1]
+	if simctlTarget == finalPlain || !strings.HasPrefix(filepath.Clean(simctlTarget), filepath.Clean(os.TempDir())+string(os.PathSeparator)) {
+		t.Fatalf("non-annotate simctl target = %q, want temp file under %q", simctlTarget, os.TempDir())
+	}
+
+	// 2. --annotate 分支同样经 os.TempDir() 中转并叠加标注框。
+	finalAnn := filepath.Join(dir, "desktop-sim", "annotated.png")
+	if err := captureSimulatorScreenshot(context.Background(), tc, "UDID-1", finalAnn, true, func(context.Context) (*deviceui.Observation, error) {
+		return &deviceui.Observation{
+			Width:  16,
+			Height: 16,
+			Nodes:  []deviceui.Node{{Ref: "e1", Text: "OK", Bounds: deviceui.Rect{Left: 1, Top: 1, Right: 10, Bottom: 10}}},
+		}, nil
+	}); err != nil {
+		t.Fatalf("captureSimulatorScreenshot(annotate): %v", err)
+	}
+	if fi, err := os.Stat(finalAnn); err != nil || fi.Size() == 0 {
+		t.Fatalf("annotated screenshot missing: err=%v", err)
+	}
+
+	// 3. 超时取消场景：--timeout 到期时及时中止 simctl 并返回 DeadlineExceeded。
+	hangSimctl := filepath.Join(dir, "hang-simctl")
+	if err := os.WriteFile(hangSimctl, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hangTC := iossim.Toolchain{SimctlPath: hangSimctl}
+	shotCtx, cancel := withScreenshotTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	err = captureSimulatorScreenshot(shotCtx, hangTC, "UDID-1", filepath.Join(dir, "timeout.png"), false, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded on hanging simctl, got %v", err)
+	}
+}
+
+func TestHandleCLIExecScreenshotRespectsTimeoutAndTempStage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fake simctl test requires unix")
+	}
+	const simUDID = "B5FE03A4-8473-4725-87ED-3A03895C5F9E"
+	dir := t.TempDir()
+	listJSON := `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-2":[{"udid":"` + simUDID + `","name":"iPhone 16 Pro","state":"Booted","isAvailable":true}]}}`
+	argsLog := filepath.Join(dir, "simctl-shot-args.txt")
+	fakeSimctl := filepath.Join(dir, "fake-simctl")
+	script := `#!/bin/sh
+set -e
+if [ "$1" = "list" ] && [ "$2" = "devices" ]; then
+  printf '%s\n' '` + listJSON + `'
+  exit 0
+fi
+if [ "$1" = "io" ] && [ "$3" = "screenshot" ]; then
+  printf '%s\n' "$@" > "` + argsLog + `"
+  if [ "$POSSE_TEST_HANG_SHOT" = "1" ]; then
+    sleep 30
+  fi
+  for last; do :; done
+  printf 'CLISHOTBYTES' > "$last"
+  exit 0
+fi
+`
+	if err := os.WriteFile(fakeSimctl, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &iosPluginServer{
+		snaps: map[string]*deviceui.SnapshotStore{},
+		discoverToolchainFn: func() (iossim.Toolchain, error) {
+			return iossim.Toolchain{SimctlPath: fakeSimctl}, nil
+		},
+		listUSBDevicesFn: func(context.Context) ([]iosdevice.Device, error) {
+			return nil, nil
+		},
+	}
+
+	// 1. 正常执行 screenshot -o <out> --timeout 5s：经临时文件中转写入最终路径。
+	outPath := filepath.Join(dir, "DesktopLike", "screen.png")
+	reqOK, _ := json.Marshal(map[string]any{
+		"args": []string{"screenshot", "-u", simUDID, "-o", outPath, "--timeout", "5s"},
+		"json": true,
+	})
+	resAny, err := srv.handleCLIExec(context.Background(), reqOK)
+	if err != nil {
+		t.Fatalf("handleCLIExec(screenshot): %v", err)
+	}
+	res := resAny.(map[string]any)
+	if res["exitCode"].(int) != 0 {
+		t.Fatalf("handleCLIExec(screenshot) failed: %+v", res)
+	}
+	gotData, err := os.ReadFile(outPath)
+	if err != nil || string(gotData) != "CLISHOTBYTES" {
+		t.Fatalf("final screenshot = (%q, %v), want CLISHOTBYTES", string(gotData), err)
+	}
+	rawArgs, _ := os.ReadFile(argsLog)
+	lines := strings.Split(strings.TrimSpace(string(rawArgs)), "\n")
+	if gotTarget := lines[len(lines)-1]; gotTarget == outPath || !strings.HasPrefix(filepath.Clean(gotTarget), filepath.Clean(os.TempDir())+string(os.PathSeparator)) {
+		t.Fatalf("simctl received non-temp path %q", gotTarget)
+	}
+
+	// 2. simctl 挂死时 --timeout 200ms 必须生效并迅速退出，不无限卡死。
+	t.Setenv("POSSE_TEST_HANG_SHOT", "1")
+	reqTimeout, _ := json.Marshal(map[string]any{
+		"args": []string{"screenshot", "-u", simUDID, "-o", filepath.Join(dir, "hang.png"), "--timeout", "200ms"},
+		"json": true,
+	})
+	start := time.Now()
+	resTOAny, err := srv.handleCLIExec(context.Background(), reqTimeout)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("handleCLIExec(screenshot timeout) rpc err: %v", err)
+	}
+	resTO := resTOAny.(map[string]any)
+	if resTO["exitCode"].(int) == 0 || !strings.Contains(resTO["stdout"].(string), "context deadline exceeded") {
+		t.Fatalf("expected deadline exceeded error, got: %+v", resTO)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("screenshot --timeout 200ms took too long: %v", elapsed)
+	}
+}
+
+func TestObserveIOSWithPrivacySkipsOCROnPartialTree(t *testing.T) {
+	srv := &iosPluginServer{snaps: map[string]*deviceui.SnapshotStore{}}
+	const udid = "B5FE03A4-8473-4725-87ED-3A03895C5F9E"
+
+	// 先存入一份完整快照，确认后续 Partial 快照不会覆盖稳定 ref 索引。
+	stable := &deviceui.Observation{
+		Source: "axp-translator",
+		Width:  1179,
+		Height: 2556,
+		Nodes:  []deviceui.Node{{Ref: "e1", Text: "Stable", Bounds: deviceui.Rect{Left: 10, Top: 10, Right: 100, Bottom: 50}}},
+	}
+	srv.snapshotStore(udid).Save(stable, 0)
+
+	ocrCalls := 0
+	captureOCR := func() (*deviceui.Observation, error) {
+		ocrCalls++
+		return &deviceui.Observation{
+			Source: "ocr",
+			Width:  1179,
+			Height: 2556,
+			Nodes:  []deviceui.Node{{Ref: "e1", Text: "LEAKED_PASSWORD", Bounds: deviceui.Rect{Left: 20, Top: 200, Right: 300, Bottom: 260}}},
+		}, nil
+	}
+
+	// 1. 默认 observe（useOCR=false）遇 Partial=true 且节点稀少（<3）时，禁止回退全屏 OCR，且不覆写 snapshotStore。
+	partialObs := &deviceui.Observation{
+		Source:  "axp-translator",
+		Width:   1179,
+		Height:  2556,
+		Partial: true,
+		Nodes:   []deviceui.Node{{Ref: "e1", Text: "Title", Bounds: deviceui.Rect{Left: 10, Top: 10, Right: 200, Bottom: 60}}},
+	}
+	_, gotObs, err := srv.observeIOSWithPrivacyUsing(udid, false, false, deviceui.FilterOptions{}, func() (*deviceui.Observation, error) {
+		return partialObs, nil
+	}, captureOCR)
+	if err != nil {
+		t.Fatalf("observeIOSWithPrivacyUsing(partial): %v", err)
+	}
+	if ocrCalls != 0 {
+		t.Fatalf("expected 0 OCR calls on partial accessibility tree, got %d", ocrCalls)
+	}
+	if len(gotObs.Nodes) != 1 || gotObs.Nodes[0].Text != "Title" {
+		t.Fatalf("unexpected observation on partial tree: %+v", gotObs)
+	}
+	if last := srv.snapshotStore(udid).Last(0); last == nil || len(last.Nodes) != 1 || last.Nodes[0].Text != "Stable" {
+		t.Fatalf("partial snapshot must not overwrite stable snapshotStore: %+v", last)
+	}
+
+	// 2. 显式 --ocr 遇 Partial=true 时 fail-closed 返回 accessibility_unavailable。
+	_, _, err = srv.observeIOSWithPrivacyUsing(udid, true, false, deviceui.FilterOptions{}, func() (*deviceui.Observation, error) {
+		return partialObs, nil
+	}, captureOCR)
+	var ae *deviceui.ActionError
+	if !errors.As(err, &ae) || ae.Reason != "accessibility_unavailable" || ocrCalls != 0 {
+		t.Fatalf("expected accessibility_unavailable without OCR call, got err=%v ocrCalls=%d", err, ocrCalls)
+	}
+
+	// 3. 完整稀疏树（Partial=false 且无聚焦密码框）允许正常融合 OCR。
+	completeSparse := &deviceui.Observation{
+		Source: "axp-translator",
+		Width:  1179,
+		Height: 2556,
+		Nodes:  []deviceui.Node{{Ref: "e1", Text: "Title", Bounds: deviceui.Rect{Left: 10, Top: 10, Right: 200, Bottom: 60}}},
+	}
+	_, merged, err := srv.observeIOSWithPrivacyUsing(udid, false, false, deviceui.FilterOptions{}, func() (*deviceui.Observation, error) {
+		return completeSparse, nil
+	}, captureOCR)
+	if err != nil {
+		t.Fatalf("observeIOSWithPrivacyUsing(complete sparse): %v", err)
+	}
+	if ocrCalls != 1 || len(merged.Nodes) != 2 {
+		t.Fatalf("expected OCR merge on complete sparse tree, ocrCalls=%d nodes=%d", ocrCalls, len(merged.Nodes))
+	}
+}
+
+func TestVerifyFocusedPasswordForFillFailClosed(t *testing.T) {
+	cases := []struct {
+		name      string
+		obs       *deviceui.Observation
+		focusedPW bool
+		axErr     error
+		wantPW    bool
+		wantBlock bool
+	}{
+		{
+			name:      "ax error blocks fill",
+			axErr:     errors.New("axp timeout"),
+			wantBlock: true,
+		},
+		{
+			name:      "nil observation blocks fill",
+			obs:       nil,
+			wantBlock: true,
+		},
+		{
+			name:      "partial observation blocks fill",
+			obs:       &deviceui.Observation{Partial: true},
+			wantBlock: true,
+		},
+		{
+			name:      "complete non-password tree allows fill",
+			obs:       &deviceui.Observation{Partial: false},
+			focusedPW: false,
+			wantPW:    false,
+		},
+		{
+			name:      "complete focused password tree marks password",
+			obs:       &deviceui.Observation{Partial: false},
+			focusedPW: true,
+			wantPW:    true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotPW, err := verifyFocusedPasswordForFill(tc.obs, tc.focusedPW, tc.axErr)
+			if tc.wantBlock {
+				var ae *deviceui.ActionError
+				if !errors.As(err, &ae) || ae.Code != deviceui.ErrCodeUnsupportedOperation || ae.Reason != "accessibility_unavailable" || ae.Effect != deviceui.EffectNone {
+					t.Fatalf("expected accessibility_unavailable ActionError, got %#v", err)
+				}
+				return
+			}
+			if err != nil || gotPW != tc.wantPW {
+				t.Fatalf("got (%v, %v), want (%v, nil)", gotPW, err, tc.wantPW)
+			}
+		})
 	}
 }

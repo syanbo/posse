@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -146,6 +148,7 @@ func (tc Toolchain) runSimctlWithEnv(ctx context.Context, stdin []byte, extraEnv
 	} else {
 		cmd = exec.CommandContext(ctx, "xcrun", append([]string{"simctl"}, args...)...)
 	}
+	configureCommandGroup(cmd)
 	env := tc.envWithDeveloperDir()
 	if len(extraEnv) > 0 {
 		env = append(env, extraEnv...)
@@ -158,6 +161,9 @@ func (tc Toolchain) runSimctlWithEnv(ctx context.Context, stdin []byte, extraEnv
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return stdout.Bytes(), fmt.Errorf("simctl %s: %w", strings.Join(args[:min(len(args), 2)], " "), ctxErr)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
@@ -175,6 +181,7 @@ func (tc Toolchain) runDevicectl(ctx context.Context, stdin []byte, args ...stri
 		return nil, errors.New("devicectl is unavailable")
 	}
 	cmd := exec.CommandContext(ctx, tc.DevicectlPath, args...)
+	configureCommandGroup(cmd)
 	cmd.Env = tc.envWithDeveloperDir()
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
@@ -183,6 +190,9 @@ func (tc Toolchain) runDevicectl(ctx context.Context, stdin []byte, args ...stri
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return stdout.Bytes(), fmt.Errorf("devicectl %s: %w", strings.Join(args[:min(len(args), 3)], " "), ctxErr)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
@@ -688,20 +698,47 @@ func (tc Toolchain) Shake(ctx context.Context, udid string) error {
 }
 
 // Screenshot 通过 simctl io 截取活跃屏到指定文件（根据扩展名自动匹配 jpeg/png）。
+// simctl 直接向 ~/Desktop 等 TCC 受保护目录写入时可能卡死在 MDItemCreate；统一先写入 os.TempDir() 唯一临时文件，再由本进程落盘到目标路径。
 func (tc Toolchain) Screenshot(ctx context.Context, udid, outPath string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	args := []string{"io", udid, "screenshot"}
 	lower := strings.ToLower(outPath)
+	ext := ".png"
 	if strings.HasSuffix(lower, ".jpg") || strings.HasSuffix(lower, ".jpeg") {
 		args = append(args, "--type=jpeg")
+		ext = ".jpg"
 	}
 	if displays, err := tc.ListDisplays(ctx, udid); err == nil {
 		if act, ok := ActiveDisplay(displays); ok && act.DisplayID > 0 {
 			args = append(args, fmt.Sprintf("--display=%d", act.DisplayID))
 		}
 	}
-	args = append(args, outPath)
-	_, err := tc.runSimctl(ctx, nil, args...)
-	return err
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tmpDir, err := os.MkdirTemp(os.TempDir(), "posse-simctl-shot-*")
+	if err != nil {
+		return fmt.Errorf("create temp screenshot dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	tmpPath := filepath.Join(tmpDir, "screenshot"+ext)
+	args = append(args, tmpPath)
+	if _, err := tc.runSimctl(ctx, nil, args...); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(tmpPath)
+	if err != nil {
+		return fmt.Errorf("read temp screenshot: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(outPath, data, 0o644)
 }
 
 // ListApps 列出模拟器已安装应用（通过 devicectl JSON 优先，支持用户和系统应用过滤）。
