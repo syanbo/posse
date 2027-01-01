@@ -3137,7 +3137,7 @@ func (d *Daemon) workspaceMergeRun(ctx context.Context, p workspaceSel) (any, er
 	}
 	proj = state.project
 	if len(w.Repos) > 0 {
-		res, err := mergeRepos(ctx, w)
+		res, err := d.mergeRepos(ctx, w)
 		if err == nil {
 			d.markOwnedScheduleRunReadByWorkspace(w.ID)
 		}

@@ -1187,9 +1187,8 @@ func (d *Daemon) scheduleWorkspaceDirtyOrUnknown(workspaceID string) bool {
 	defer cancel()
 	if len(w.Repos) > 0 {
 		for _, r := range w.Repos {
-			p := filepath.Join(w.Path, filepath.FromSlash(r.Path))
-			out, derr := gitx.Dirty(ctx, p)
-			if derr != nil || strings.TrimSpace(out) != "" {
+			entries, derr := repoDirtyEntries(ctx, w, r)
+			if derr != nil || len(entries) > 0 {
 				return true
 			}
 		}

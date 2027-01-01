@@ -312,14 +312,12 @@ func DiffSummary(ctx context.Context, dir, base string) (Changes, error) {
 		return c, err
 	}
 	c.Files, c.Insertions, c.Deletions = parseShortStat(stat)
-	// -uall 逐个列出未跟踪文件（"??"，与 ls-files --others --exclude-standard 一致），其余行是已跟踪文件的改动
-	if out, err := run(ctx, dir, "status", "--porcelain", "-uall"); err == nil {
-		for _, line := range strings.Split(out, "\n") {
-			switch {
-			case line == "":
-			case strings.HasPrefix(line, "??"):
+	// -uall -z 逐个列出未跟踪文件且不做引号转义，避免含中文或换行符的路径被误拆分
+	if entries, err := DirtyEntries(ctx, dir); err == nil {
+		for _, e := range entries {
+			if e.Code == "??" {
 				c.Untracked++
-			default:
+			} else {
 				c.Dirty = true
 			}
 		}
@@ -373,9 +371,51 @@ func CheckedOutAt(ctx context.Context, repo, branch string) string {
 	return ""
 }
 
-// DirtyAll 同 Dirty，未跟踪的目录逐个列出里面的文件（嵌套仓库仍是一行 dir/）。
-func DirtyAll(ctx context.Context, dir string) (string, error) {
-	return run(ctx, dir, "status", "--porcelain", "-uall")
+// DirtyEntry 是 git status --porcelain=v1 -z -uall 解析出的一条未转义变更记录。
+type DirtyEntry struct {
+	Code     string // 2 字节 XY 状态码（如 "??"、" M"、"R "）
+	Path     string // 相对仓库根的原始路径（不带引号或八进制转义）
+	OrigPath string // 重命名或复制时的源路径，其余情况为空
+}
+
+// Format 返回适合展示在错误信息里的 porcelain 文本行。
+func (e DirtyEntry) Format() string {
+	if e.OrigPath != "" {
+		return e.Code + " " + e.OrigPath + " -> " + e.Path
+	}
+	return e.Code + " " + e.Path
+}
+
+// DirtyEntries 返回未提交改动（含逐条未跟踪文件）的结构化清单，路径保留原始字节不做引号转义。
+func DirtyEntries(ctx context.Context, dir string) ([]DirtyEntry, error) {
+	raw, err := runRaw(ctx, dir, nil, nil, "status", "--porcelain=v1", "-z", "-uall")
+	if err != nil {
+		return nil, err
+	}
+	return parseDirtyEntries(raw), nil
+}
+
+func parseDirtyEntries(raw []byte) []DirtyEntry {
+	if len(raw) == 0 {
+		return nil
+	}
+	fields := strings.Split(string(raw), "\x00")
+	var out []DirtyEntry
+	for i := 0; i < len(fields); i++ {
+		rec := fields[i]
+		if len(rec) < 4 || rec[2] != ' ' {
+			continue
+		}
+		e := DirtyEntry{Code: rec[:2], Path: rec[3:]}
+		if e.Code[0] == 'R' || e.Code[0] == 'C' || e.Code[1] == 'R' || e.Code[1] == 'C' {
+			if i+1 < len(fields) {
+				e.OrigPath = fields[i+1]
+				i++
+			}
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // UnmergedCommits 返回 target（为空时为 HEAD）相对 base 尚未合入的提交数；无法核实时返回错误。

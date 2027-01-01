@@ -121,3 +121,33 @@ func TestUnmergedCommits(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDirtyEntries(t *testing.T) {
+	if got := parseDirtyEntries(nil); len(got) != 0 {
+		t.Fatalf("empty input = %+v, want nil/empty", got)
+	}
+	raw := []byte("?? i\x00" +
+		" M 子模块/a b.txt\x00" +
+		"R  new \"name\"\nline2.txt\x00old name.txt\x00" +
+		" C copied.txt\x00src.txt\x00" +
+		" T sub \"quote\" repo\x00")
+	got := parseDirtyEntries(raw)
+	want := []DirtyEntry{
+		{Code: "??", Path: "i"},
+		{Code: " M", Path: "子模块/a b.txt"},
+		{Code: "R ", Path: "new \"name\"\nline2.txt", OrigPath: "old name.txt"},
+		{Code: " C", Path: "copied.txt", OrigPath: "src.txt"},
+		{Code: " T", Path: "sub \"quote\" repo"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len = %d, want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("entry[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if f := got[2].Format(); f != "R  old name.txt -> new \"name\"\nline2.txt" {
+		t.Fatalf("Format() = %q", f)
+	}
+}

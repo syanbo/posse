@@ -362,3 +362,83 @@ func TestMultiRepoWorktreeMergeConflict(t *testing.T) {
 		t.Fatal("a merged although the conflict check failed")
 	}
 }
+
+// 嵌套子仓目录名含中文、空格或双引号时，外层 git status --porcelain 默认引号/八进制转义；
+// 过滤嵌套仓库时必须基于 -z 原始路径比对，不能误判脏状态或阻塞无 --force 的 workspace rm。
+func TestMultiRepoWorktreeQuotedNestedPaths(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+	outer := filepath.Join(d.cfg.Home, "src", "outer")
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=a@b", "-c", "user.name=a"}, args...)...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	initRepo := func(dir string) {
+		os.MkdirAll(dir, 0o755)
+		os.WriteFile(filepath.Join(dir, "README"), []byte("init\n"), 0o644)
+		git(dir, "init", "-q", "-b", "main")
+		git(dir, "add", ".")
+		git(dir, "commit", "-q", "-m", "init")
+	}
+	initRepo(outer)
+	initRepo(filepath.Join(outer, "子模块"))
+	initRepo(filepath.Join(outer, "sub repo"))
+	initRepo(filepath.Join(outer, `sub "quote" repo`))
+
+	p := store.Project{ID: store.NewID("p_"), Name: "outer", Path: outer, Kind: "git", CreatedAt: time.Now()}
+	if err := d.store.AddProject(p); err != nil {
+		t.Fatal(err)
+	}
+	w, _, err := d.createWorkspace(ctx, p, workspaceCreateParams{
+		Name:  "wt-quoted",
+		Mode:  "worktree",
+		Repos: []string{".", "子模块", "sub repo", `sub "quote" repo`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 干净的多仓 worktree 不应被判脏，diff 不应把嵌套仓库算作 untracked，schedule 静默门控也不应误判脏态。
+	if info := d.workspaceInfo(ctx, w, true); info.Dirty == nil || *info.Dirty {
+		t.Fatalf("clean multi-repo worktree marked dirty: %+v", info.Dirty)
+	}
+	if d.scheduleWorkspaceDirtyOrUnknown(w.ID) {
+		t.Fatal("scheduleWorkspaceDirtyOrUnknown wrongly marked clean multi-repo worktree as dirty")
+	}
+	rawDiff, err := d.workspaceDiff(ctx, mustJSON(map[string]any{"workspace": w.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(rawDiff); !strings.Contains(string(b), `"untracked":0`) || strings.Contains(string(b), `"dirty":true`) {
+		t.Fatalf("unexpected diff for clean nested non-ascii/space repos: %s", b)
+	}
+
+	// 外层新增真实含中文与空格的未跟踪文件时，仍应正确判脏并阻止无 force 删除。
+	extra := filepath.Join(w.Path, "外层 改动.txt")
+	os.WriteFile(extra, []byte("dirty\n"), 0o644)
+	if _, err := d.workspaceRm(ctx, mustJSON(map[string]any{"workspace": w.ID})); err == nil || !strings.Contains(err.Error(), "外层 改动.txt") {
+		t.Fatalf("expected dirty conflict naming 外层 改动.txt, got: %v", err)
+	}
+	os.Remove(extra)
+
+	// 外层显式暂存了嵌套目录相关的索引变更（e.Code[0] != ' '）时，不得被当作纯工作区嵌套差异静默过滤。
+	git(w.Path, "add", "子模块")
+	if out, err := repoDirty(ctx, w, w.Repos[0]); err != nil || !strings.Contains(out, "A  子模块") {
+		t.Fatalf("staged nested repo change must be preserved in repoDirty, got (%q, %v)", out, err)
+	}
+	git(w.Path, "reset", "-q", "HEAD", "--", "子模块")
+
+	// 清理外层真实改动后，无 --force 的 workspace rm 应直接成功。
+	if _, err := d.workspaceRm(ctx, mustJSON(map[string]any{"workspace": w.ID, "deleteBranch": true})); err != nil {
+		t.Fatalf("clean multi-repo rm failed: %v", err)
+	}
+	if _, err := os.Stat(w.Path); err == nil {
+		t.Fatal("workspace directory left after rm")
+	}
+}

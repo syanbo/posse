@@ -123,27 +123,45 @@ func nestedIn(repos []store.WorkspaceRepo, rel string) []string {
 	return out
 }
 
-// repoDirty 是 worktree 里未提交的改动（git status --porcelain -uall），放在它里面的另一个仓库的 worktree 不算：
-// 未跟踪的嵌套仓库（?? inner/），以及外层跟踪着的子模块、软链（内层有了新提交是 M，换成 worktree 的软链是 T，内层删掉后是 D）。
-// -uall 逐个列出未跟踪目录里的文件，嵌套仓库仍是单独一行 inner/，不会和旁边的文件并成一行。
-func repoDirty(ctx context.Context, w store.Workspace, r store.WorkspaceRepo) (string, error) {
-	out, err := gitx.DirtyAll(ctx, repoDir(w.Path, r.Path))
-	if err != nil || out == "" {
-		return out, err
+// repoDirtyEntries 返回 worktree 里未提交的改动条目（-z 原始路径，不受非 ASCII/空格引号转义或前导空格裁剪影响），
+// 放在它里面的另一个仓库的 worktree 不算：未跟踪的嵌套仓库（?? inner/），以及外层跟踪着的子模块、软链。
+func repoDirtyEntries(ctx context.Context, w store.Workspace, r store.WorkspaceRepo) ([]gitx.DirtyEntry, error) {
+	entries, err := gitx.DirtyEntries(ctx, repoDir(w.Path, r.Path))
+	if err != nil || len(entries) == 0 {
+		return entries, err
 	}
 	inner := nestedIn(w.Repos, r.Path)
-	var keep []string
-	for _, line := range strings.Split(out, "\n") {
-		// 输出整体去掉了首尾空白，第一行开头的空格（" M x"）可能没了，路径从第 3 个字符起去空白取
-		if len(line) > 2 && slices.ContainsFunc(inner, func(n string) bool {
-			p := strings.TrimSpace(line[2:])
+	if len(inner) == 0 {
+		return entries, nil
+	}
+	isNested := func(p string) bool {
+		return slices.ContainsFunc(inner, func(n string) bool {
 			return p == n+"/" || p == n || strings.HasPrefix(p, n+"/")
-		}) {
+		})
+	}
+	var keep []gitx.DirtyEntry
+	for _, e := range entries {
+		// 嵌套子仓只会产生未跟踪目录（??）或仅工作区差异（" M"/" T"/" D"），
+		// 若外层索引已有暂存改动（e.Code[0] 非空格且非 '?'）或涉及重命名/复制，则一律保留防止丢失用户暂存区修改。
+		if e.OrigPath == "" && (e.Code == "??" || e.Code[0] == ' ') && isNested(e.Path) {
 			continue
 		}
-		keep = append(keep, line)
+		keep = append(keep, e)
 	}
-	return strings.Join(keep, "\n"), nil
+	return keep, nil
+}
+
+// repoDirty 是 worktree 里未提交的改动文本（剔除嵌套子仓 worktree 后），干净时为空。
+func repoDirty(ctx context.Context, w store.Workspace, r store.WorkspaceRepo) (string, error) {
+	entries, err := repoDirtyEntries(ctx, w, r)
+	if err != nil || len(entries) == 0 {
+		return "", err
+	}
+	lines := make([]string, len(entries))
+	for i, e := range entries {
+		lines[i] = e.Format()
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 // reposDirty 报告多仓库工作区里有没有哪个仓库有未提交的改动。
@@ -283,13 +301,11 @@ func repoDiff(ctx context.Context, w store.Workspace, r store.WorkspaceRepo) (gi
 		return c, err
 	}
 	c.Untracked, c.Dirty = 0, false
-	if out, err := repoDirty(ctx, w, r); err == nil {
-		for _, line := range strings.Split(out, "\n") {
-			switch {
-			case line == "":
-			case strings.HasPrefix(line, "??"):
+	if entries, err := repoDirtyEntries(ctx, w, r); err == nil {
+		for _, e := range entries {
+			if e.Code == "??" {
 				c.Untracked++
-			default:
+			} else {
 				c.Dirty = true
 			}
 		}
@@ -320,10 +336,43 @@ func diffRepos(ctx context.Context, w store.Workspace) ([]repoChanges, gitx.Chan
 	return out, sum
 }
 
+// targetDirDirtyTracked 检查合入目标目录是否存在已跟踪文件的未提交改动；
+// 当目标目录是另一个多仓 worktree 的外层仓库时，剔除其嵌套子仓的纯工作区差异（如软链替换、子模块提交推进）。
+func (d *Daemon) targetDirDirtyTracked(ctx context.Context, dir string) (bool, error) {
+	if d != nil && d.store != nil {
+		if ws, err := d.store.Workspaces(""); err == nil {
+			for _, tw := range ws {
+				if len(tw.Repos) == 0 {
+					continue
+				}
+				for _, tr := range tw.Repos {
+					if len(nestedIn(tw.Repos, tr.Path)) == 0 {
+						continue
+					}
+					if samePath(repoDir(tw.Path, tr.Path), dir) {
+						entries, rerr := repoDirtyEntries(ctx, tw, tr)
+						if rerr != nil {
+							return true, rerr
+						}
+						for _, e := range entries {
+							if e.Code != "??" {
+								return true, nil
+							}
+						}
+						return false, nil
+					}
+				}
+			}
+		}
+	}
+	out, err := gitx.DirtyTracked(ctx, dir)
+	return out != "", err
+}
+
 // mergeRepos 把各仓库的分支合回各自的基准分支：合进检出了基准分支的那个 worktree
 // （一般是项目里的仓库；从多仓库 worktree 派出去的 worker，基准是派发方的分支，合进派发方的 worktree）。
 // 先查完所有仓库再动手：有一个不能合（没提交的改动、没有哪里检出了基准分支）就一个都不合；没有新提交的仓库跳过。
-func mergeRepos(ctx context.Context, w store.Workspace) (map[string]any, error) {
+func (d *Daemon) mergeRepos(ctx context.Context, w store.Workspace) (map[string]any, error) {
 	type target struct {
 		repo store.WorkspaceRepo
 		dir  string
@@ -353,7 +402,7 @@ func mergeRepos(ctx context.Context, w store.Workspace) (map[string]any, error) 
 				continue
 			}
 		}
-		if out, err := gitx.DirtyTracked(ctx, dir); err != nil || out != "" {
+		if dirty, err := d.targetDirDirtyTracked(ctx, dir); err != nil || dirty {
 			problems = append(problems, fmt.Sprintf("repository %s has uncommitted changes in %s; commit or stash them first", r.Path, dir))
 			continue
 		}
