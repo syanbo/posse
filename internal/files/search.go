@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -65,6 +68,7 @@ func Search(ctx context.Context, l *List, q Query, overlay map[string]string, em
 	if err != nil {
 		return false, err
 	}
+	multiline := queryCanMatchNewline(q)
 	include, exclude := splitGlobs(q.Include), splitGlobs(q.Exclude)
 	var batch []Hit
 	total := 0
@@ -92,7 +96,15 @@ func Search(ctx context.Context, l *List, q Query, overlay map[string]string, em
 			}
 			text = string(b)
 		}
-		hits := searchText(rel, text, re, MaxHits-total)
+		var hits []Hit
+		if multiline {
+			hits = searchTextMultiline(ctx, rel, text, re, MaxHits-total)
+		} else {
+			hits = searchText(ctx, rel, text, re, MaxHits-total)
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		batch = append(batch, hits...)
 		total += len(hits)
 		if total >= MaxHits {
@@ -118,48 +130,269 @@ func readSearchable(path string) ([]byte, error) {
 	return b, nil
 }
 
-// searchText 找出 text 里的命中，同一行的合成一条；最多 limit 条。
-func searchText(rel, text string, re *regexp.Regexp, limit int) []Hit {
+// searchText 按行找出 text 里的命中，同一行的合成一条；最多 limit 条。
+func searchText(ctx context.Context, rel, text string, re *regexp.Regexp, limit int) []Hit {
+	if limit <= 0 || text == "" {
+		return nil
+	}
 	var out []Hit
-	line, lineStart := 0, 0 // 已数到的行和它的起点
-	// 像 "." 这样的正则在大文件里会有几百万处命中，限个数，免得一次分配太多
-	for _, m := range re.FindAllStringIndex(text, 16*limit+16) {
+	for line, lineStart := 0, 0; lineStart < len(text) && len(out) < limit; line++ {
+		if line&1023 == 0 && ctx.Err() != nil {
+			return out
+		}
+		end, nextStart := len(text), len(text)
+		if nl := strings.IndexByte(text[lineStart:], '\n'); nl >= 0 {
+			end = lineStart + nl
+			nextStart = end + 1
+		}
+		// 逐行剥离行尾 \r 再匹配，既避免 CRLF 行尾正则命中被截掉高亮，也避免单行海量匹配耗尽全局上限丢掉后续行。
+		bodyFull := strings.TrimRight(text[lineStart:end], "\r")
+		lineStart = nextStart
+		body, spans, ok := searchMatchLine(ctx, bodyFull, re)
+		if !ok {
+			continue
+		}
+		out = append(out, Hit{Path: rel, Line: line, Text: body, Spans: spans})
+	}
+	return out
+}
+
+// searchMatchLine 在单行文本中查找非空匹配，对超长行保持 O(1) 额外内存并响应取消信号。
+func searchMatchLine(ctx context.Context, bodyFull string, re *regexp.Regexp) (string, [][2]int, bool) {
+	if bodyFull == "" {
+		return "", nil, false
+	}
+	if len(bodyFull) <= hitTextMax {
+		matches := re.FindAllStringIndex(bodyFull, -1)
+		var spans [][2]int
+		for _, m := range matches {
+			if m[0] < m[1] {
+				spans = append(spans, [2]int{m[0], m[1]})
+			}
+		}
+		if len(spans) == 0 {
+			return "", nil, false
+		}
+		return bodyFull, spans, true
+	}
+
+	first := firstNonEmptyMatch(ctx, bodyFull, re)
+	if first == nil {
+		return "", nil, false
+	}
+	body := cutUTF8AtLeast(bodyFull, max(hitTextMax, first[1]), first[1])
+	if first[1] >= len(body) {
+		return body, [][2]int{{first[0], first[1]}}, true
+	}
+	// 多保留 1 个后续码点作为右边界上下文，避免把截断位置误判成行尾 $ 或词边界 \b。
+	prefix := bodyFull[:nextRuneEnd(bodyFull, len(body))]
+	var spans [][2]int
+	for _, m := range re.FindAllStringIndex(prefix, -1) {
 		if m[0] == m[1] {
-			continue // 空匹配（如 ^）没有意义
+			continue
+		}
+		if m[0] >= len(body) {
+			break
+		}
+		if m[1] <= len(body) {
+			spans = append(spans, [2]int{m[0], m[1]})
+		}
+	}
+	if len(spans) == 0 {
+		spans = [][2]int{{first[0], first[1]}}
+	}
+	return body, spans, true
+}
+
+// firstNonEmptyMatch 用游标流式寻找首个非空匹配，避免空匹配正则（如 z*、\b）在超长行上一次性分配海量切片。
+func firstNonEmptyMatch(ctx context.Context, s string, re *regexp.Regexp) []int {
+	m := re.FindStringIndex(s)
+	if m == nil || m[0] < m[1] {
+		return m
+	}
+	pos := m[1]
+	for steps := 0; pos < len(s); steps++ {
+		if steps&4095 == 0 && ctx.Err() != nil {
+			return nil
+		}
+		_, size := utf8.DecodeRuneInString(s[pos:])
+		if size <= 0 {
+			break
+		}
+		pos += size
+		if pos >= len(s) {
+			break
+		}
+		m = re.FindStringIndex(s[pos:])
+		if m == nil {
+			return nil
+		}
+		if m[0] == m[1] {
+			pos += m[0]
+			continue
+		}
+		absStart, absEnd := pos+m[0], pos+m[1]
+		// m[0] == 0 紧贴切片起点，可能受 ^ / \b 伪边界影响；用带前后 1 码点上下文的小窗口复核。
+		if m[0] > 0 || matchValidInContext(s, absStart, absEnd, re) {
+			return []int{absStart, absEnd}
+		}
+	}
+	return nil
+}
+
+// matchValidInContext 校验子切片起点命中在完整文本上下文中是否仍成立。
+func matchValidInContext(s string, start, end int, re *regexp.Regexp) bool {
+	winStart := prevRuneStart(s, start)
+	winEnd := nextRuneEnd(s, end)
+	wantStart, wantEnd := start-winStart, end-winStart
+	for _, m := range re.FindAllStringIndex(s[winStart:winEnd], -1) {
+		if m[0] == wantStart && m[1] == wantEnd {
+			return true
+		}
+		if m[0] > wantStart {
+			break
+		}
+	}
+	return false
+}
+
+// searchTextMultiline 支持含 \n 或 (?s) 的跨行检索，按行推进避免单行密集匹配吞掉后续行。
+func searchTextMultiline(ctx context.Context, rel, text string, re *regexp.Regexp, limit int) []Hit {
+	if limit <= 0 || text == "" {
+		return nil
+	}
+	if strings.ContainsRune(text, '\r') {
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+	}
+	var out []Hit
+	line, lineStart, searchPos := 0, 0, 0
+	for steps := 0; searchPos < len(text) && len(out) < limit; steps++ {
+		if steps&1023 == 0 && ctx.Err() != nil {
+			return out
+		}
+		m := re.FindStringIndex(text[searchPos:])
+		if m == nil {
+			break
+		}
+		if m[0] == m[1] {
+			pos := searchPos + m[0]
+			if pos >= len(text) {
+				break
+			}
+			_, size := utf8.DecodeRuneInString(text[pos:])
+			if size <= 0 {
+				break
+			}
+			searchPos = pos + size
+			continue
+		}
+		absStart, absEnd := searchPos+m[0], searchPos+m[1]
+		if searchPos > 0 && m[0] == 0 && !matchValidInContext(text, absStart, absEnd, re) {
+			_, size := utf8.DecodeRuneInString(text[searchPos:])
+			if size <= 0 {
+				break
+			}
+			searchPos += size
+			continue
 		}
 		for {
 			nl := strings.IndexByte(text[lineStart:], '\n')
-			if nl < 0 || lineStart+nl >= m[0] {
+			if nl < 0 || lineStart+nl >= absStart {
 				break
 			}
 			lineStart += nl + 1
 			line++
 		}
-		end := len(text)
+		end, nextStart := len(text), len(text)
 		if nl := strings.IndexByte(text[lineStart:], '\n'); nl >= 0 {
 			end = lineStart + nl
+			nextStart = end + 1
 		}
-		s, e := m[0]-lineStart, min(m[1], end)-lineStart
-		if n := len(out); n > 0 && out[n-1].Line == line {
-			if e <= len(out[n-1].Text) {
-				out[n-1].Spans = append(out[n-1].Spans, [2]int{s, e})
+		bodyFull := strings.TrimRight(text[lineStart:end], "\r")
+		s := absStart - lineStart
+		e := min(absEnd, lineStart+len(bodyFull)) - lineStart
+		if s < e {
+			body := cutUTF8AtLeast(bodyFull, max(hitTextMax, e), e)
+			spans := [][2]int{{s, e}}
+			// 同行剩余可视范围内继续收集其余非空命中（例如 \s+）。
+			for cur := lineStart + e; cur < lineStart+len(body); {
+				nm := re.FindStringIndex(text[cur:])
+				if nm == nil {
+					break
+				}
+				if nm[0] == nm[1] {
+					pos := cur + nm[0]
+					if pos >= lineStart+len(body) {
+						break
+					}
+					_, size := utf8.DecodeRuneInString(text[pos:])
+					if size <= 0 {
+						break
+					}
+					cur = pos + size
+					continue
+				}
+				ns, ne := cur+nm[0], cur+nm[1]
+				if ns >= lineStart+len(body) {
+					break
+				}
+				if nm[0] == 0 && !matchValidInContext(text, ns, ne, re) {
+					_, size := utf8.DecodeRuneInString(text[cur:])
+					if size <= 0 {
+						break
+					}
+					cur += size
+					continue
+				}
+				if ne <= lineStart+len(body) {
+					spans = append(spans, [2]int{ns - lineStart, ne - lineStart})
+				}
+				cur = ne
 			}
-			continue
+			out = append(out, Hit{Path: rel, Line: line, Text: body, Spans: spans})
 		}
-		if len(out) == limit {
-			break
-		}
-		body := strings.TrimRight(text[lineStart:end], "\r")
-		if len(body) > hitTextMax {
-			body = cutUTF8(body, max(hitTextMax, e))
-		}
-		h := Hit{Path: rel, Line: line, Text: body}
-		if e <= len(body) {
-			h.Spans = [][2]int{{s, e}}
-		}
-		out = append(out, h)
+		lineStart = nextStart
+		line++
+		searchPos = nextStart
 	}
 	return out
+}
+
+func queryCanMatchNewline(q Query) bool {
+	if !q.Regex {
+		return strings.ContainsRune(q.Text, '\n')
+	}
+	expr := q.Text
+	if !q.MatchCase {
+		expr = "(?i)" + expr
+	}
+	parsed, err := syntax.Parse(expr, syntax.Perl)
+	if err != nil {
+		return false
+	}
+	return syntaxCanMatchNewline(parsed)
+}
+
+func syntaxCanMatchNewline(re *syntax.Regexp) bool {
+	switch re.Op {
+	case syntax.OpAnyChar:
+		return true
+	case syntax.OpLiteral:
+		return slices.Contains(re.Rune, '\n')
+	case syntax.OpCharClass:
+		for i := 0; i+1 < len(re.Rune); i += 2 {
+			if re.Rune[i] <= '\n' && '\n' <= re.Rune[i+1] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, sub := range re.Sub {
+		if syntaxCanMatchNewline(sub) {
+			return true
+		}
+	}
+	return false
 }
 
 // cutUTF8 把 s 截到不超过 n 字节，不切开多字节字符。
@@ -171,6 +404,37 @@ func cutUTF8(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// cutUTF8AtLeast 在不丢弃首个命中（minN）的前提下尽量对齐到 UTF-8 字符边界。
+func cutUTF8AtLeast(s string, n, minN int) string {
+	out := cutUTF8(s, n)
+	if len(out) < minN && minN <= len(s) {
+		return s[:minN]
+	}
+	return out
+}
+
+func prevRuneStart(s string, i int) int {
+	if i <= 0 {
+		return 0
+	}
+	_, size := utf8.DecodeLastRuneInString(s[:i])
+	if size <= 0 {
+		return i - 1
+	}
+	return i - size
+}
+
+func nextRuneEnd(s string, i int) int {
+	if i >= len(s) {
+		return len(s)
+	}
+	_, size := utf8.DecodeRuneInString(s[i:])
+	if size <= 0 {
+		return i + 1
+	}
+	return i + size
 }
 
 func splitGlobs(s string) []string {

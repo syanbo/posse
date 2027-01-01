@@ -444,6 +444,92 @@ func TestSearchTruncates(t *testing.T) {
 	}
 }
 
+func TestSearchCRLFSpansAndLongLineDoesNotDropFollowingLines(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "crlf.txt"), "hello world\r\nsecond line\r\n")
+	write(t, filepath.Join(root, "minified.txt"), strings.Repeat("a", 35000)+"\na_second_line\n")
+	l, _ := ListFiles(context.Background(), root)
+
+	var crlfHits []Hit
+	if _, err := Search(context.Background(), l, Query{Text: "hello.*", Regex: true, Include: "crlf.txt"}, nil, func(h []Hit) {
+		crlfHits = append(crlfHits, h...)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(crlfHits) != 1 || crlfHits[0].Text != "hello world" || !slices.Equal(crlfHits[0].Spans, [][2]int{{0, len("hello world")}}) {
+		t.Fatalf("crlf hits = %+v, want span [0 %d]", crlfHits, len("hello world"))
+	}
+
+	var minHits []Hit
+	trunc, err := Search(context.Background(), l, Query{Text: "a", Include: "minified.txt"}, nil, func(h []Hit) {
+		minHits = append(minHits, h...)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trunc || len(minHits) != 2 || minHits[0].Line != 0 || minHits[1].Line != 1 || minHits[1].Text != "a_second_line" {
+		t.Fatalf("minified hits = %+v trunc=%v, want both lines 0 and 1", minHits, trunc)
+	}
+
+	// 空匹配正则在超长单行上不得产生 O(N) 切片分配，且不因切片伪边界误匹配 ^ / \b。
+	write(t, filepath.Join(root, "huge.txt"), strings.Repeat("a", 200_000)+"xyz\n")
+	write(t, filepath.Join(root, "multiline.txt"), "alpha beta gamma\r\nsecond\r\n")
+	// 模拟非 UTF-8 文本：命中紧邻孤立续字节 0x80，cutUTF8 不应回退切丢首个命中。
+	nonUTF8 := strings.Repeat("x", hitTextMax+4) + "HIT" + string([]byte{0x80, 0x81, 'y'}) + "\n"
+	write(t, filepath.Join(root, "nonutf8.txt"), nonUTF8)
+	l, _ = ListFiles(context.Background(), root)
+
+	var emptyHits []Hit
+	if _, err := Search(context.Background(), l, Query{Text: "z*", Regex: true, Include: "huge.txt"}, nil, func(h []Hit) {
+		emptyHits = append(emptyHits, h...)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(emptyHits) != 1 || len(emptyHits[0].Spans) != 1 || emptyHits[0].Spans[0] != [2]int{200_002, 200_003} {
+		t.Fatalf("empty-match regex hits = %+v, want z at [200002 200003]", emptyHits)
+	}
+
+	var anchorHits []Hit
+	if _, err := Search(context.Background(), l, Query{Text: "^xyz|", Regex: true, Include: "huge.txt"}, nil, func(h []Hit) {
+		anchorHits = append(anchorHits, h...)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(anchorHits) != 0 {
+		t.Fatalf("anchored empty regex should not false-match mid-line: %+v", anchorHits)
+	}
+
+	var mlHits []Hit
+	if _, err := Search(context.Background(), l, Query{Text: `gamma\nsecond`, Regex: true, Include: "multiline.txt"}, nil, func(h []Hit) {
+		mlHits = append(mlHits, h...)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(mlHits) != 1 || mlHits[0].Line != 0 || !slices.Equal(mlHits[0].Spans, [][2]int{{11, 16}}) {
+		t.Fatalf("multiline regex hits = %+v, want line 0 span [11 16]", mlHits)
+	}
+
+	var wsHits []Hit
+	if _, err := Search(context.Background(), l, Query{Text: `\s+`, Regex: true, Include: "multiline.txt"}, nil, func(h []Hit) {
+		wsHits = append(wsHits, h...)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(wsHits) != 1 || !slices.Equal(wsHits[0].Spans, [][2]int{{5, 6}, {10, 11}}) {
+		t.Fatalf("whitespace multiline hits = %+v, want 2 spans on line 0", wsHits)
+	}
+
+	var rawHits []Hit
+	if _, err := Search(context.Background(), l, Query{Text: "HIT", Include: "nonutf8.txt"}, nil, func(h []Hit) {
+		rawHits = append(rawHits, h...)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rawHits) != 1 || len(rawHits[0].Spans) != 1 || rawHits[0].Spans[0] != [2]int{hitTextMax + 4, hitTextMax + 7} {
+		t.Fatalf("non-utf8 hits = %+v, want span [%d %d]", rawHits, hitTextMax+4, hitTextMax+7)
+	}
+}
+
 func TestMatchGlob(t *testing.T) {
 	cases := []struct {
 		g, rel string
