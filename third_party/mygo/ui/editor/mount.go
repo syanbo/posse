@@ -61,6 +61,7 @@ func (ed *editor) mount(c *ui.Context, st *State, buf *Buffer, opts func() optio
 	ed.mounts++
 	mount := ed.mounts
 	ed.c, ed.st, ed.opts = c, st, opts
+	ed.barFade.Attach(c, ed.update)
 	ed.owner = reactive.CurrentOwner()
 	ed.view.sys = c.TextSystem()
 	ed.texts = l10n.In(c.Locale())
@@ -145,6 +146,8 @@ func (ed *editor) detach() {
 		ed.unwatch = nil
 	}
 	ed.stopBlink()
+	ed.barFade.Detach()
+	ed.barAlpha = 0
 	// Posse: reset focus and active drag state on detach so remounting/refocusing
 	// does not short-circuit onFocus(true) and leave the caret hidden or frozen.
 	ed.focused = false
@@ -192,6 +195,8 @@ func (ed *editor) followBuffer(c *ui.Context, edit bool) {
 // update has the editor show its state in the next frame: it places its
 // lines again, which paint again only where what they show changed.
 func (ed *editor) update() {
+	vBar, hBar := ed.scrollbars()
+	ed.barAlpha = ed.barFade.Sync(vBar || hBar, ed.pointerIn && (ed.region == regionVScroll || ed.region == regionHScroll), ed.scrollbar.active || ed.o.keepScrollbars)
 	for _, m := range ed.minimaps {
 		m.el.Relayout()
 	}
@@ -966,6 +971,7 @@ func (ed *editor) overlayKey() uint64 {
 	h.int(int(ed.region))
 	h.bool(ed.scrollbar.active)
 	h.bool(ed.scrollbar.horizontal)
+	h.int(int(ed.barAlpha*255 + 0.5))
 	h.bool(ed.find.open)
 	h.int(len(ed.find.matches))
 	h.int(len(ed.diags))
@@ -1061,8 +1067,9 @@ func (ed *editor) onHover(in bool) {
 	if in {
 		return
 	}
-	// The pointer left: the scroll bars' thumbs go, and what rested.
+	// The pointer left: clear region so overlay scroll bars fade out smoothly.
 	ed.pointerIn = false
+	ed.region = regionText
 	ed.hoverLine = -1
 	ed.link = [2]int{}
 	h := &ed.hover
@@ -1072,6 +1079,8 @@ func (ed *editor) onHover(in bool) {
 	}
 	ed.update()
 }
+
+func (ed *editor) flashScrollbar() { ed.barFade.Flash() }
 
 func (ed *editor) onFocus(on bool) {
 	if on == ed.focused {

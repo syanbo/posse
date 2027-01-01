@@ -923,11 +923,59 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 			ta.Element.Repaint()
 		})
 
-		// 卸载时若指针仍处于按下态（如拖拽/按住途中被外部重建），重置 pressed 避免卡在抑制折叠态。
+		docOf := func() *mdLiveDoc { return state.Peek().doc }
+
+		// 卸载时若指针仍处于按下态（如拖拽/按住途中被外部重建），重置 pressed 避免卡在抑制折叠态，并释放宽表格滚动条控制器。
 		ui.OnCleanup(func() {
+			docOf().detachTableBars()
+			lv.hoverTableIdx = 0
 			lv.pressed = false
 			if lv.ta == ta {
 				lv.ta = nil
+			}
+		})
+
+		// 悬停宽表格底部滚动条热区时淡入横向滚动条，离开后淡出（走引擎共享 VSync 驱动）。
+		setTableHover := func(nextIdx int) {
+			if nextIdx == lv.hoverTableIdx {
+				return
+			}
+			prevIdx := lv.hoverTableIdx
+			lv.hoverTableIdx = nextIdx
+			if curDoc := docOf(); curDoc != nil {
+				if prevIdx > 0 && prevIdx-1 < len(curDoc.tables) {
+					b := &curDoc.tables[prevIdx-1].barFade
+					b.Attach(c, ta.Element.Repaint)
+					b.Sync(true, false, false)
+				}
+				if nextIdx > 0 && nextIdx-1 < len(curDoc.tables) {
+					b := &curDoc.tables[nextIdx-1].barFade
+					b.Attach(c, ta.Element.Repaint)
+					b.Sync(true, true, false)
+				}
+			}
+			ta.Element.Repaint()
+		}
+		ta.Element.OnPointerMove(func(x, y float32) {
+			hoverIdx := 0
+			if len(lv.wideTables) > 0 {
+				lv.lines = linesReader.Peek().Live()
+				ox, oy, _ := lv.lines.ContentOrigin()
+				cx := x - ox
+				cy := y - oy + lv.lines.Scroll()
+				for _, hit := range lv.wideTables {
+					br := hit.barRect
+					if br.W > 0 && br.H > 0 && cx >= br.X && cx <= br.X+br.W && cy >= br.Y && cy <= br.Y+br.H {
+						hoverIdx = hit.tableIdx + 1
+						break
+					}
+				}
+			}
+			setTableHover(hoverIdx)
+		})
+		ta.Element.OnHover(func(in bool) {
+			if !in {
+				setTableHover(0)
 			}
 		})
 
@@ -1011,6 +1059,8 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 					changed := next != tbl.scrollX
 					tbl.scrollX = next
 					if changed {
+						tbl.barFade.Attach(c, ta.Element.Repaint)
+						tbl.barFade.Flash()
 						ta.Element.Repaint()
 					}
 					return changed || math.Abs(float64(ev.DX)) > math.Abs(float64(ev.DY))
@@ -1408,6 +1458,7 @@ func drawLiveOverlays(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *mdL
 	if first > last {
 		return
 	}
+	prefs := painter.Preferences()
 	ox, oy, cw := lv.lines.ContentOrigin()
 	scroll := lv.lines.Scroll()
 	baseX := rect.X + ox
@@ -1431,13 +1482,26 @@ func drawLiveOverlays(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *mdL
 		case foldTable:
 			if fd.table != nil && fd.tableBk != nil {
 				var scrollX *float32
+				var barAlpha float32
 				if fd.tableIdx >= 0 && fd.tableIdx < len(doc.tables) {
-					scrollX = &doc.tables[fd.tableIdx].scrollX
+					tbl := &doc.tables[fd.tableIdx]
+					scrollX = &tbl.scrollX
+					if prefs.AlwaysShowScrollbars {
+						barAlpha = 1
+					} else {
+						barAlpha = tbl.barFade.Opacity()
+					}
 				}
-				if maxX := drawLiveTable(painter, box, fd.table, fd.tableBk, scrollX, t, p); maxX > 0 && fd.tableIdx >= 0 {
+				if maxX := drawLiveTable(painter, box, fd.table, fd.tableBk, scrollX, barAlpha, t, p); maxX > 0 && fd.tableIdx >= 0 {
+					tableRect := ui.Rect{X: 0, Y: lv.lines.Top(fd.first) + fd.topGap, W: min(fd.table.totalW, cw), H: fd.table.totalH}
+					var barRect ui.Rect
+					if fd.table.scrollBarH > 0 {
+						barRect = ui.Rect{X: tableRect.X, Y: tableRect.Y + tableRect.H - fd.table.scrollBarH, W: tableRect.W, H: fd.table.scrollBarH}
+					}
 					lv.wideTables = append(lv.wideTables, mdLiveWideTableHit{
 						tableIdx: fd.tableIdx,
-						rect:     ui.Rect{X: 0, Y: lv.lines.Top(fd.first) + fd.topGap, W: min(fd.table.totalW, cw), H: fd.table.totalH},
+						rect:     tableRect,
+						barRect:  barRect,
 						maxX:     maxX,
 					})
 				}
@@ -1723,7 +1787,7 @@ func liveCellSpans(t *ui.Theme, cell []mdInline, header bool, mt mdLiveMetrics) 
 	return out
 }
 
-func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *mdBlock, scrollX *float32, t *ui.Theme, p palette) float32 {
+func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *mdBlock, scrollX *float32, barAlpha float32, t *ui.Theme, p palette) float32 {
 	viewW := min(tl.totalW, box.W)
 	maxScroll := max(tl.totalW-viewW, 0)
 	sx := float32(0)
@@ -1775,12 +1839,12 @@ func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *m
 			}
 			y += h
 		}
-		if maxScroll > 0 && tl.scrollBarH > 0 {
+		if maxScroll > 0 && tl.scrollBarH > 0 && barAlpha > 0 {
 			const barH float32 = 4
 			barY := viewRect.Y + viewRect.H - hairline - tl.scrollBarH + (tl.scrollBarH-barH)/2
 			thumbW := max(viewW*viewW/tl.totalW, 24)
 			thumbX := viewRect.X + hairline + (viewW-2*hairline-thumbW)*(sx/maxScroll)
-			painter.Fill(ui.Rect{X: thumbX, Y: barY, W: thumbW, H: barH}, p.faint, barH/2)
+			painter.Fill(ui.Rect{X: thumbX, Y: barY, W: thumbW, H: barH}, tableScrollbarThumb(p, barAlpha), barH/2)
 		}
 	})
 	painter.Border(viewRect, p.line, hairline, rControl)

@@ -632,43 +632,25 @@ func (e *engine) hovers(id nodeID) bool {
 	return false
 }
 
-// barsShown reports whether the scroll container id shows its bars to
-// the pointer: kept, preferred always visible by the desktop, hovered, or
-// with its thumb or the thumb of one inside it dragged.
+// barsShown reports whether the scroll container id currently pins its bars
+// visible: kept, preferred always visible by the desktop, with the pointer
+// hovering its edge track strip, or with its thumb (or one inside it) dragged.
+// Hovering the interior content area does not show overlay bars (macOS-style). (Posse)
 func (e *engine) barsShown(id nodeID, xe *nodeExt) bool {
-	if e.touch != nil && e.lastTouch {
-		// A finger shows its indicators as it moves the content.
-		return false
-	}
-	if b := xe.bars; b != nil {
-		if b.hide&barHideAll != 0 {
-			return false
-		}
-		if b.keep {
-			return true
-		}
-	}
-	if e.prefs.AlwaysShowScrollbars {
-		return true
-	}
-	return e.hovers(id) || e.barDrag.id != 0 && e.inside(e.barDrag.id, id)
+	return e.barsImmediate(id, xe) || e.barsPinned(id, xe)
 }
 
 // scrollbars paints the bars of the scroll container id, which paints at
 // box: on a touch screen, its thin indicators as alpha says while it
-// moves; elsewhere, its bars while they show or fade after scrolling.
+// moves; elsewhere, its bars with smooth fade-in and fade-out opacity.
 func (p *Painter) scrollbars(id nodeID, box Rect, xe *nodeExt, alpha float32) {
 	e := p.e
-	shown := e.barsShown(id, xe)
-	flash := float32(0)
-	if !shown && (e.touch == nil || !e.lastTouch) {
-		flash = e.barFlashAlpha(id)
-	}
-	if e.touch == nil && !shown && flash <= 0 {
+	vis := e.barAlpha(id, xe)
+	if e.touch == nil && vis <= 0 {
 		return
 	}
 	// Where fingers are, a mouse or a trackpad over it shows the bars too.
-	touch := e.touch != nil && !shown && flash <= 0
+	touch := e.touch != nil && vis <= 0
 	var shift Point
 	if p.layerOf != 0 || p.copying {
 		abs := e.absRect(id)
@@ -693,11 +675,11 @@ func (p *Painter) scrollbars(id nodeID, box Rect, xe *nodeExt, alpha float32) {
 		st.TrackWidth = st.ThumbWidth + 4
 		st.Thumb = st.Thumb.Alpha(alpha)
 		st.Hover, st.Active = st.Thumb, st.Thumb
-	case !shown && flash < 1:
-		st.Track = st.Track.Alpha(flash)
-		st.Thumb = st.Thumb.Alpha(flash)
-		st.Hover = st.Hover.Alpha(flash)
-		st.Active = st.Active.Alpha(flash)
+	case vis < 1:
+		st.Track = st.Track.Alpha(vis)
+		st.Thumb = st.Thumb.Alpha(vis)
+		st.Hover = st.Hover.Alpha(vis)
+		st.Active = st.Active.Alpha(vis)
 	}
 	if st.Track.A > 0 {
 		if g.vertical {
@@ -739,17 +721,27 @@ func (p *Painter) scrollbars(id nodeID, box Rect, xe *nodeExt, alpha float32) {
 	}
 }
 
-// barAt returns the scroll container in the chain from id whose shown bar
-// is at p, and which: 1 for the vertical one, 2 the horizontal; and its
-// geometry.
-func (e *engine) barAt(id nodeID, p Point) (nodeID, uint8, scrollGeometry) {
+// barHit finds the innermost overflowing scroll container (or ownBars widget)
+// in the chain from id whose scrollbar track strip contains p. When
+// revealedOnly is true, completely hidden overlay bars are skipped so clicks
+// pass through to content (or to an outer revealed bar). (Posse)
+func (e *engine) barHit(id nodeID, p Point, revealedOnly bool) (nodeID, uint8, scrollGeometry) {
+	if e.touch != nil && e.lastTouch {
+		return 0, 0, scrollGeometry{}
+	}
 	for a := id; a != 0; a = e.n(a).parent {
 		xe := e.ext[a]
 		if xe == nil || e.n(a).kind == kindGroup {
 			continue
 		}
+		if b := xe.bars; b != nil && b.hide&barHideAll != 0 {
+			continue
+		}
+		if revealedOnly && !e.barsImmediate(a, xe) && e.barOver != a && !e.barFadeActive(a) {
+			continue
+		}
 		ob, own := xe.widget.(ownBars)
-		if own && e.touch != nil && e.lastTouch || !own && (!e.overflowing(a) || !e.barsShown(a, xe)) {
+		if !own && !e.overflowing(a) {
 			continue
 		}
 		box, at := e.absRect(a), e.unpose(a, p)
@@ -772,21 +764,39 @@ func (e *engine) barAt(id nodeID, p Point) (nodeID, uint8, scrollGeometry) {
 	return 0, 0, scrollGeometry{}
 }
 
-// overBars follows the pointer at p over the bars of the scroll
-// containers it is in, which color the bar under it.
+// barTrackAt finds the innermost overflowing scroll container (or ownBars widget)
+// in the chain from id whose scrollbar track strip contains p, regardless of
+// whether the bar is currently visible — used by overBars to reveal overlay
+// bars when the pointer moves onto their edge strip. (Posse)
+func (e *engine) barTrackAt(id nodeID, p Point) (nodeID, uint8, scrollGeometry) {
+	return e.barHit(id, p, false)
+}
+
+// barAt returns the scroll container in the chain from id whose revealed bar
+// is at p, and which: 1 for the vertical one, 2 the horizontal; and its
+// geometry. Completely hidden overlay bars do not intercept clicks. (Posse)
+func (e *engine) barAt(id nodeID, p Point) (nodeID, uint8, scrollGeometry) {
+	return e.barHit(id, p, true)
+}
+
+// overBars follows the pointer at p over the scrollbar edge strips of the
+// scroll containers it is in, fading them in on entry and out on exit. (Posse)
 func (e *engine) overBars(p Point) {
 	id, axis := nodeID(0), uint8(0)
 	if e.under != 0 {
-		id, axis, _ = e.barAt(e.under, p)
+		id, axis, _ = e.barTrackAt(e.under, p)
 	}
 	if id == e.barOver && axis == e.barOverAxis {
 		return
 	}
-	if old := e.barOver; old != 0 && int(old) < len(e.nodes) && e.n(old).flags&flagRemoved == 0 {
-		e.mark(old, dirtyPaint)
-	}
+	old := e.barOver
 	e.barOver, e.barOverAxis = id, axis
-	if id != 0 {
+	if old != 0 && old != id {
+		e.barHoverChanged(old, false)
+	}
+	if id != 0 && id != old {
+		e.barHoverChanged(id, true)
+	} else if id != 0 {
 		e.mark(id, dirtyPaint)
 	}
 	e.updateCursor()
@@ -819,6 +829,7 @@ func (e *engine) barPress(p Point) bool {
 	case along >= tStart && along < tStart+tLen:
 		e.barDrag = barDrag{id: id, horizontal: !vertical, start: along, from: off,
 			travel: max(track-2*g.style.inset()-tLen, 0), reach: content - view}
+		e.barDragSnap(id)
 		if xe.motion != nil && xe.motion.tracks[propScroll] != nil {
 			// A scroll on its way stops.
 			xe.motion.tracks[propScroll] = nil
@@ -971,12 +982,4 @@ func (e *engine) overflowing(id nodeID) bool {
 	n := e.n(id)
 	sx, sy := e.style(id).scrolls()
 	return sx && xe.contentW > n.w+0.5 || sy && xe.contentH > n.h+0.5
-}
-
-// barsHover paints id anew as the pointer enters or leaves it, if it is a
-// scroll container showing its bars then.
-func (e *engine) barsHover(id nodeID) {
-	if e.overflowing(id) {
-		e.mark(id, dirtyPaint)
-	}
 }

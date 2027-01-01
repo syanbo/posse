@@ -76,8 +76,12 @@ func (ed *editor) dispatch(ev InputEvent) bool {
 		return ed.pointerMove(ev)
 	case InputPointerUp:
 		if ed.gesture.active || ed.scrollbar.active {
+			wasBar := ed.scrollbar.active
 			ed.gesture.active = false
 			ed.scrollbar.active = false
+			if wasBar {
+				ed.flashScrollbar()
+			}
 			ed.endGroup()
 			return true
 		}
@@ -436,6 +440,7 @@ func (ed *editor) columnSelect(x float32, y float64) {
 }
 
 func (ed *editor) pointerMove(ev InputEvent) bool {
+	prevIn := ed.pointerIn
 	ed.pointer, ed.pointerIn = ui.Point{X: ev.X, Y: ev.Y}, ev.X >= 0 && ev.Y >= 0 && ev.X < ed.r.W && ev.Y < ed.viewH
 	if ed.scrollbar.active {
 		ed.dragScrollbar(ev)
@@ -447,7 +452,7 @@ func (ed *editor) pointerMove(ev InputEvent) bool {
 	}
 	// Hovering: the region, which the cursor shows, a line's gutter, and
 	// resting on text for the hover.
-	changed := false
+	changed := ed.pointerIn != prevIn
 	if r := ed.regionAt(ev.X, ev.Y); r != ed.region {
 		ed.region = r
 		changed = true
@@ -515,8 +520,11 @@ func (ed *editor) wheel(ev InputEvent) bool {
 		after, _ := ed.sideways()
 		moved = moved || after != before
 	}
-	if moved && ed.gesture.active {
-		ed.dragTo(ed.toContent(ed.pointer.X, ed.pointer.Y))
+	if moved {
+		ed.flashScrollbar()
+		if ed.gesture.active {
+			ed.dragTo(ed.toContent(ed.pointer.X, ed.pointer.Y))
+		}
 	}
 	return moved
 }
@@ -617,6 +625,8 @@ func (ed *editor) scrollbarPress(ev InputEvent, horizontal bool) bool {
 		pos = ev.X
 	}
 	ed.scrollbar = scrollbarDrag{active: true, horizontal: horizontal}
+	ed.barFade.Snap(1)
+	ed.barAlpha = 1
 	if pos >= t0 && pos <= t0+n {
 		ed.scrollbar.grab = pos - t0
 	} else {

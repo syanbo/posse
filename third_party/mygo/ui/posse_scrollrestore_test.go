@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,18 +140,24 @@ func TestListTrackScrollDoesNotClobberExplicitScrollTo(t *testing.T) {
 	}
 }
 
-// TestOverlayScrollbarHoverAndScrollFlash 验证覆盖式滚动条默认隐藏：
-// 指针在容器外时隐藏，移入可滚动区域立即显示并支持拖拽，移出后隐藏；
-// 拖拽松手移出后短暂闪现并淡出。 (Posse)
+// TestOverlayScrollbarHoverAndScrollFlash 验证覆盖式滚动条（Mode B）默认隐藏：
+// 指针在容器外或内容区内部时隐藏且隐藏态点击穿透；移入边缘热区平滑淡入、离开淡出；
+// 滚轮与拖拽松手走淡入→静默停留（零每帧重绘）→淡出，支持 ReduceMotion 瞬切与 AlwaysShowScrollbars。 (Posse)
 func TestOverlayScrollbarHoverAndScrollFlash(t *testing.T) {
 	st := NewScrollState()
+	clicked := false
 	var sc Element
 	tt := NewTester(func() {
 		Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			sc = ScrollView().Style(s.Width(200), s.Height(s.Fill)).TrackScroll(st).Children(func() {
 				Column().Children(func() {
-					for range 40 {
-						Box().Style(s.Height(40))
+					for i := range 40 {
+						idx := i
+						Box().Style(s.Width(s.Fill), s.Height(40)).OnClick(func() {
+							if idx == 1 {
+								clicked = true
+							}
+						})
 					}
 				})
 			})
@@ -164,30 +172,47 @@ func TestOverlayScrollbarHoverAndScrollFlash(t *testing.T) {
 		t.Fatal("expected mounted ScrollView node")
 	}
 
-	// 1. 指针在可滚动区域外：滚动条隐藏。
+	// 1. 容器外与内容区内部均保持隐藏，隐藏态直接点击右边缘穿透到底层内容。
 	tt.MoveTo(Point{260, 200})
 	tt.Frame()
-	if tt.e.barsShown(id, xe) || tt.e.barFlashAlpha(id) > 0 {
-		t.Fatalf("expected scrollbar hidden outside scroll view, shown=%v flash=%v", tt.e.barsShown(id, xe), tt.e.barFlashAlpha(id))
-	}
-
-	// 2. 指针移入可滚动内容区：滚动条立即显示；移出后恢复隐藏。
 	tt.MoveTo(Point{100, 200})
 	tt.Frame()
-	if !tt.e.barsShown(id, xe) {
-		t.Fatal("expected scrollbar visible when hovering scrollable area")
+	if tt.e.barsShown(id, xe) || tt.e.barAlpha(id, xe) > 0 {
+		t.Fatalf("expected scrollbar hidden on interior hover, shown=%v alpha=%v", tt.e.barsShown(id, xe), tt.e.barAlpha(id, xe))
+	}
+	tt.e.pointerDown(Point{196, 60}, 0, 1, 0)
+	tt.e.pointerUp(Point{196, 60}, 0, false, 0)
+	tt.Frame()
+	if !clicked {
+		t.Fatal("expected click on hidden scrollbar strip to pass through")
 	}
 	tt.MoveTo(Point{260, 200})
-	tt.Frame()
-	if tt.e.barsShown(id, xe) {
-		t.Fatal("expected scrollbar hidden after leaving scrollable area")
+	tt.Advance(ScrollbarHoverFadeOut + 50*time.Millisecond)
+
+	// 2. 滚轮滚动：淡入期 barFading=true，静默停留期 barFading=false，淡出结束后清零无残留。
+	tt.Wheel(Point{100, 200}, 0, 120, false, 0)
+	tt.Advance(40 * time.Millisecond)
+	if a := tt.e.barAlpha(id, xe); a <= 0 || a >= 1 || !tt.e.barFading {
+		t.Fatalf("expected wheel fade-in, alpha=%v fading=%v", a, tt.e.barFading)
+	}
+	tt.Advance(160 * time.Millisecond)
+	if a := tt.e.barAlpha(id, xe); a < 0.99 || tt.e.barFading {
+		t.Fatalf("expected quiet hold with zero redraws, alpha=%v fading=%v", a, tt.e.barFading)
+	}
+	tt.Advance(barFlashHold + barFlashFade)
+	if tt.e.barAlpha(id, xe) != 0 || tt.e.barFading || len(tt.e.barFlashes) != 0 {
+		t.Fatalf("expected idle zero after wheel fade, alpha=%v fading=%v flashes=%d", tt.e.barAlpha(id, xe), tt.e.barFading, len(tt.e.barFlashes))
 	}
 
-	// 3. 移到右侧滚动条轨道可拖拽，拖拽后移出容器松手短暂闪现并淡出。
+	// 3. 移到右侧滚动条热区平滑淡入并支持拖拽，拖出松手停留再淡出。
 	tt.MoveTo(Point{196, 40})
-	tt.Frame()
-	if !tt.e.barsShown(id, xe) {
-		t.Fatal("expected scrollbar visible when hovering track strip")
+	tt.Advance(40 * time.Millisecond)
+	if a := tt.e.barAlpha(id, xe); a <= 0 || a >= 1 {
+		t.Fatalf("expected partial fade-in on track hover, got %v", a)
+	}
+	tt.Advance(ScrollbarFadeIn)
+	if !tt.e.barsShown(id, xe) || tt.e.barAlpha(id, xe) < 0.99 || tt.e.barFading {
+		t.Fatalf("expected settled hover alpha=1, shown=%v alpha=%v fading=%v", tt.e.barsShown(id, xe), tt.e.barAlpha(id, xe), tt.e.barFading)
 	}
 	before := st.PeekY()
 	tt.Press(Point{196, 40}, 0)
@@ -199,13 +224,100 @@ func TestOverlayScrollbarHoverAndScrollFlash(t *testing.T) {
 	tt.MoveTo(Point{260, 220})
 	tt.Release(Point{260, 220})
 	tt.Frame()
-	if tt.e.barFlashAlpha(id) < 0.99 {
-		t.Fatalf("expected brief flash after off-view drag release, got alpha=%v", tt.e.barFlashAlpha(id))
+	if tt.e.barAlpha(id, xe) < 0.99 {
+		t.Fatalf("expected full opacity hold after off-view drag release, got %v", tt.e.barAlpha(id, xe))
 	}
 	tt.Advance(barFlashHold + barFlashFade + 100*time.Millisecond)
+	if tt.e.barAlpha(id, xe) != 0 || len(tt.e.barFlashes) != 0 {
+		t.Fatalf("expected cleared after drag release fade, alpha=%v flashes=%d", tt.e.barAlpha(id, xe), len(tt.e.barFlashes))
+	}
+
+	// 4. ReduceMotion 瞬切；AlwaysShowScrollbars 静止态常驻 1.0。
+	tt.SetPreferences(Preferences{ReduceMotion: true})
 	tt.Frame()
-	if tt.e.barsShown(id, xe) || tt.e.barFlashAlpha(id) > 0 {
-		t.Fatalf("expected scrollbar hidden after drag release fade, shown=%v flash=%v", tt.e.barsShown(id, xe), tt.e.barFlashAlpha(id))
+	tt.MoveTo(Point{196, 100})
+	tt.Frame()
+	if tt.e.barAlpha(id, xe) != 1 || tt.e.barFading {
+		t.Fatalf("ReduceMotion edge hover: alpha=%v fading=%v", tt.e.barAlpha(id, xe), tt.e.barFading)
+	}
+	tt.MoveTo(Point{100, 100})
+	tt.Frame()
+	if tt.e.barAlpha(id, xe) != 0 || len(tt.e.barFlashes) != 0 {
+		t.Fatalf("ReduceMotion edge leave: alpha=%v flashes=%d", tt.e.barAlpha(id, xe), len(tt.e.barFlashes))
+	}
+	tt.SetPreferences(Preferences{AlwaysShowScrollbars: true})
+	tt.Frame()
+	if tt.e.barAlpha(id, xe) != 1 {
+		t.Fatalf("AlwaysShowScrollbars alpha = %v, want 1", tt.e.barAlpha(id, xe))
+	}
+}
+
+// TestScrollbarFadeCurveAndTextArea 验证 ScrollbarFade 缓动/中途反向/ReduceMotion 与 TextArea 覆盖式滚动条淡入淡出。 (Posse)
+func TestScrollbarFadeCurveAndTextArea(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var f ScrollbarFade
+	_, anim, _ := f.Sync(t0, true, false, false)
+	a60, anim60, _ := f.Sync(t0.Add(60*time.Millisecond), true, false, false)
+	if !anim || !anim60 || math.Abs(float64(a60-0.75)) > 0.01 {
+		t.Fatalf("EaseOutQuad 60ms = %v (anim=%v), want ~0.75", a60, anim60)
+	}
+	// 中途反向从 0.75 淡出不跳变，时长按剩余距离缩放为 150ms。
+	aRev, animRev, _ := f.Sync(t0.Add(60*time.Millisecond), false, false, false)
+	aEnd, animEnd, _ := f.Sync(t0.Add(215*time.Millisecond), false, false, false)
+	if math.Abs(float64(aRev-0.75)) > 0.01 || !animRev || aEnd != 0 || animEnd {
+		t.Fatalf("interrupted reversal: rev=%v/%v end=%v/%v", aRev, animRev, aEnd, animEnd)
+	}
+	// 悬停超过滚动停留期后再离开，走 HoverFadeOut(200ms)；ReduceMotion 单次定时后瞬切归零。
+	var fp, fr ScrollbarFade
+	fp.Flash(t0, false)
+	fp.Sync(t0.Add(ScrollbarFlashHold+100*time.Millisecond), true, false, false)
+	fp.Sync(t0.Add(ScrollbarFlashHold+100*time.Millisecond), false, false, false)
+	if fp.dur != ScrollbarHoverFadeOut {
+		t.Fatalf("leave after expired hold dur = %v, want %v", fp.dur, ScrollbarHoverFadeOut)
+	}
+	fr.Flash(t0, true)
+	a0, anim0, wake0 := fr.Sync(t0, false, false, true)
+	a1, anim1, _ := fr.Sync(t0.Add(ScrollbarFlashHold), false, false, true)
+	if a0 != 1 || anim0 || wake0 != ScrollbarFlashHold || a1 != 0 || anim1 {
+		t.Fatalf("ReduceMotion flash: start=(%v,%v,%v) end=(%v,%v)", a0, anim0, wake0, a1, anim1)
+	}
+
+	// TextArea：内容区悬停隐藏，边缘热区悬停与滚轮均平滑淡入淡出。
+	text := NewSignal(strings.Repeat("text area line\n", 60))
+	var ta Element
+	tt := NewTester(func() {
+		Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ta = TextArea(text).Style(s.Width(220), s.Height(180))
+			Box().Style(s.Grow(1), s.Height(s.Fill))
+		})
+	}, 320, 200)
+	tt.Frame()
+	tt.Frame()
+	id := ta.node()
+	xe := tt.e.ext[id]
+	tt.MoveTo(Point{100, 90})
+	tt.Frame()
+	if tt.e.barAlpha(id, xe) != 0 {
+		t.Fatalf("TextArea interior hover alpha = %v, want 0", tt.e.barAlpha(id, xe))
+	}
+	tt.MoveTo(Point{216, 90})
+	tt.Advance(40 * time.Millisecond)
+	if a := tt.e.barAlpha(id, xe); a <= 0 || a >= 1 {
+		t.Fatalf("TextArea edge hover mid fade-in = %v", a)
+	}
+	tt.MoveTo(Point{100, 90})
+	tt.Advance(ScrollbarHoverFadeOut + 40*time.Millisecond)
+	if tt.e.barAlpha(id, xe) != 0 {
+		t.Fatalf("TextArea alpha after edge leave = %v, want 0", tt.e.barAlpha(id, xe))
+	}
+	tt.Wheel(Point{100, 90}, 0, 120, false, 0)
+	tt.Advance(40 * time.Millisecond)
+	if a := tt.e.barAlpha(id, xe); a <= 0 || a >= 1 {
+		t.Fatalf("TextArea wheel fade-in = %v", a)
+	}
+	tt.Advance(ScrollbarFadeIn + ScrollbarFlashHold + ScrollbarFlashFadeOut)
+	if tt.e.barAlpha(id, xe) != 0 || len(tt.e.barFlashes) != 0 {
+		t.Fatalf("TextArea after wheel fade: alpha=%v flashes=%d", tt.e.barAlpha(id, xe), len(tt.e.barFlashes))
 	}
 }
 

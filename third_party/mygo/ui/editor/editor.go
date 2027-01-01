@@ -143,6 +143,9 @@ func (s *sharedScroll) setX(x float32) {
 		to := min(s.x, ed.maxScrollX())
 		if to != ed.scrollX || (s.x != before && !ed.o.noScrollbar) {
 			ed.scrollX = to
+			if s.x != before {
+				ed.flashScrollbar()
+			}
 			ed.update()
 		}
 	}
@@ -178,6 +181,8 @@ func (s *sharedScroll) scroll(y float64) {
 	if s.y != before {
 		for _, side := range s.eds {
 			side.reveal = revealNone
+			side.flashScrollbar()
+			side.update()
 		}
 	}
 }
@@ -382,6 +387,8 @@ type editor struct {
 	// its ends are equal.
 	link       [2]int
 	scrollbar  scrollbarDrag
+	barFade    ui.OverlayScrollbar
+	barAlpha   float32
 	frameNow   time.Time
 	needsBuild bool
 	// stale tells that an edit found the buffer edited since the editor

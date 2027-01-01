@@ -1325,11 +1325,12 @@ func (ed *editor) paintScrollbars(p *ui.Painter, r ui.Rect, f *frame) {
 	v := &ed.view
 	ct := ed.theme
 	vertical, horizontal := ed.scrollbars()
-	// The thumbs and the carets' marks show while the pointer is over the
-	// editor, or drags a thumb, as a scroll container's do, or always
-	// when kept (KeepScrollbars), looking the same; the marks of changes,
-	// matches and diagnostics always. NoScrollbarCarets draws no carets'.
-	shown := ed.pointerIn || ed.scrollbar.active || ed.o.keepScrollbars || p.Preferences().AlwaysShowScrollbars
+	// Posse: 编辑器覆盖式滚动条默认隐藏，仅在滚动、悬停滚动条边缘轨道、拖拽滑块或常驻模式下平滑淡入淡出；
+	// 轨道底色与 diff/查找/诊断标记保持常驻不受淡出影响。
+	alpha := ed.barAlpha
+	if ed.scrollbar.active || ed.o.keepScrollbars || p.Preferences().AlwaysShowScrollbars {
+		alpha = 1
+	}
 	if vertical {
 		width := ed.barWidth()
 		x := r.X + r.W - width
@@ -1395,24 +1396,24 @@ func (ed *editor) paintScrollbars(p *ui.Painter, r ui.Rect, f *frame) {
 			}
 			mark(h.top(v.text.LineOf(d.Start)), v.lineHeight, width-3, 3, ct.SeverityColor(d.Severity))
 		}
-		if !shown {
+		if alpha <= 0 {
 			return
 		}
 		// Carets.
 		if !ed.o.noScrollbarCarets && len(ed.sels) <= 100 {
 			for _, s := range ed.sels {
-				mark(h.top(v.text.LineOf(s.head)), 2, 0, width, ct.Text.Alpha(0.5))
+				mark(h.top(v.text.LineOf(s.head)), 2, 0, width, ct.Text.Alpha(0.5*alpha))
 			}
 		}
 		paintThumb(p, bar, scrollbarState{
 			Hovered:  ed.pointerIn && ed.region == regionVScroll,
 			Dragging: ed.scrollbar.active && !ed.scrollbar.horizontal,
-		})
+		}, alpha)
 	}
-	if horizontal && shown {
+	if horizontal && alpha > 0 {
 		paintThumb(p, ed.barIn(r, true), scrollbarState{
 			Hovered:  ed.pointerIn && ed.region == regionHScroll,
 			Dragging: ed.scrollbar.active && ed.scrollbar.horizontal,
-		})
+		}, alpha)
 	}
 }

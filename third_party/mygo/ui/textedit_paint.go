@@ -132,6 +132,7 @@ func (ed *textEdit) scrollXY(dx, dy float32) bool {
 		moved = true
 	}
 	if moved {
+		ed.e.flashBars(ed.id) // Posse: TextArea 滚动时经统一覆盖式滚动条状态机淡入停留再淡出
 		ed.e.mark(ed.id, dirtyPaint)
 	}
 	return moved
@@ -477,12 +478,32 @@ func (ed *textEdit) draw(p *Painter, r Rect) {
 	})
 	if ed.multi {
 		ed.forget(ed.top, last)
-		g := ed.ownBarGeometry(r)
-		if g.vertical {
-			p.Fill(g.v, p.Theme().Scrollbar, areaBarWidth/2)
-		}
-		if g.horizontal {
-			p.Fill(g.h, p.Theme().Scrollbar, areaBarWidth/2)
+		// Posse: TextArea 滚动条复用引擎统一的覆盖式淡入淡出状态机（默认隐藏，滚动或悬停边缘轨道时淡入）。
+		xe := ed.e.ext[ed.id]
+		if alpha := ed.e.barAlpha(ed.id, xe); alpha > 0 {
+			g := ed.ownBarGeometry(r)
+			st := ScrollbarStyle{}.Resolve(p.Theme())
+			d := ed.e.barDrag
+			if g.vertical {
+				c := st.Thumb
+				switch {
+				case d.id == ed.id && !d.horizontal:
+					c = st.Active
+				case ed.e.barOver == ed.id && ed.e.barOverAxis == 1:
+					c = st.Hover
+				}
+				p.Fill(g.v, c.Alpha(alpha), areaBarWidth/2)
+			}
+			if g.horizontal {
+				c := st.Thumb
+				switch {
+				case d.id == ed.id && d.horizontal:
+					c = st.Active
+				case ed.e.barOver == ed.id && ed.e.barOverAxis == 2:
+					c = st.Hover
+				}
+				p.Fill(g.h, c.Alpha(alpha), areaBarWidth/2)
+			}
 		}
 	}
 }

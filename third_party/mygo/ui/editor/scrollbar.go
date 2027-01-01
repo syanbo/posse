@@ -93,9 +93,9 @@ func paintTrack(p *ui.Painter, s scrollbar) {
 	}
 }
 
-// paintThumb paints the bar's thumb, widened while dragged.
-func paintThumb(p *ui.Painter, s scrollbar, st scrollbarState) {
-	if !s.Scrolls() {
+// paintThumb paints the bar's thumb with opacity alpha (0..1), widened while dragged. (Posse)
+func paintThumb(p *ui.Painter, s scrollbar, st scrollbarState, alpha float32) {
+	if !s.Scrolls() || alpha <= 0 {
 		return
 	}
 	c := s.Style.Thumb
@@ -104,6 +104,9 @@ func paintThumb(p *ui.Painter, s scrollbar, st scrollbarState) {
 		c = s.Style.Active
 	case st.Hovered:
 		c = s.Style.Hover
+	}
+	if alpha < 1 {
+		c = c.Alpha(alpha)
 	}
 	r := s.thumbRect()
 	if st.Dragging && s.Style.ThumbWidth+2 <= s.Style.TrackWidth {

@@ -18,21 +18,23 @@ type mdLiveCheckboxHit struct {
 	rect ui.Rect
 }
 
-// mdLiveWideTableHit 记录上一帧绘制的宽表格内容区与索引，供水平滚轮/触控板滑动横向滚动表格。
+// mdLiveWideTableHit 记录上一帧绘制的宽表格内容区、底部滚动条热区与索引，供水平滚轮/触控板滑动横向滚动与悬停淡入。
 type mdLiveWideTableHit struct {
 	tableIdx int
 	rect     ui.Rect
+	barRect  ui.Rect
 	maxX     float32
 }
 
 // mdLiveView 保存单个文件标签页的 Markdown 实时编辑视图状态。
 type mdLiveView struct {
-	lines      ui.TextLines
-	ref        ui.Element
-	ta         *ui.TextAreaElement
-	boxW       float32 // 缓存最近一次有效容器宽，切回标签首帧即对齐版心与滚动位置
-	checkboxes []mdLiveCheckboxHit
-	wideTables []mdLiveWideTableHit
+	lines         ui.TextLines
+	ref           ui.Element
+	ta            *ui.TextAreaElement
+	boxW          float32 // 缓存最近一次有效容器宽，切回标签首帧即对齐版心与滚动位置
+	checkboxes    []mdLiveCheckboxHit
+	wideTables    []mdLiveWideTableHit
+	hoverTableIdx int // 0 表示未悬停在任何宽表格底部滚动条区，>0 为 tableIdx+1
 	// 鼠标按下期间冻结展开状态，避免 PointerDown 瞬间展开语法把文字推偏、造成误选或丢失复选框命中区。
 	pressed   bool
 	idleFocus bool
@@ -98,7 +100,8 @@ type mdLiveTable struct {
 	cacheSize          float32
 	cacheDark          bool
 	cacheGen           uint64
-	scrollX            float32 // 宽表格横向滚动偏移
+	scrollX            float32             // 宽表格横向滚动偏移
+	barFade            ui.OverlayScrollbar // 宽表格底部横向滚动条淡入淡出控制器（由引擎 VSync 托管）
 }
 
 type mdLiveImage struct {
@@ -182,9 +185,19 @@ func (d *fileDoc) syncLiveFromEditor() {
 	}
 }
 
+func (doc *mdLiveDoc) detachTableBars() {
+	if doc == nil {
+		return
+	}
+	for i := range doc.tables {
+		doc.tables[i].barFade.Detach()
+	}
+}
+
 // resetLiveFromEditor 在磁盘加载/重载重置 editor.Buffer 后强制对齐 liveBuf，
 // 防止旧的未同步 liveBuf 版本反向覆盖磁盘新内容。
 func (d *fileDoc) resetLiveFromEditor() {
+	d.liveDoc.detachTableBars()
 	if d.ed.Buffer == nil {
 		d.liveBuf, d.liveDoc = nil, nil
 		return
@@ -255,6 +268,7 @@ func (d *fileDoc) ensureLiveDoc() *mdLiveDoc {
 	if d.liveDoc != nil && d.liveDocVer == ver {
 		return d.liveDoc
 	}
+	d.liveDoc.detachTableBars()
 	d.liveDoc = parseMDLiveDoc(d.liveBuf.String())
 	d.liveDocVer = ver
 	return d.liveDoc

@@ -887,6 +887,10 @@ func (e *engine) stopTimers() {
 	}
 	e.timers = nil
 	e.barFlashes = nil
+	for _, b := range e.overlayBars {
+		b.active = false
+	}
+	e.overlayBars = nil
 	e.barFlashStop = nil
 	e.barFading = false
 }

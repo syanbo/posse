@@ -783,29 +783,18 @@ func (e *engine) hitUnder(p Point) (hit, under nodeID) {
 	return h, h
 }
 
-// setUnder moves what the pointer is over, for the scroll bars, to id:
-// the scroll containers it entered or left paint anew. Those holding both
-// the old node and the new one keep the pointer, and their bars as they
-// are: moving between the controls of an overflowing container draws no
-// frame for it.
+// setUnder moves what the pointer is over, for scroll bar edge-strip hit
+// testing, to id. In overlay scroll-only/edge-hover mode (Posse), crossing
+// content interiors does not repaint scroll containers; leaving all containers
+// (id == 0) clears any edge-hovered bar so it fades out smoothly.
 func (e *engine) setUnder(id nodeID) {
 	if id == e.under {
 		return
 	}
-	old := e.under
-	for _, c := range [2][2]nodeID{{old, id}, {id, old}} {
-		for a := c[0]; a != 0; a = e.n(a).parent {
-			if e.n(a).flags&flagRemoved != 0 {
-				break
-			}
-			if c[1] != 0 && e.n(c[1]).flags&flagRemoved == 0 && e.within(c[1], a) {
-				// a and every ancestor of it hold both.
-				break
-			}
-			e.barsHover(a)
-		}
-	}
 	e.under = id
+	if id == 0 && e.barOver != 0 {
+		e.overBars(e.pointer)
+	}
 }
 
 // pointerTracker is a widget that follows the pointer over its element,

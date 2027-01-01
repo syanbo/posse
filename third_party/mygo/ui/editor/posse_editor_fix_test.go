@@ -1,7 +1,10 @@
 package editor
 
 import (
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -257,5 +260,101 @@ func TestPosseEditorIMEUndoReadOnlyAndEmptyStack(t *testing.T) {
 	tt.Frame()
 	if _, ok := st.ed.MarkedRange(); ok {
 		t.Fatal("undo on empty stack did not clear active IME marked range")
+	}
+}
+
+// TestPosseEditorAndDiffScrollbarFade 验证编辑器与并排 Diff 覆盖式滚动条 Mode B 淡入淡出、拖拽、ReduceMotion 与卸载清理。 (Posse)
+func TestPosseEditorAndDiffScrollbarFade(t *testing.T) {
+	var oldSB, newSB strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&oldSB, "line %03d: %s\n", i, strings.Repeat("abcdef ", 16))
+		if i%10 == 0 {
+			fmt.Fprintf(&newSB, "changed %03d: %s\n", i, strings.Repeat("abcdef ", 16))
+		} else {
+			fmt.Fprintf(&newSB, "line %03d: %s\n", i, strings.Repeat("abcdef ", 16))
+		}
+	}
+	st := State{Buffer: NewBuffer(oldSB.String())}
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			View(&st).Style(s.Width(320), s.Height(200))
+			ui.Box().Style(s.Grow(1), s.Height(s.Fill))
+		})
+	}, 420, 220)
+	tt.Frame()
+	tt.Frame()
+	ed := &st.ed
+
+	// 内容区悬停隐藏，轨道热区悬停淡入、离开淡出并注销引擎动画。
+	tt.MoveTo(ui.Point{X: 140, Y: 100})
+	tt.Frame()
+	if ed.barAlpha != 0 || ed.barFade.Active() {
+		t.Fatalf("interior hover: alpha=%v active=%v", ed.barAlpha, ed.barFade.Active())
+	}
+	tt.MoveTo(ui.Point{X: 315, Y: 100})
+	tt.Advance(40 * time.Millisecond)
+	if ed.region != regionVScroll || ed.barAlpha <= 0 || ed.barAlpha >= 1 {
+		t.Fatalf("track hover fade-in: region=%v alpha=%v", ed.region, ed.barAlpha)
+	}
+	tt.Advance(ui.ScrollbarFadeIn)
+	if ed.barAlpha < 0.99 || ed.barFade.Active() {
+		t.Fatalf("track hover settled: alpha=%v active=%v", ed.barAlpha, ed.barFade.Active())
+	}
+	tt.MoveTo(ui.Point{X: 140, Y: 100})
+	tt.Advance(ui.ScrollbarHoverFadeOut + 40*time.Millisecond)
+	if ed.barAlpha != 0 || ed.barFade.Active() {
+		t.Fatalf("track leave settled: alpha=%v active=%v", ed.barAlpha, ed.barFade.Active())
+	}
+
+	// 滚轮淡入停留淡出；拖拽立即置 1.0 且松手停留淡出；ReduceMotion 单帧瞬切。
+	tt.Wheel(ui.Point{X: 140, Y: 100}, 0, 120, false, 0)
+	tt.Advance(40 * time.Millisecond)
+	if ed.barAlpha <= 0 || ed.barAlpha >= 1 {
+		t.Fatalf("wheel fade-in: alpha=%v", ed.barAlpha)
+	}
+	tt.Advance(ui.ScrollbarFadeIn + ui.ScrollbarFlashHold + ui.ScrollbarFlashFadeOut + 50*time.Millisecond)
+	if ed.barAlpha != 0 || ed.barFade.Active() {
+		t.Fatalf("wheel fade-out: alpha=%v active=%v", ed.barAlpha, ed.barFade.Active())
+	}
+	tt.MoveTo(ui.Point{X: 315, Y: 40})
+	tt.Frame()
+	tt.Press(ui.Point{X: 315, Y: 40}, 0)
+	tt.MoveTo(ui.Point{X: 315, Y: 120})
+	tt.Frame()
+	if !ed.scrollbar.active || ed.barAlpha < 0.99 {
+		t.Fatalf("drag snap: active=%v alpha=%v", ed.scrollbar.active, ed.barAlpha)
+	}
+	tt.MoveTo(ui.Point{X: 380, Y: 120})
+	tt.Release(ui.Point{X: 380, Y: 120})
+	tt.Advance(ui.ScrollbarFlashHold + ui.ScrollbarFlashFadeOut + 50*time.Millisecond)
+	if ed.barAlpha != 0 || ed.barFade.Active() {
+		t.Fatalf("drag release fade-out: alpha=%v active=%v", ed.barAlpha, ed.barFade.Active())
+	}
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: 315, Y: 100})
+	tt.Frame()
+	if ed.barAlpha != 1 || ed.barFade.Active() {
+		t.Fatalf("ReduceMotion hover: alpha=%v active=%v", ed.barAlpha, ed.barFade.Active())
+	}
+
+	// 并排 Diff：滚轮滚左侧带动右侧滚动条淡入，中途卸载清理引擎注册且零 Untracked 读取。
+	d := DiffState{Layout: DiffSplit, Old: NewBuffer(oldSB.String()), New: NewBuffer(newSB.String())}
+	show := ui.NewSignal(true)
+	ttDiff := ui.NewTester(func() {
+		ui.Show(show, func() { DiffView(&d).Style(s.Size(s.Fill, s.Fill)) })
+	}, 640, 260)
+	ttDiff.Frame()
+	ttDiff.Frame()
+	right := d.viewerOf(DiffNew)
+	ttDiff.Wheel(ui.Point{X: 120, Y: 120}, 0, 140, false, 0)
+	ttDiff.Advance(40 * time.Millisecond)
+	if right.barAlpha <= 0 || right.barAlpha >= 1 {
+		t.Fatalf("split diff sync fade-in: alpha=%v", right.barAlpha)
+	}
+	show.Set(false)
+	ttDiff.Frame()
+	if right.barFade.Active() || len(tt.Untracked()) != 0 || len(ttDiff.Untracked()) != 0 {
+		t.Fatalf("detach/untracked: active=%v u1=%v u2=%v", right.barFade.Active(), tt.Untracked(), ttDiff.Untracked())
 	}
 }

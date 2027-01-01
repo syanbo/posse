@@ -207,6 +207,7 @@ func (t *Terminal) viewOf(c *ui.Context) *view {
 	v.stopTimers()
 	v.resetPointer()
 	v.c = c
+	v.barFade.Attach(c, v.refresh)
 	v.posts.Store(c)
 	v.rows0 = ui.NewSignal(0)
 	v.rowEls = v.rowEls[:0]
@@ -351,12 +352,11 @@ type view struct {
 	// shows after a second if it does not end.
 	heldAt time.Time
 	// The timers the view waits on: the cursor's blink, a synchronized
-	// update's second, the autoscroll's tick, the search's next step and
-	// the overlay scroll bar's fade.
-	blinkTimer, holdTimer, tickTimer, searchTimer, barFlashTimer func()
-	// Posse: 终端滚动条仅在滚动后短暂闪现并在停留后淡出。
-	barFlashUntil time.Time
-	barAlpha      float32
+	// update's second, the autoscroll's tick and the search's next step.
+	blinkTimer, holdTimer, tickTimer, searchTimer func()
+	// Posse: 终端覆盖式滚动条复用引擎托管的 ui.OverlayScrollbar（走 VSync 帧循环与共享停留定时器）。
+	barFade  ui.OverlayScrollbar
+	barAlpha float32
 	// selecting tells that the primary button selects; reporting that a
 	// press went to the program, which gets the release too.
 	selecting, reporting bool
@@ -456,7 +456,8 @@ func (v *view) resetPointer() {
 	v.reporting = false
 	v.linkDown = nil
 	v.inView, v.overBar, v.barHover = false, false, false
-	v.barFlashUntil, v.barAlpha = time.Time{}, 0
+	v.barFade.Snap(0)
+	v.barAlpha = 0
 	v.shownHover = linkSpan{}
 	v.t.mu.Lock()
 	v.setHover("", false, linkSpan{})
@@ -465,12 +466,13 @@ func (v *view) resetPointer() {
 
 // stopTimers stops what the view waits on.
 func (v *view) stopTimers() {
-	for _, stop := range []*func(){&v.blinkTimer, &v.holdTimer, &v.tickTimer, &v.searchTimer, &v.barFlashTimer} {
+	for _, stop := range []*func(){&v.blinkTimer, &v.holdTimer, &v.tickTimer, &v.searchTimer} {
 		if *stop != nil {
 			(*stop)()
 			*stop = nil
 		}
 	}
+	v.barFade.Detach()
 }
 
 // after has the view refresh after d, once: in the timer *slot, which a
@@ -524,14 +526,12 @@ func (v *view) hovered(in bool) {
 
 // Posse: 与 ui/scrollbar_flash.go 保持一致的覆盖式滚动条停留与淡出时长。
 const (
-	barFlashHold = 700 * time.Millisecond
-	barFlashFade = 250 * time.Millisecond
+	barFlashHold = ui.ScrollbarFlashHold
+	barFlashFade = ui.ScrollbarFlashFadeOut
 )
 
-// flashScrollbar 在滚动终端回滚区后短暂显示覆盖式滚动条。 (Posse)
-func (v *view) flashScrollbar() {
-	v.barFlashUntil = v.now().Add(barFlashHold)
-}
+// flashScrollbar 在滚动终端回滚区后短暂显示覆盖式滚动条并平滑淡入淡出。 (Posse)
+func (v *view) flashScrollbar() { v.barFade.Flash() }
 
 // paintRoot paints the background and the padding, and notices a new
 // size, scale or theme, which the grid follows in a refresh.
@@ -864,33 +864,9 @@ func (v *view) update(now time.Time, all bool) {
 		v.shownImages = append(v.shownImages[:0], v.images...)
 		v.shownVirtual = nv
 	}
-	// Posse: 终端滚动条默认隐藏；指针移入终端区域、拖拽滑块或系统设为始终显示时可见，
-	// 区域外触发滚动或松手离开后短暂停留并淡出。
-	var prefs ui.Preferences
-	if v.c != nil {
-		prefs = v.c.Preferences()
-	}
-	barShown := v.inView || v.barHeld || prefs.AlwaysShowScrollbars
-	v.barAlpha = 0
-	if barShown {
-		v.barAlpha = 1
-		v.cancel(&v.barFlashTimer)
-	} else if !v.barFlashUntil.IsZero() && v.scrollbar.Total > v.scrollbar.Len {
-		switch {
-		case now.Before(v.barFlashUntil):
-			v.barAlpha = 1
-			v.after(&v.barFlashTimer, v.barFlashUntil.Sub(now))
-		case !prefs.ReduceMotion && now.Before(v.barFlashUntil.Add(barFlashFade)):
-			v.barAlpha = max(0, 1-float32(now.Sub(v.barFlashUntil))/float32(barFlashFade))
-			v.after(&v.barFlashTimer, 16*time.Millisecond)
-		default:
-			v.barFlashUntil = time.Time{}
-			v.cancel(&v.barFlashTimer)
-		}
-	} else {
-		v.barFlashUntil = time.Time{}
-		v.cancel(&v.barFlashTimer)
-	}
+	// Posse: 终端覆盖式滚动条交由 ui.OverlayScrollbar 托管（默认隐藏，滚动或悬停右边缘热区时走 VSync 平滑淡入淡出）。
+	v.barAlpha = v.barFade.Sync(v.scrollbar.Total > v.scrollbar.Len, v.barHover, v.barHeld)
+	barShown := v.barHeld || v.barHover || v.barAlpha >= 1
 	ol := overlayLook{
 		preedit: v.preedit, caret: v.preeditCaret, cursor: [2]int{v.cursor.X, v.cursor.Y}, bar: v.scrollbar,
 		show: barShown, hovered: v.barHover, dragging: v.barHeld, barAlpha: uint8(v.barAlpha*255 + 0.5),
@@ -2267,6 +2243,8 @@ func (v *view) scrollbarEvent(ev ptrEvent) bool {
 			v.barGrab = ev.y - y
 		}
 		v.barHeld = true
+		v.barFade.Snap(1)
+		v.barAlpha = 1
 		v.dragScrollbar(ev.y)
 	default:
 		return false

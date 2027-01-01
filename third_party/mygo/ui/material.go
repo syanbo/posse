@@ -153,7 +153,7 @@ func (e *engine) setPreferences(pr Preferences) {
 	}
 	if pr != e.prefs {
 		e.prefs = pr
-		if pr.AlwaysShowScrollbars && len(e.barFlashes) > 0 {
+		if pr.AlwaysShowScrollbars && (len(e.barFlashes) > 0 || len(e.overlayBars) > 0) {
 			e.clearBarFlash(0)
 		}
 		e.markAll(dirtyPaint)

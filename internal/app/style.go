@@ -3522,3 +3522,8 @@ func ctxSegmentedBar(t *ui.Theme, p palette, segs []ctxBarSeg, total int) ui.Ele
 		})
 	})
 }
+
+// tableScrollbarThumb 返回宽表格自定义底部横向滚动条滑块在当前淡入淡出透明度下的填充色。
+func tableScrollbarThumb(p palette, opacity float32) style.Color {
+	return p.faint.Alpha(opacity)
+}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -1811,4 +1812,92 @@ func absDiffU8(a, b uint8) int {
 		return -d
 	}
 	return d
+}
+
+func TestMDLiveWideTableScrollbarFade(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "WIDE.md")
+	header := "| Col1 | Col2 | Col3 | Col4 | Col5 | Col6 | Col7 | Col8 | Col9 | Col10 |\n"
+	sep := "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+	row := "| alpha-wide-cell | beta-wide-cell | gamma-wide-cell | delta-wide-cell | epsilon-wide-cell | zeta-wide-cell | eta-wide-cell | theta-wide-cell | iota-wide-cell | kappa-wide-cell |\n"
+	if err := os.WriteFile(mdPath, []byte("# 宽表格\n\n顶部正文行。\n\n"+header+sep+strings.Repeat(row, 3)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	tt := newTester(func() { a.build() }, 960, 720)
+	v := a.filesFor(w)
+	until(t, tt, "md loaded", func() bool { return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil })
+	d := v.cur
+	d.preview, d.mdReadOnly = true, false
+	a.markDirty()
+	until(t, tt, "wide table laid out", func() bool { return len(d.mdLive.wideTables) > 0 && d.mdLive.ref.Bounds().W > 0 })
+
+	lv := &d.mdLive
+	hit := lv.wideTables[0]
+	tbl := &d.ensureLiveDoc().tables[hit.tableIdx]
+	taRect := lv.ref.Bounds()
+	ox, oy, _ := lv.lines.ContentOrigin()
+	toScreen := func(cx, cy float32) ui.Point {
+		return ui.Point{X: taRect.X + ox + cx, Y: taRect.Y + oy - lv.lines.Scroll() + cy}
+	}
+	tableCenter := toScreen(hit.rect.X+hit.rect.W/2, hit.rect.Y+16)
+	barCenter := toScreen(hit.barRect.X+hit.barRect.W/2, hit.barRect.Y+hit.barRect.H/2)
+
+	// 1. 悬停表格内部隐藏；悬停底部滚动条热区淡入、离开淡出并注销引擎动画。
+	tt.MoveTo(tableCenter)
+	tt.Frame()
+	if tbl.barFade.Opacity() != 0 || lv.hoverTableIdx != 0 {
+		t.Fatalf("interior hover: idx=%d opacity=%v", lv.hoverTableIdx, tbl.barFade.Opacity())
+	}
+	tt.MoveTo(barCenter)
+	tt.Advance(40 * time.Millisecond)
+	if a := tbl.barFade.Opacity(); a <= 0 || a >= 1 {
+		t.Fatalf("bar hover fade-in: opacity=%v", a)
+	}
+	tt.MoveTo(tableCenter)
+	tt.Advance(ui.ScrollbarHoverFadeOut + 40*time.Millisecond)
+	if tbl.barFade.Opacity() != 0 || tbl.barFade.Active() {
+		t.Fatalf("bar leave settled: opacity=%v active=%v", tbl.barFade.Opacity(), tbl.barFade.Active())
+	}
+
+	// 2. 横向滚轮淡入停留淡出；ReduceMotion 单帧瞬切；卸载注销引擎且零 Untracked 读取。
+	tt.Wheel(tableCenter, 80, 0, false, 0)
+	tt.Advance(40 * time.Millisecond)
+	if tbl.scrollX <= 0 || tbl.barFade.Opacity() <= 0 {
+		t.Fatalf("horizontal wheel: scrollX=%v opacity=%v", tbl.scrollX, tbl.barFade.Opacity())
+	}
+	tt.Advance(ui.ScrollbarFadeIn + ui.ScrollbarFlashHold + ui.ScrollbarFlashFadeOut + 50*time.Millisecond)
+	if tbl.barFade.Opacity() != 0 || tbl.barFade.Active() {
+		t.Fatalf("wheel fade-out: opacity=%v active=%v", tbl.barFade.Opacity(), tbl.barFade.Active())
+	}
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	tt.MoveTo(barCenter)
+	tt.Frame()
+	if tbl.barFade.Opacity() != 1 || tbl.barFade.Active() {
+		t.Fatalf("ReduceMotion bar hover: opacity=%v active=%v", tbl.barFade.Opacity(), tbl.barFade.Active())
+	}
+	tt.SetPreferences(ui.Preferences{})
+	tt.MoveTo(tableCenter)
+	tt.Frame()
+	tt.MoveTo(barCenter)
+	tt.Frame()
+	d.mdReadOnly = true
+	a.markDirty()
+	tt.Frame()
+	if tbl.barFade.Active() || lv.hoverTableIdx != 0 {
+		t.Fatalf("unmount cleanup: active=%v hoverIdx=%d", tbl.barFade.Active(), lv.hoverTableIdx)
+	}
+	for _, loc := range tt.Untracked() {
+		base := filepath.Base(loc)
+		if strings.Contains(base, "mdlive") || strings.Contains(base, "scrollbar") {
+			t.Fatalf("unexpected untracked read: %s", loc)
+		}
+	}
 }

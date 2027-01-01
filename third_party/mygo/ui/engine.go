@@ -157,9 +157,10 @@ type engine struct {
 	barOver     nodeID
 	barOverAxis uint8
 	// barFlashes are overlay scroll bars held visible briefly after
-	// scrolling; barFlashStop cancels their shared hold timer, and
-	// barFading tells whether any is actively fading out.
+	// scrolling; overlayBars are custom scrollable surfaces (editor,
+	// terminal, wide tables) sharing the same VSync loop and hold timer.
 	barFlashes       []barFlash
+	overlayBars      []*OverlayScrollbar
 	barFlashStop     func()
 	barFading        bool
 	suppressBarFlash bool // Posse: TrackScroll 跨重建静默恢复位置时不闪现覆盖式滚动条
@@ -1076,7 +1077,7 @@ func (e *engine) frame(now time.Time) {
 	if len(e.wheels) > 0 {
 		e.glideWheels(now)
 	}
-	if len(e.barFlashes) > 0 {
+	if len(e.barFlashes) > 0 || len(e.overlayBars) > 0 {
 		e.tickBarFlashes(now)
 	}
 	if e.moves() {

@@ -10,9 +10,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestTerminalScrollbarHoverAndScrollFlash 验证终端滚动条默认隐藏，
-// 仅收到新输出不常驻；鼠标移入终端区域时显示、移出隐藏；
-// 拖拽松手离开或在区域外触发滚动后短暂闪现并淡出。 (Posse)
+// TestTerminalScrollbarHoverAndScrollFlash 验证终端覆盖式滚动条（Mode B）：
+// 被动输出与悬停内容区隐藏；右边缘热区悬停平滑淡入/离开淡出；滚轮与拖出松手淡入→停留→淡出；
+// 支持 ReduceMotion 瞬切与 AlwaysShowScrollbars 常驻。 (Posse)
 func TestTerminalScrollbarHoverAndScrollFlash(t *testing.T) {
 	if err := Load(); err != nil {
 		t.Skip(err)
@@ -31,7 +31,6 @@ func TestTerminalScrollbarHoverAndScrollFlash(t *testing.T) {
 	}, 400, 200)
 	tt.Frame()
 
-	// 写入足够多的行形成回滚区，普通输出不应让滚动条在未悬停时常驻或闪现。
 	var sb strings.Builder
 	for i := range 80 {
 		fmt.Fprintf(&sb, "line %03d\r\n", i)
@@ -41,73 +40,72 @@ func TestTerminalScrollbarHoverAndScrollFlash(t *testing.T) {
 	tt.Frame()
 
 	v := term.v
-	if v == nil {
-		t.Fatal("expected mounted terminal view")
-	}
-	if v.scrollbar.Total <= v.scrollbar.Len {
-		t.Fatalf("expected scrollback overflow, got total=%d len=%d", v.scrollbar.Total, v.scrollbar.Len)
+	if v == nil || v.scrollbar.Total <= v.scrollbar.Len {
+		t.Fatalf("expected mounted terminal with scrollback, v=%v", v)
 	}
 
-	// 1. 指针停留在终端区域外：滚动条保持隐藏。
+	// 1. 区域外与内容区内部均保持隐藏。
 	tt.MoveTo(ui.Point{X: 350, Y: 100})
 	tt.Frame()
-	tt.Frame()
-	if v.inView || v.barAlpha != 0 {
-		t.Fatalf("expected hidden scrollbar outside terminal, got inView=%v barAlpha=%v", v.inView, v.barAlpha)
-	}
-
-	// 2. 指针移入终端内容区：滚动条立即显现；移出后隐藏。
 	tt.MoveTo(ui.Point{X: 120, Y: 100})
 	tt.Frame()
-	tt.Frame()
-	if !v.inView || v.barAlpha < 0.99 {
-		t.Fatalf("expected scrollbar visible when hovering terminal, got inView=%v barAlpha=%v", v.inView, v.barAlpha)
-	}
-	tt.MoveTo(ui.Point{X: 350, Y: 100})
-	tt.Frame()
-	tt.Frame()
-	if v.inView || v.barAlpha != 0 {
-		t.Fatalf("expected scrollbar hidden after leaving terminal, got inView=%v barAlpha=%v", v.inView, v.barAlpha)
+	if !v.inView || v.barHover || v.barAlpha != 0 {
+		t.Fatalf("interior hover: inView=%v barHover=%v alpha=%v", v.inView, v.barHover, v.barAlpha)
 	}
 
-	// 3. 滚轮滚动后移出终端：滚动条短暂闪现，停留+淡出后隐藏。
+	// 2. 右边缘热区淡入并稳态注销，回内容区后淡出归零。
+	tt.MoveTo(ui.Point{X: 296, Y: 100})
+	tt.Advance(40 * time.Millisecond)
+	if !v.barHover || v.barAlpha <= 0 || v.barAlpha >= 1 {
+		t.Fatalf("right strip fade-in: barHover=%v alpha=%v", v.barHover, v.barAlpha)
+	}
+	tt.Advance(ui.ScrollbarFadeIn)
+	if v.barAlpha < 0.99 || v.barFade.Active() {
+		t.Fatalf("right strip settled: alpha=%v active=%v", v.barAlpha, v.barFade.Active())
+	}
+	tt.MoveTo(ui.Point{X: 120, Y: 100})
+	tt.Advance(ui.ScrollbarHoverFadeOut + 40*time.Millisecond)
+	if v.barAlpha != 0 || v.barFade.Active() {
+		t.Fatalf("leave right strip: alpha=%v active=%v", v.barAlpha, v.barFade.Active())
+	}
+
+	// 3. 滚轮与拖拽松手淡入→停留→淡出。
 	tt.Wheel(ui.Point{X: 120, Y: 100}, 0, -120, false, 0)
-	tt.MoveTo(ui.Point{X: 350, Y: 100})
-	tt.Frame()
-	tt.Frame()
-	if v.barAlpha < 0.99 {
-		t.Fatalf("expected scrollbar flash after wheel scroll and leave, got barAlpha=%v", v.barAlpha)
+	tt.Advance(40 * time.Millisecond)
+	if v.barAlpha <= 0 || v.barAlpha >= 1 {
+		t.Fatalf("wheel fade-in: alpha=%v", v.barAlpha)
 	}
-	tt.Advance(barFlashHold + barFlashFade + 100*time.Millisecond)
-	tt.Frame()
-	tt.Frame()
-	if v.barAlpha != 0 {
-		t.Fatalf("expected scrollbar hidden after flash fade, got barAlpha=%v", v.barAlpha)
+	tt.Advance(ui.ScrollbarFadeIn + barFlashHold + barFlashFade + 100*time.Millisecond)
+	if v.barAlpha != 0 || v.barFade.Active() {
+		t.Fatalf("wheel fade-out: alpha=%v active=%v", v.barAlpha, v.barFade.Active())
 	}
-
-	// 4. 拖拽滑块期间保持显示，拖出终端松手后短暂闪现并淡出。
 	tt.MoveTo(ui.Point{X: 296, Y: 100})
 	tt.Frame()
-	if !v.barHover || v.barAlpha < 0.99 {
-		t.Fatalf("expected scrollbar track hover visible, got barHover=%v barAlpha=%v", v.barHover, v.barAlpha)
-	}
 	tt.Press(ui.Point{X: 296, Y: 100}, 0)
 	tt.MoveTo(ui.Point{X: 296, Y: 140})
 	tt.Frame()
 	if !v.barHeld || v.barAlpha < 0.99 {
-		t.Fatalf("expected scrollbar visible while dragging, got barHeld=%v barAlpha=%v", v.barHeld, v.barAlpha)
+		t.Fatalf("drag snap: barHeld=%v alpha=%v", v.barHeld, v.barAlpha)
 	}
 	tt.MoveTo(ui.Point{X: 350, Y: 140})
 	tt.Release(ui.Point{X: 350, Y: 140})
-	tt.Frame()
-	tt.Frame()
-	if v.barAlpha < 0.99 {
-		t.Fatalf("expected brief flash after off-view drag release, got barAlpha=%v", v.barAlpha)
-	}
 	tt.Advance(barFlashHold + barFlashFade + 100*time.Millisecond)
+	if v.barAlpha != 0 || v.barFade.Active() {
+		t.Fatalf("drag release fade-out: alpha=%v active=%v", v.barAlpha, v.barFade.Active())
+	}
+
+	// 4. ReduceMotion 瞬切；AlwaysShowScrollbars 常驻 1.0。
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
+	tt.MoveTo(ui.Point{X: 296, Y: 100})
 	tt.Frame()
-	if v.barAlpha != 0 {
-		t.Fatalf("expected scrollbar hidden after drag release fade, got barAlpha=%v", v.barAlpha)
+	if v.barAlpha != 1 || v.barFade.Active() {
+		t.Fatalf("ReduceMotion hover: alpha=%v active=%v", v.barAlpha, v.barFade.Active())
+	}
+	tt.SetPreferences(ui.Preferences{AlwaysShowScrollbars: true})
+	tt.MoveTo(ui.Point{X: 350, Y: 100})
+	tt.Frame()
+	if v.barAlpha != 1 {
+		t.Fatalf("AlwaysShowScrollbars alpha = %v, want 1", v.barAlpha)
 	}
 }

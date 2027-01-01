@@ -507,7 +507,11 @@ func (ed *editor) paragraph(off, dir int) int {
 
 // scrollBy scrolls by dy DIPs, down for positive.
 func (ed *editor) scrollBy(dy float64) {
+	before := ed.scrollY
 	ed.setScroll(ed.scrollY + dy)
+	if ed.scrollY != before {
+		ed.flashScrollbar()
+	}
 }
 
 // direction is -1 going back, up or left, and 1 the other way.
