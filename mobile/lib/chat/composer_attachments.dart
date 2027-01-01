@@ -27,6 +27,11 @@ class ComposerAttachment {
     this.sizeBytes,
     this.isImage = false,
     this.refNumber,
+    this.queueHandle,
+    this.queueImageRef,
+    this.recalledToken,
+    this.recalledAttachmentId,
+    this.loadThumb,
   });
 
   /// 去掉系统临时前缀后的短文件名；剪贴板图片可为空，展示时回退本地化「图片」。
@@ -47,7 +52,31 @@ class ComposerAttachment {
   /// 单次草稿周期内的稳定引用编号（删掉前序附件时不重排，避免正文里的 `#2` 错位）。
   final int? refNumber;
 
-  bool get hasImagePreview => isImage && bytes != null && bytes!.isNotEmpty;
+  /// 活跃会话从预发送队列召回的 HMAC 附件句柄（含图片与非图片），免重传直接透传 `session.chat.queue.enqueue`。
+  final String? queueHandle;
+
+  /// 活跃会话召回图片缩略图预览句柄（经 `session.chat.image` 拉取）。
+  final String? queueImageRef;
+
+  /// 讨论预发送队列召回的 24h 租约令牌与附件 ID，免重传直接透传 `recalledAttachments`。
+  final String? recalledToken;
+  final String? recalledAttachmentId;
+
+  /// 召回图片在内存中尚无原图字节时的按需缩略图拉取器。
+  final Future<Uint8List?> Function()? loadThumb;
+
+  bool get isRecalledQueue =>
+      (queueHandle != null && queueHandle!.isNotEmpty) ||
+      (queueImageRef != null && queueImageRef!.isNotEmpty);
+
+  bool get isRecalledDiscussion =>
+      recalledToken != null &&
+      recalledToken!.isNotEmpty &&
+      recalledAttachmentId != null &&
+      recalledAttachmentId!.isNotEmpty;
+
+  bool get hasImagePreview =>
+      isImage && ((bytes != null && bytes!.isNotEmpty) || loadThumb != null);
 
   int resolvedRef(int index) => refNumber ?? (index + 1);
 
@@ -171,19 +200,38 @@ Future<ComposerAttachmentAction?> showComposerAttachmentSheet(
                     constraints: const BoxConstraints(maxHeight: 220),
                     color: c.code,
                     alignment: Alignment.center,
-                    child: Image(
-                      image: ResizeImage(
-                        MemoryImage(attachment.bytes!),
-                        width: 1080,
-                        height: 660,
-                        policy: ResizeImagePolicy.fit,
-                      ),
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: FileIconView(title, size: Ic.hero),
-                      ),
-                    ),
+                    child: attachment.bytes != null &&
+                            attachment.bytes!.isNotEmpty
+                        ? Image(
+                            image: ResizeImage(
+                              MemoryImage(attachment.bytes!),
+                              width: 1080,
+                              height: 660,
+                              policy: ResizeImagePolicy.fit,
+                            ),
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, _, _) => Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: FileIconView(title, size: Ic.hero),
+                            ),
+                          )
+                        : FutureBuilder<Uint8List?>(
+                            future: attachment.loadThumb?.call(),
+                            builder: (_, snap) {
+                              final data = snap.data;
+                              if (data != null && data.isNotEmpty) {
+                                return Image.memory(
+                                  data,
+                                  fit: BoxFit.contain,
+                                  gaplessPlayback: true,
+                                );
+                              }
+                              return Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: FileIconView(title, size: Ic.hero),
+                              );
+                            },
+                          ),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -427,24 +475,47 @@ class _ImageTile extends StatelessWidget {
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(Rd.button),
-              child: Image(
-                image: ResizeImage(
-                  MemoryImage(item.bytes!),
-                  width: 160,
-                  height: 160,
-                  policy: ResizeImagePolicy.fit,
-                ),
-                width: 48,
-                height: 48,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => Container(
-                  width: 48,
-                  height: 48,
-                  color: colors.fill,
-                  alignment: Alignment.center,
-                  child: FileIconView(title, size: Ic.medium),
-                ),
-              ),
+              child: item.bytes != null && item.bytes!.isNotEmpty
+                  ? Image(
+                      image: ResizeImage(
+                        MemoryImage(item.bytes!),
+                        width: 160,
+                        height: 160,
+                        policy: ResizeImagePolicy.fit,
+                      ),
+                      width: 48,
+                      height: 48,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        width: 48,
+                        height: 48,
+                        color: colors.fill,
+                        alignment: Alignment.center,
+                        child: FileIconView(title, size: Ic.medium),
+                      ),
+                    )
+                  : FutureBuilder<Uint8List?>(
+                      future: item.loadThumb?.call(),
+                      builder: (_, snap) {
+                        final data = snap.data;
+                        if (data != null && data.isNotEmpty) {
+                          return Image.memory(
+                            data,
+                            width: 48,
+                            height: 48,
+                            fit: BoxFit.cover,
+                            gaplessPlayback: true,
+                          );
+                        }
+                        return Container(
+                          width: 48,
+                          height: 48,
+                          color: colors.fill,
+                          alignment: Alignment.center,
+                          child: FileIconView(title, size: Ic.medium),
+                        );
+                      },
+                    ),
             ),
             if (showRef)
               Positioned(

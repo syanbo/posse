@@ -26,12 +26,17 @@ import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'bubbles.dart';
 import 'cards.dart';
+import 'chat_image.dart';
 import 'composer.dart';
 import 'composer_attachments.dart';
+import 'context_meter.dart';
+import 'dock_widgets.dart';
 import 'draft.dart';
 import 'echo.dart';
+import 'models.dart';
 import 'session_bar.dart';
 import 'media.dart';
+import 'task_jump.dart';
 import 'tools.dart';
 import '../snippets/snippets_model.dart';
 import '../snippets/snippets_sheet.dart';
@@ -114,8 +119,31 @@ class _ChatScreenState extends State<ChatScreen> {
 
   /// 托盘里的待发附件（未上传的相册图片或已上传的文件/视频）。
   final _attachments = <ComposerAttachment>[];
+  /// 伴随本地附件保存原始 XFile，供忙碌态改走 session.chat.upload.* 分块暂存上传而不传宿主机路径。
+  final _localFiles = <ComposerAttachment, XFile>{};
   var _attachmentSeq = 0;
   late final String _draftHostKey;
+  late final ChatImageCache _imageCache = ChatImageCache(() => _rpc);
+
+  /// 活跃会话队列、后台多级任务树、Todo 与上下文明细状态（与桌面停靠栈同构）。
+  var _queue = const ChatQueueState();
+  var _queueCollapsed = false;
+  final _queueBusyIds = <String>{};
+  var _queueResuming = false;
+  var _chatQueueUnsupported = false;
+  var _stopping = false;
+  var _tasks = const ChatTasksState();
+  var _tasksCollapsed = false;
+  var _tasksUserToggled = false;
+  var _tasksHadRunning = false;
+  var _tasksDismissedSig = '';
+  List<ChatTodoItem> _todos = const [];
+  var _todosCollapsed = false;
+  var _todosDismissedSig = '';
+  Timer? _todosAutoHideTimer;
+  ChatContextBreakdown? _contextBreakdown;
+  var _chatExtrasUnsupported = false;
+  Timer? _contextTimer;
 
   int _nextAttachmentRef({bool hasPending = false}) {
     if (_attachments.isEmpty && !hasPending) _attachmentSeq = 0;
@@ -230,6 +258,9 @@ class _ChatScreenState extends State<ChatScreen> {
     _restoreDraft();
     _input.addListener(_onInputChanged);
     _scheduleOpen();
+    _contextTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!appAway && mounted) unawaited(_refreshContext());
+    });
   }
 
   void _restoreDraft() {
@@ -388,6 +419,8 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     _noticeTimer?.cancel();
+    _todosAutoHideTimer?.cancel();
+    _contextTimer?.cancel();
     _gone = true;
     _openGen++;
     widget.model.removeListener(_onModel);
@@ -447,6 +480,8 @@ class _ChatScreenState extends State<ChatScreen> {
       if (reconnect) {
         _bound = null;
         _tabs = null;
+        _chatQueueUnsupported = false;
+        _chatExtrasUnsupported = false;
       }
       _chat = null;
       _chatSubId = null;
@@ -459,6 +494,12 @@ class _ChatScreenState extends State<ChatScreen> {
       _draft = null;
       _draftText.value = null;
       _draftBase = '';
+      _queue = const ChatQueueState();
+      _tasks = const ChatTasksState();
+      _tasksHadRunning = false;
+      _tasksUserToggled = false;
+      _todos = const [];
+      _todosAutoHideTimer?.cancel();
       if (resetBefore != null && mounted) {
         _anchor(resetBefore);
         setState(() {});
@@ -491,6 +532,7 @@ class _ChatScreenState extends State<ChatScreen> {
       final subId =
           '${tab.agent}:${tab.sessionId}:${identityHashCode(this)}:$gen';
       final chat = await rpc.subscribe('nativeChat.subscribe', {
+        if (tab.terminalId.isNotEmpty) 'terminal': tab.terminalId,
         'agent': tab.agent,
         'sessionId': tab.sessionId,
         if (tab.transcriptPath != null) 'transcriptPath': tab.transcriptPath,
@@ -508,6 +550,7 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       _chatSubId = subId;
       _chat = chat;
+      unawaited(_refreshContext());
       // 订阅是单订阅流，等动画的这段时间来的帧会留着
       if (!mounted) return;
       await routeSettled(context);
@@ -519,24 +562,79 @@ class _ChatScreenState extends State<ChatScreen> {
         if (frame['type'] == 'permission') {
           final id = frame['requestId'];
           if (id is! String || id.isEmpty) return;
+          final before = _tail();
+          final rawSegs = frame['blockedSegments'];
+          final segs = rawSegs is List
+              ? [for (final s in rawSegs) if (s is String && s.isNotEmpty) s]
+              : const <String>[];
+          _perm = _perm.receive(
+            requestId: id,
+            tool: frame['tool'] as String? ?? '',
+            input: frame['input'],
+            fullCommand: frame['fullCommand'] as String? ?? '',
+            workspace: frame['workspace'] as String? ?? '',
+            blockedSegments: segs,
+            ruleLabel: frame['ruleLabel'] as String? ?? '',
+            allowRoundEligible: frame['allowRoundEligible'] == true,
+            alreadyWaiting: tab.state == 'waiting',
+          );
+          _anchor(before);
+          setState(() {});
+          return;
+        }
+        if (frame['type'] == 'queue') {
+          setState(() => _queue = ChatQueueState.fromJson(frame));
+          return;
+        }
+        if (frame['type'] == 'tasks') {
+          final nextTasks = ChatTasksState.fromJson(frame);
+          final visible = filterVisibleChatTasks(nextTasks.items);
+          final sig = chatTasksSignature(nextTasks.runningCount, visible);
           setState(() {
-            _perm = _perm.receive(
-              requestId: id,
-              tool: frame['tool'] as String? ?? '',
-              input: frame['input'],
-              alreadyWaiting: tab.state == 'waiting',
-            );
+            if (sig != _tasksDismissedSig) _tasksDismissedSig = '';
+            if (nextTasks.runningCount == 0 && visible.isNotEmpty) {
+              if (_tasksHadRunning || !_tasksUserToggled) {
+                _tasksCollapsed = true;
+                _tasksUserToggled = false;
+              }
+            } else if (nextTasks.runningCount > 0 && !_tasksHadRunning) {
+              _tasksCollapsed = false;
+              _tasksUserToggled = false;
+            }
+            _tasksHadRunning = nextTasks.runningCount > 0;
+            _tasks = nextTasks;
           });
+          return;
+        }
+        if (frame['type'] == 'todos') {
+          final nextTodos = parseChatTodos(frame['items']);
+          _todosAutoHideTimer?.cancel();
+          final sig = chatTodosSignature(nextTodos);
+          setState(() {
+            if (nextTodos.isEmpty || sig != _todosDismissedSig) {
+              _todosDismissedSig = '';
+            }
+            _todos = nextTodos;
+          });
+          if (nextTodos.isNotEmpty &&
+              nextTodos.every((t) => t.status == 'completed')) {
+            _todosAutoHideTimer = Timer(const Duration(seconds: 4), () {
+              if (mounted && chatTodosSignature(_todos) == sig) {
+                setState(() => _todosDismissedSig = sig);
+              }
+            });
+          }
           return;
         }
         if (frame['type'] == 'status') {
           final text = frame['text'];
           final next = text is String && text.isNotEmpty ? text : null;
           if (next != _status) {
-            final wasWorking = _working;
+            final wasWorking = _showWorkingRow;
             final nextWorking =
                 !_ended &&
                 _rpc != null &&
+                _visibleApproval() == null &&
                 (agentStateOf(tab.state) == AgentState.working || next != null);
             final before = nextWorking != wasWorking ? _tail() : null;
             _status = next;
@@ -618,12 +716,16 @@ class _ChatScreenState extends State<ChatScreen> {
       setState(() {});
       return;
     }
+    final prevState = tab.state;
     _ended = nextEnded;
     if (effectiveNext != null) _tab = effectiveNext;
     if (_session != identity) {
       _switchSession(identity);
     } else {
       _perm = _perm.observe(waiting: tab.state == 'waiting' && !_ended);
+      if (prevState != tab.state) {
+        unawaited(_refreshContext());
+      }
       _anchor(before);
     }
     setState(() {});
@@ -662,6 +764,21 @@ class _ChatScreenState extends State<ChatScreen> {
     _windowVersion++;
     _echoes = LocalEchoes();
     _perm = const LivePermission();
+    _queue = const ChatQueueState();
+    _queueCollapsed = false;
+    _queueBusyIds.clear();
+    _queueResuming = false;
+    _stopping = false;
+    _tasks = const ChatTasksState();
+    _tasksCollapsed = false;
+    _tasksUserToggled = false;
+    _tasksHadRunning = false;
+    _tasksDismissedSig = '';
+    _todos = const [];
+    _todosCollapsed = false;
+    _todosDismissedSig = '';
+    _todosAutoHideTimer?.cancel();
+    _contextBreakdown = null;
     _status = _draft = _notice = null;
     _statusText.value = null;
     _draftText.value = null;
@@ -797,6 +914,7 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
     final epoch = _sessionEpoch;
+    _clearCompletedDocksOnSend();
     setState(() => _sending = true);
     try {
       await _send(clean, enter: true, epoch: epoch);
@@ -908,18 +1026,18 @@ class _ChatScreenState extends State<ChatScreen> {
         try {
           sizeBytes = await file.length();
         } catch (_) {}
-        uploaded.add(
-          ComposerAttachment(
-            name: displayName,
-            bytes: preview,
-            remotePath: path,
-            sizeBytes: sizeBytes,
-            isImage: isImg,
-            refNumber: _isCurrent(epoch)
-                ? _nextAttachmentRef(hasPending: uploaded.isNotEmpty)
-                : null,
-          ),
+        final att = ComposerAttachment(
+          name: displayName,
+          bytes: preview,
+          remotePath: path,
+          sizeBytes: sizeBytes,
+          isImage: isImg,
+          refNumber: _isCurrent(epoch)
+              ? _nextAttachmentRef(hasPending: uploaded.isNotEmpty)
+              : null,
         );
+        _localFiles[att] = file;
+        uploaded.add(att);
       }
     } finally {
       // 中间某个传失败了，已经传上去的几个照样保留；若中途切了会话，写回原会话草稿避免静默丢附件
@@ -1093,11 +1211,512 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  /// 有未上传图片就按顺序上传，等所有附件路径就绪后随正文提交。任何一张上传失败，恢复原草稿。
+  /// 新发消息时清理已归档/近期已结束的完成任务胶囊与全部完成的 Todo 栏。
+  void _clearCompletedDocksOnSend() {
+    final visibleTasks = filterVisibleChatTasks(_tasks.items);
+    if (_tasks.runningCount == 0 && visibleTasks.isNotEmpty) {
+      _tasksDismissedSig = chatTasksSignature(0, visibleTasks);
+    }
+    if (_todos.isNotEmpty && _todos.every((t) => t.status == 'completed')) {
+      _todosAutoHideTimer?.cancel();
+      _todosDismissedSig = chatTodosSignature(_todos);
+    }
+  }
+
+  bool get _contextApplicable =>
+      tab.eligible &&
+      const {
+        'claude',
+        'codex',
+        'antigravity',
+        'opencode',
+        'grok',
+      }.contains(tab.agent);
+
+  Future<void> _refreshContext() async {
+    final rpc = _rpc;
+    if (rpc == null || !_contextApplicable || _ended) return;
+    final epoch = _sessionEpoch;
+    final allowExtras =
+        !_chatExtrasUnsupported &&
+        (widget.model.hostStatus == null || widget.model.supportsChatExtras);
+    try {
+      final bd = await readChatContextWithFallback(
+        rpc,
+        allowExtras: allowExtras,
+        terminalId: tab.terminalId,
+        agent: tab.agent,
+        sessionId: tab.sessionId,
+        transcriptPath: tab.transcriptPath,
+      );
+      if (!_isCurrent(epoch) || !identical(rpc, _rpc)) return;
+      if (bd != null && bd.known) {
+        setState(() => _contextBreakdown = bd);
+      }
+    } on RpcException catch (e) {
+      if (e.missingMethod && _isCurrent(epoch)) {
+        _chatExtrasUnsupported = true;
+      }
+    } catch (_) {
+      // 网络波动忽略，下轮再刷
+    }
+  }
+
+  Future<void> _openContextSheet() async {
+    if (!_contextApplicable || _ended) return;
+    final l = context.l10n;
+    final currentTab = tab;
+    await showChatContextBreakdownSheet(
+      context,
+      model: widget.model,
+      terminalId: currentTab.terminalId,
+      agent: currentTab.agent,
+      sessionId: currentTab.sessionId,
+      transcriptPath: currentTab.transcriptPath,
+      initial: _contextBreakdown,
+      onCompact: _rpc == null || _ended
+          ? null
+          : () async {
+              final rpc = _rpc;
+              if (rpc == null) return;
+              final outcome = await sendAgentCommand((raw) async {
+                if (!mounted ||
+                    tab.sessionId != currentTab.sessionId ||
+                    tab.terminalId != currentTab.terminalId ||
+                    !identical(rpc, _rpc)) {
+                  return SendOutcome.refused;
+                }
+                return sendTerminal(
+                  rpc,
+                  terminal: currentTab.terminalId,
+                  expectedSessionId: currentTab.sessionId,
+                  requireSessionGuard: currentTab.agent == 'antigravity',
+                  raw: raw,
+                  enter: false,
+                );
+              }, '/compact');
+              final note = sendOutcomeText(l, outcome);
+              if (mounted && note.isNotEmpty) _flash(note);
+            },
+    );
+    if (mounted) unawaited(_refreshContext());
+  }
+
+  /// 直接软停当前运行中的活跃会话（无确认弹框）：grok 发 Ctrl-C，其余发 Escape。
+  Future<void> _softStop() async {
+    final current = _rpc;
+    if (current == null || _stopping || _ended || !tab.eligible) return;
+    final epoch = _sessionEpoch;
+    final l = context.l10n;
+    setState(() => _stopping = true);
+    try {
+      final outcome = await sendTerminal(
+        current,
+        terminal: tab.terminalId,
+        keys: [softStopKeyBytes(tab.agent)],
+        expectedSessionId: tab.sessionId,
+        requireSessionGuard: tab.agent == 'antigravity',
+        enter: false,
+      );
+      if (!_isCurrent(epoch)) return;
+      final note = sendOutcomeText(l, outcome);
+      if (note.isNotEmpty) _flash(note);
+    } catch (error) {
+      if (_isCurrent(epoch)) _flash(friendlyError(error, l));
+    } finally {
+      if (_isCurrent(epoch)) setState(() => _stopping = false);
+    }
+  }
+
+  Future<void> _queueSendNow(ChatQueueItem item) async {
+    final rpc = _rpc;
+    if (rpc == null || _ended || _queueBusyIds.contains(item.id)) return;
+    final epoch = _sessionEpoch;
+    final l = context.l10n;
+    setState(() => _queueBusyIds.add(item.id));
+    try {
+      final res = await rpc.call('session.chat.queue.sendNow', {
+        'terminal': tab.terminalId,
+        'itemId': item.id,
+        'expectedSessionId': ?tab.sessionId,
+      });
+      if (!_isCurrent(epoch)) return;
+      if (res['queue'] is Map) {
+        setState(
+          () => _queue = ChatQueueState.fromJson(
+            (res['queue']! as Map).cast<String, Object?>(),
+          ),
+        );
+      }
+    } catch (error) {
+      if (_isCurrent(epoch)) _flash(friendlyError(error, l));
+    } finally {
+      if (_isCurrent(epoch)) setState(() => _queueBusyIds.remove(item.id));
+    }
+  }
+
+  Future<void> _queueRemove(ChatQueueItem item) async {
+    final rpc = _rpc;
+    if (rpc == null || _ended || _queueBusyIds.contains(item.id)) return;
+    final epoch = _sessionEpoch;
+    final l = context.l10n;
+    setState(() => _queueBusyIds.add(item.id));
+    try {
+      final res = await rpc.call('session.chat.queue.remove', {
+        'terminal': tab.terminalId,
+        'itemId': item.id,
+        'skipCleanup': false,
+        'expectedSessionId': ?tab.sessionId,
+      });
+      if (!_isCurrent(epoch)) return;
+      if (res['queue'] is Map) {
+        setState(
+          () => _queue = ChatQueueState.fromJson(
+            (res['queue']! as Map).cast<String, Object?>(),
+          ),
+        );
+      }
+    } catch (error) {
+      if (_isCurrent(epoch)) _flash(friendlyError(error, l));
+    } finally {
+      if (_isCurrent(epoch)) setState(() => _queueBusyIds.remove(item.id));
+    }
+  }
+
+  /// 召回排队消息回输入框（skipCleanup: true），完整保留全部图片与非图片附件 handle/imageRef 供免重传再入队。
+  Future<void> _queueRecall(ChatQueueItem item) async {
+    final rpc = _rpc;
+    if (rpc == null || _ended || _queueBusyIds.contains(item.id)) return;
+    final epoch = _sessionEpoch;
+    final l = context.l10n;
+    setState(() => _queueBusyIds.add(item.id));
+    try {
+      final res = await rpc.call('session.chat.queue.remove', {
+        'terminal': tab.terminalId,
+        'itemId': item.id,
+        'skipCleanup': true,
+        'expectedSessionId': ?tab.sessionId,
+      });
+      if (!_isCurrent(epoch)) return;
+      final removed = res['removed'] is Map
+          ? ChatQueueItem.fromJson(
+              (res['removed']! as Map).cast<String, Object?>(),
+            )
+          : item;
+      final recalledText = removed.caption.isNotEmpty
+          ? removed.caption
+          : removed.rawText;
+      final mergedText = [
+        if (recalledText.isNotEmpty) recalledText,
+        if (_input.text.isNotEmpty) _input.text,
+      ].join('\n');
+      final terminalId = tab.terminalId;
+      final agent = tab.agent;
+      final sessionId = tab.sessionId;
+      final restoredAtts = <ComposerAttachment>[
+        for (final att in removed.attachments)
+          ComposerAttachment(
+            name: att.name,
+            isImage: att.isImage,
+            queueHandle: att.handle.isNotEmpty ? att.handle : null,
+            queueImageRef: att.imageRef.isNotEmpty ? att.imageRef : null,
+            loadThumb: att.isImage && att.effectiveHandle.isNotEmpty
+                ? () async {
+                    final img = await _imageCache.load(
+                      handle: att.imageRef.isNotEmpty
+                          ? att.imageRef
+                          : att.effectiveHandle,
+                      terminal: terminalId,
+                      agent: agent,
+                      sessionId: sessionId,
+                      maxPx: 256,
+                    );
+                    return img?.bytes;
+                  }
+                : null,
+            refNumber: _nextAttachmentRef(),
+          ),
+      ];
+      setState(() {
+        if (res['queue'] is Map) {
+          _queue = ChatQueueState.fromJson(
+            (res['queue']! as Map).cast<String, Object?>(),
+          );
+        }
+        _setInputProgrammatically(() {
+          _input.value = TextEditingValue(
+            text: mergedText,
+            selection: TextSelection.collapsed(offset: mergedText.length),
+          );
+        });
+        if (restoredAtts.isNotEmpty) {
+          _attachments.insertAll(0, restoredAtts);
+        }
+      });
+      _persistDraft();
+    } catch (error) {
+      if (_isCurrent(epoch)) _flash(friendlyError(error, l));
+    } finally {
+      if (_isCurrent(epoch)) setState(() => _queueBusyIds.remove(item.id));
+    }
+  }
+
+  Future<void> _queueResume() async {
+    final rpc = _rpc;
+    if (rpc == null || _ended || _queueResuming) return;
+    final epoch = _sessionEpoch;
+    final l = context.l10n;
+    setState(() => _queueResuming = true);
+    try {
+      final res = await rpc.call('session.chat.queue.resume', {
+        'terminal': tab.terminalId,
+        'expectedSessionId': ?tab.sessionId,
+      });
+      if (!_isCurrent(epoch)) return;
+      if (res['queue'] is Map) {
+        setState(
+          () => _queue = ChatQueueState.fromJson(
+            (res['queue']! as Map).cast<String, Object?>(),
+          ),
+        );
+      }
+    } catch (error) {
+      if (_isCurrent(epoch)) _flash(friendlyError(error, l));
+    } finally {
+      if (_isCurrent(epoch)) setState(() => _queueResuming = false);
+    }
+  }
+
+  Future<void> _openQueueThumbLightbox(ChatQueueItem item, int imgIndex) async {
+    final imgAtts = <(int, ChatQueueAttachment)>[
+      for (var i = 0; i < item.attachments.length; i++)
+        if (item.attachments[i].isImage &&
+            item.attachments[i].effectiveHandle.isNotEmpty)
+          (i, item.attachments[i]),
+    ];
+    if (imgAtts.isEmpty) return;
+    final l = context.l10n;
+    final terminalId = tab.terminalId;
+    final agent = tab.agent;
+    final sessionId = tab.sessionId;
+    final origIndices = [for (final pair in imgAtts) pair.$1];
+    await showChatImageLightbox(
+      context,
+      initialIndex: imgIndex.clamp(0, imgAtts.length - 1),
+      images: [
+        for (final (_, att) in imgAtts)
+          ChatLightboxImage(
+            label: att.name,
+            loadFull: () async {
+              final img = await _imageCache.load(
+                handle: att.imageRef.isNotEmpty
+                    ? att.imageRef
+                    : att.effectiveHandle,
+                terminal: terminalId,
+                agent: agent,
+                sessionId: sessionId,
+                maxPx: 2048,
+              );
+              return img?.bytes;
+            },
+          ),
+      ],
+      onDelete: _ended || _rpc == null
+          ? null
+          : (idx) async {
+              if (idx < 0 || idx >= origIndices.length) return false;
+              final rpc = _rpc;
+              if (rpc == null) return false;
+              final attIdx = origIndices[idx];
+              try {
+                final res = await rpc.call('session.chat.queue.remove', {
+                  'terminal': terminalId,
+                  'itemId': item.id,
+                  'attachmentIndex': attIdx,
+                  'skipCleanup': false,
+                  'expectedSessionId': ?sessionId,
+                });
+                origIndices.removeAt(idx);
+                for (var k = idx; k < origIndices.length; k++) {
+                  origIndices[k] -= 1;
+                }
+                if (mounted && res['queue'] is Map) {
+                  setState(
+                    () => _queue = ChatQueueState.fromJson(
+                      (res['queue']! as Map).cast<String, Object?>(),
+                    ),
+                  );
+                }
+                return true;
+              } catch (error) {
+                if (mounted) _flash(friendlyError(error, l));
+                return false;
+              }
+            },
+    );
+  }
+
+  /// 忙碌、暂停、队列非空或携带召回句柄时走 `session.chat.queue.enqueue`；
+  /// 遇老版本常驻进程 `method_not_found` 时，若无召回句柄则自动降级回既有即时发送。
   Future<void> _submit() async {
     final current = _rpc;
     final attachments = List<ComposerAttachment>.from(_attachments);
     final caption = _input.text;
+    if (current == null || _sending || !tab.eligible || _ended) return;
+    if (caption.trim().isEmpty && attachments.isEmpty) return;
+    final l = context.l10n;
+    _clearCompletedDocksOnSend();
+    final hasRecalled = attachments.any((a) => a.isRecalledQueue);
+    final shouldQueue =
+        _working || _queue.paused || _queue.items.isNotEmpty || hasRecalled;
+    final supportsQueue =
+        !_chatQueueUnsupported &&
+        (widget.model.hostStatus == null || widget.model.supportsChatQueue);
+    if (shouldQueue) {
+      if (!supportsQueue) {
+        if (hasRecalled) {
+          _flash(l.chatQueueRecalledOldDesktop);
+          return;
+        }
+      } else {
+        final fallback = await _submitQueue(
+          caption,
+          attachments,
+          hasRecalled: hasRecalled,
+        );
+        if (!fallback) return;
+        if (hasRecalled) {
+          _flash(l.chatQueueRecalledOldDesktop);
+          return;
+        }
+      }
+    }
+    await _submitImmediate(caption, attachments);
+  }
+
+  /// 通过 `session.chat.queue.enqueue` 入队；返回 `true` 仅表示远端返回 `method_not_found` 需降级即时发送。
+  Future<bool> _submitQueue(
+    String caption,
+    List<ComposerAttachment> attachments, {
+    required bool hasRecalled,
+  }) async {
+    final session = _session;
+    final epoch = _sessionEpoch;
+    final l = context.l10n;
+    final pendingUploadCount = attachments
+        .where((a) => !a.isRecalledQueue)
+        .length;
+    _stick = true;
+    setState(() {
+      _sending = true;
+      _submissions[session] = (caption: caption, attachments: attachments);
+      _setInputProgrammatically(_input.clear);
+      if (pendingUploadCount > 0) _upload = (0, pendingUploadCount, 0);
+    });
+    _persistDraft();
+    _jumpToLatest();
+    var accepted = false;
+    var needsFallback = false;
+    try {
+      final attPayloads = <Map<String, Object?>>[];
+      var uploadIdx = 0;
+      for (final item in attachments) {
+        if (!_isCurrent(epoch)) return false;
+        if (item.isRecalledQueue) {
+          attPayloads.add({
+            if (item.queueHandle != null && item.queueHandle!.isNotEmpty)
+              'handle': item.queueHandle,
+            if (item.queueImageRef != null && item.queueImageRef!.isNotEmpty)
+              'imageRef': item.queueImageRef,
+            if (item.name.isNotEmpty) 'name': item.name,
+            'isImage': item.isImage,
+          });
+          continue;
+        }
+        final idx = uploadIdx++;
+        setState(() => _upload = (idx, pendingUploadCount, 0));
+        final staged = await uploadOnCurrent(
+          () => _isCurrent(epoch) ? _rpc : null,
+          (rpc) {
+            if (item.bytes != null) {
+              return uploadChatQueueBytes(
+                rpc,
+                name: item.name.isNotEmpty
+                    ? item.name
+                    : (item.isImage ? 'image.png' : 'attachment.bin'),
+                bytes: item.bytes!,
+                onProgress: (done) {
+                  if (_isCurrent(epoch)) {
+                    setState(() => _upload = (idx, pendingUploadCount, done));
+                  }
+                },
+              );
+            }
+            final file = _localFiles[item];
+            if (file != null) {
+              return uploadChatQueueFile(
+                rpc,
+                file,
+                name: item.name.isNotEmpty ? item.name : uploadName(file.name),
+                onProgress: (done) {
+                  if (_isCurrent(epoch)) {
+                    setState(() => _upload = (idx, pendingUploadCount, done));
+                  }
+                },
+              );
+            }
+            throw RpcException('bad_request', 'attachment data unavailable');
+          },
+        );
+        if (!_isCurrent(epoch)) return false;
+        attPayloads.add({
+          'staged': staged,
+          if (item.name.isNotEmpty) 'name': item.name,
+          'isImage': item.isImage,
+        });
+      }
+      if (!_isCurrent(epoch)) return false;
+      setState(() => _upload = null);
+      final rpc = _rpc;
+      if (rpc == null) throw RpcException('closed', 'connection closed');
+      final requestId =
+          'q-${DateTime.now().microsecondsSinceEpoch}-${_reqSeq++}';
+      final res = await rpc.call('session.chat.queue.enqueue', {
+        'terminal': tab.terminalId,
+        if (caption.isNotEmpty) 'text': caption,
+        if (caption.isNotEmpty) 'caption': caption,
+        if (attPayloads.isNotEmpty) 'attachments': attPayloads,
+        'expectedSessionId': ?tab.sessionId,
+        'requestId': requestId,
+      });
+      if (!_isCurrent(epoch)) return false;
+      if (res['queue'] is Map) {
+        _queue = ChatQueueState.fromJson(
+          (res['queue']! as Map).cast<String, Object?>(),
+        );
+      }
+      accepted = true;
+    } on RpcException catch (e) {
+      if (e.missingMethod) {
+        _chatQueueUnsupported = true;
+        needsFallback = true;
+      } else if (_isCurrent(epoch)) {
+        _flash(friendlyError(e, l));
+      }
+    } catch (error) {
+      if (_isCurrent(epoch)) _flash(friendlyError(error, l));
+    } finally {
+      _settleSubmission(session, accepted, null);
+    }
+    return needsFallback;
+  }
+
+  /// 有未上传图片就按顺序上传，等所有附件路径就绪后随正文提交。任何一张上传失败，恢复原草稿。
+  Future<void> _submitImmediate(
+    String caption,
+    List<ComposerAttachment> attachments,
+  ) async {
+    final current = _rpc;
     if (current == null || _sending || !tab.eligible || _ended) return;
     if (caption.trim().isEmpty && attachments.isEmpty) return;
     final session = _session;
@@ -1252,6 +1871,7 @@ class _ChatScreenState extends State<ChatScreen> {
         _attachments.removeWhere(sent.attachments.contains);
         for (final item in sent.attachments) {
           if (item.bytes != null) _uploaded.remove(item.bytes);
+          _localFiles.remove(item);
         }
         _persistDraft();
       }
@@ -1264,6 +1884,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _decide(String key) async {
     final epoch = _sessionEpoch;
+    _clearCompletedDocksOnSend();
     setState(() => _sending = true);
     final id = _perm.requestId;
     final behavior = permissionBehavior(key);
@@ -1277,13 +1898,26 @@ class _ChatScreenState extends State<ChatScreen> {
             'behavior': behavior,
           });
           decided = true;
-          if (_isCurrent(epoch)) setState(() => _perm = _perm.settle());
+          if (_isCurrent(epoch)) {
+            final before = _tail();
+            _perm = _perm.settle();
+            _anchor(before);
+            setState(() {});
+          }
         } catch (_) {
           decided = false;
         }
       }
     }
-    if (!decided) await _send(key, enter: false, epoch: epoch);
+    if (!decided) {
+      final ptyKey = switch (key) {
+        'allow' => '1',
+        'allow_round' || 'allow_session' => '2',
+        'deny' => '3',
+        _ => key,
+      };
+      await _send(ptyKey, enter: false, epoch: epoch);
+    }
     if (_isCurrent(epoch)) setState(() => _sending = false);
   }
 
@@ -1302,6 +1936,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _answer(List<String> lines) async {
     final epoch = _sessionEpoch;
+    _clearCompletedDocksOnSend();
     setState(() => _sending = true);
     await runAnswerSteps(
       lines: lines,
@@ -1324,7 +1959,15 @@ class _ChatScreenState extends State<ChatScreen> {
     final (entries, entryKeys) = _foldedTranscript(settings.showReasoning);
     final c = PosseColors.of(context);
     final echoes = _echoes.items;
-    final working = _working;
+    final working = _showWorkingRow;
+    final visibleTasks = filterVisibleChatTasks(_tasks.items);
+    final showTasks =
+        (_tasks.runningCount > 0 || visibleTasks.isNotEmpty) &&
+        (_tasks.runningCount > 0 ||
+            chatTasksSignature(0, visibleTasks) != _tasksDismissedSig);
+    final showTodos =
+        _todos.isNotEmpty && chatTodosSignature(_todos) != _todosDismissedSig;
+    final queueEntries = _buildQueueTrayEntries();
     // 倒序列表底部一加行，所有下标都挪一格。按身份认行，展开着的工具组这类状态才不会错配到别的行上
     final draft = _draft;
     final rowKeys = <String>[
@@ -1536,14 +2179,123 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               ),
             ],
-            if (approval != null)
-              ApprovalCard(
-                approval: approval,
-                busy: _sending,
-                onDecision: _decide,
-              )
-            else if (prompt != null && prompt.questions.isNotEmpty && !_sending)
-              QuestionCard(questions: prompt.questions, onSubmit: _answer),
+            ChatDockContainer(
+              children: [
+                if (showTodos)
+                  ChatTodoBar(
+                    items: _todos,
+                    collapsed: _todosCollapsed,
+                    working: _working,
+                    onToggle: () =>
+                        setState(() => _todosCollapsed = !_todosCollapsed),
+                    onDismiss: _todos.every((t) => t.status == 'completed')
+                        ? () {
+                            _todosAutoHideTimer?.cancel();
+                            setState(
+                              () => _todosDismissedSig = chatTodosSignature(
+                                _todos,
+                              ),
+                            );
+                          }
+                        : null,
+                  ),
+                if (showTasks)
+                  ChatTasksBar(
+                    runningCount: _tasks.runningCount,
+                    items: visibleTasks,
+                    collapsed: _tasksCollapsed,
+                    onToggle: () => setState(() {
+                      _tasksCollapsed = !_tasksCollapsed;
+                      _tasksUserToggled = true;
+                    }),
+                    onTapTask: (item) => unawaited(
+                      openChatTaskItem(
+                        context,
+                        widget.model,
+                        item,
+                        fallbackWorktreeId: tab.worktreeId,
+                        onNotice: _flash,
+                      ),
+                    ),
+                    onDismiss: _tasks.runningCount == 0
+                        ? () => setState(
+                            () => _tasksDismissedSig = chatTasksSignature(
+                              0,
+                              visibleTasks,
+                            ),
+                          )
+                        : null,
+                    onOpenTerminal:
+                        widget.onOpenTerminal == null || _ended || tab.parked
+                        ? null
+                        : () => widget.onOpenTerminal!(tab),
+                  ),
+                if (approval != null)
+                  ApprovalCard(
+                    approval: approval,
+                    permId: _perm.requestId ?? '',
+                    fullCommand: _perm.fullCommand.isNotEmpty
+                        ? _perm.fullCommand
+                        : permissionFullCommand(_perm.input),
+                    workspace: _perm.workspace,
+                    blockedSegments: _perm.blockedSegments,
+                    ruleLabel: _perm.ruleLabel,
+                    allowRoundEligible: _perm.allowRoundEligible,
+                    busy: _sending,
+                    onDecision: _decide,
+                    onPeekTerminal:
+                        widget.onOpenTerminal == null || _ended || tab.parked
+                        ? null
+                        : () => widget.onOpenTerminal!(tab),
+                  )
+                else if (prompt != null &&
+                    prompt.questions.isNotEmpty &&
+                    !_sending)
+                  QuestionCard(questions: prompt.questions, onSubmit: _answer),
+                if (queueEntries.isNotEmpty || _queue.paused)
+                  ChatQueueTray(
+                    entries: queueEntries,
+                    paused: _queue.paused,
+                    collapsed: _queueCollapsed,
+                    waitingApproval: approval != null,
+                    pauseErrorText: _queue.pauseErrorText.isNotEmpty
+                        ? _queue.pauseErrorText
+                        : _queue.pauseError,
+                    resumeBusy: _queueResuming,
+                    onToggle: () =>
+                        setState(() => _queueCollapsed = !_queueCollapsed),
+                    onResume: _queue.paused
+                        ? () => unawaited(_queueResume())
+                        : null,
+                    onSendNow: (entry) {
+                      final item = _queue.items
+                          .where((i) => i.id == entry.id)
+                          .firstOrNull;
+                      if (item != null) unawaited(_queueSendNow(item));
+                    },
+                    onRecall: (entry) {
+                      final item = _queue.items
+                          .where((i) => i.id == entry.id)
+                          .firstOrNull;
+                      if (item != null) unawaited(_queueRecall(item));
+                    },
+                    onRemove: (entry) {
+                      final item = _queue.items
+                          .where((i) => i.id == entry.id)
+                          .firstOrNull;
+                      if (item != null) unawaited(_queueRemove(item));
+                    },
+                    onTapThumb: (entry, idx) {
+                      final item = _queue.items
+                          .where((i) => i.id == entry.id)
+                          .firstOrNull;
+                      if (item != null) {
+                        unawaited(_openQueueThumbLightbox(item, idx));
+                      }
+                    },
+                  ),
+              ],
+            ),
             if (tab.eligible || _ended)
               ChatComposer(
                 controller: _input,
@@ -1551,6 +2303,20 @@ class _ChatScreenState extends State<ChatScreen> {
                 sending: _sending,
                 connected: _rpc != null,
                 ended: _ended,
+                working: _working,
+                stopping: _stopping,
+                onStop: () => unawaited(_softStop()),
+                contextControl: _contextApplicable && !_ended
+                    ? ContextGaugeButton(
+                        percent: _contextBreakdown?.known == true
+                            ? _contextBreakdown!.percent
+                            : null,
+                        usedTokens: _contextBreakdown?.known == true
+                            ? _contextBreakdown!.totalTokens
+                            : 0,
+                        onTap: () => unawaited(_openContextSheet()),
+                      )
+                    : null,
                 hint: context.l10n.chatReplyHint(
                   chatWho(context.l10n, 'assistant', tab.agent),
                 ),
@@ -1563,6 +2329,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     _retryRequestIds.remove(_session);
                     final removed = _attachments.removeAt(index);
                     if (removed.bytes != null) _uploaded.remove(removed.bytes);
+                    _localFiles.remove(removed);
                   });
                   _persistDraft();
                 },
@@ -1624,6 +2391,18 @@ class _ChatScreenState extends State<ChatScreen> {
         message: entry.message!,
         blocks: entry.blocks,
         agent: tab.agent,
+        imageCache: _imageCache,
+        terminalId: tab.terminalId,
+        sessionId: tab.sessionId,
+        onTapTaskId: (id) => unawaited(
+          openTaskById(
+            context,
+            widget.model,
+            id,
+            fallbackWorktreeId: tab.worktreeId,
+            onNotice: _flash,
+          ),
+        ),
       );
     }
     return EarlierRow(
@@ -1647,6 +2426,91 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  List<ChatQueueTrayEntry> _buildQueueTrayEntries() {
+    if (_queue.items.isEmpty) return const [];
+    final l = context.l10n;
+    final terminalId = tab.terminalId;
+    final agent = tab.agent;
+    final sessionId = tab.sessionId;
+    return [
+      for (final item in _queue.items)
+        _chatQueueTrayEntry(
+          item,
+          l: l,
+          busy: _queueBusyIds.contains(item.id),
+          loadThumb: (handle) async {
+            final img = await _imageCache.load(
+              handle: handle,
+              terminal: terminalId,
+              agent: agent,
+              sessionId: sessionId,
+              maxPx: 128,
+            );
+            return img?.bytes;
+          },
+          loadFull: (handle) async {
+            final img = await _imageCache.load(
+              handle: handle,
+              terminal: terminalId,
+              agent: agent,
+              sessionId: sessionId,
+              maxPx: 2048,
+            );
+            return img?.bytes;
+          },
+        ),
+    ];
+  }
+
+  ChatQueueTrayEntry _chatQueueTrayEntry(
+    ChatQueueItem item, {
+    required AppLocalizations l,
+    required bool busy,
+    required Future<Uint8List?> Function(String handle) loadThumb,
+    required Future<Uint8List?> Function(String handle) loadFull,
+  }) {
+    final rawText = item.caption.isNotEmpty ? item.caption : item.rawText;
+    final text = rawText.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final imageAtts = [
+      for (final a in item.attachments)
+        if (a.isImage && a.effectiveHandle.isNotEmpty) a,
+    ];
+    final nonImageNames = [
+      for (final a in item.attachments)
+        if (!a.isImage && a.name.isNotEmpty) a.name,
+    ];
+    var summary = text;
+    var muted = false;
+    if (summary.isEmpty) {
+      if (nonImageNames.isNotEmpty) {
+        summary = nonImageNames.join(', ');
+      } else if (imageAtts.isNotEmpty) {
+        summary = l.chatImageCount(imageAtts.length);
+      } else if (item.attachments.isNotEmpty) {
+        summary = l.composerAttachmentCount(item.attachments.length);
+      }
+      muted = true;
+    } else if (nonImageNames.isNotEmpty) {
+      summary = '$summary · ${nonImageNames.join(', ')}';
+    }
+    return ChatQueueTrayEntry(
+      id: item.id,
+      summary: summary,
+      summaryMuted: muted,
+      thumbs: [
+        for (final a in imageAtts)
+          ChatQueueTrayThumb(
+            label: a.name,
+            loadThumb: () =>
+                loadThumb(a.imageRef.isNotEmpty ? a.imageRef : a.effectiveHandle),
+            loadFull: () =>
+                loadFull(a.imageRef.isNotEmpty ? a.imageRef : a.effectiveHandle),
+          ),
+      ],
+      busy: busy,
+    );
+  }
+
   /// agent 在干活时对话最后一行转着星号，看得出它还在；停下、断线或会话结束就不画。
   bool get _working {
     return !_ended &&
@@ -1654,6 +2518,9 @@ class _ChatScreenState extends State<ChatScreen> {
         (agentStateOf(tab.state) == AgentState.working ||
             (_status?.isNotEmpty ?? false));
   }
+
+  /// 行内「正在处理」条在挂起权限审批卡时自动隐藏，避免与审批卡冲突。
+  bool get _showWorkingRow => _working && _visibleApproval() == null;
 
   /// 草稿变了：断线、撤掉都传 null。
   void _setDraft(String? next) {
@@ -1684,7 +2551,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final echoes = _echoes.items;
     final keys = <String>[];
     final sizes = <int>[];
-    if (_working) {
+    if (_showWorkingRow) {
       keys.add('working');
       sizes.add(_status?.length ?? 0);
     }

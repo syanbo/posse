@@ -11,6 +11,7 @@ import '../ui/highlight.dart';
 import '../ui/mermaid.dart';
 import '../ui/theme.dart';
 import '../ui/reicon.dart';
+import 'task_jump.dart';
 
 class MarkdownView extends StatefulWidget {
   const MarkdownView(
@@ -18,11 +19,15 @@ class MarkdownView extends StatefulWidget {
     super.key,
     this.style,
     this.copyActions = false,
+    this.onTapTaskId,
   });
 
   final String data;
   final TextStyle? style;
   final bool copyActions;
+
+  /// 正文或行内代码中的独立词边界任务号 `k_[0-9a-f]{8}` 点击回调。
+  final ValueChanged<String>? onTapTaskId;
 
   @override
   State<MarkdownView> createState() => _MarkdownViewState();
@@ -71,9 +76,13 @@ class _MarkdownViewState extends State<MarkdownView> {
     final base = widget.style ?? DefaultTextStyle.of(context).style;
     if (_nodes.isEmpty) return Text(widget.data, style: base);
     final links = widget.copyActions ? _linkGesture : null;
+    final onTapTaskId = widget.onTapTaskId;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: [for (final node in _nodes) _block(context, node, base, links)],
+      children: [
+        for (final node in _nodes)
+          _block(context, node, base, links, onTapTaskId),
+      ],
     );
   }
 }
@@ -125,6 +134,7 @@ Widget _block(
   md.Node node,
   TextStyle base,
   _LinkGesture? links,
+  ValueChanged<String>? onTapTaskId,
 ) {
   if (node is md.Element) {
     switch (node.tag) {
@@ -132,7 +142,15 @@ Widget _block(
         return Padding(
           padding: const EdgeInsets.only(bottom: 6),
           child: Text.rich(
-            TextSpan(children: _inline(context, node, base, links)),
+            TextSpan(
+              children: _inline(
+                context,
+                node,
+                base,
+                links,
+                onTapTaskId: onTapTaskId,
+              ),
+            ),
           ),
         );
       case 'pre':
@@ -160,7 +178,13 @@ Widget _block(
                           text: ordered ? '${index++}. ' : '• ',
                           style: base.copyWith(color: _muted(context)),
                         ),
-                        ..._inline(context, child, base, links),
+                        ..._inline(
+                          context,
+                          child,
+                          base,
+                          links,
+                          onTapTaskId: onTapTaskId,
+                        ),
                       ],
                     ),
                   ),
@@ -182,6 +206,7 @@ Widget _block(
                 node,
                 base.copyWith(color: _muted(context)),
                 links,
+                onTapTaskId: onTapTaskId,
               ),
             ),
           ),
@@ -205,13 +230,27 @@ Widget _block(
           child: Text.rich(
             TextSpan(
               style: heading,
-              children: _inline(context, node, heading, links),
+              children: _inline(
+                context,
+                node,
+                heading,
+                links,
+                onTapTaskId: onTapTaskId,
+              ),
             ),
           ),
         );
       default:
         return Text.rich(
-          TextSpan(children: _inline(context, node, base, links)),
+          TextSpan(
+            children: _inline(
+              context,
+              node,
+              base,
+              links,
+              onTapTaskId: onTapTaskId,
+            ),
+          ),
         );
     }
   }
@@ -248,19 +287,111 @@ String? _fileLinkPath(String? href) {
   return path.isEmpty ? null : path;
 }
 
+List<InlineSpan> _textWithTaskChips(
+  BuildContext context,
+  String text,
+  TextStyle style,
+  GestureRecognizer? gesture,
+  ValueChanged<String>? onTapTaskId, {
+  bool inLink = false,
+  String prevText = '',
+  String nextText = '',
+}) {
+  if (onTapTaskId == null || inLink || !text.contains('k_')) {
+    return [TextSpan(text: text, style: style, recognizer: gesture)];
+  }
+  final matches = findTaskIdMatches(
+    text,
+    prevText: prevText,
+    nextText: nextText,
+  );
+  if (matches.isEmpty) {
+    return [TextSpan(text: text, style: style, recognizer: gesture)];
+  }
+  final c = PosseColors.of(context);
+  final spans = <InlineSpan>[];
+  var cursor = 0;
+  for (final m in matches) {
+    if (m.start > cursor) {
+      spans.add(
+        TextSpan(
+          text: text.substring(cursor, m.start),
+          style: style,
+          recognizer: gesture,
+        ),
+      );
+    }
+    spans.add(
+      WidgetSpan(
+        alignment: PlaceholderAlignment.middle,
+        child: SelectionContainer.disabled(
+          child: GestureDetector(
+            key: Key('task-chip-${m.id}'),
+            onTap: () => onTapTaskId(m.id),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: c.inlineFileBg,
+                borderRadius: BorderRadius.circular(Rd.small),
+              ),
+              child: Text(
+                m.id,
+                style: mono(Fs.small, color: c.sky),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    cursor = m.end;
+  }
+  if (cursor < text.length) {
+    spans.add(
+      TextSpan(
+        text: text.substring(cursor),
+        style: style,
+        recognizer: gesture,
+      ),
+    );
+  }
+  return spans;
+}
+
 List<InlineSpan> _inline(
   BuildContext context,
   md.Node node,
   TextStyle base,
-  _LinkGesture? links, [
+  _LinkGesture? links, {
   GestureRecognizer? gesture,
   bool inFileLink = false,
-]) {
+  bool inLink = false,
+  ValueChanged<String>? onTapTaskId,
+  String prevText = '',
+  String nextText = '',
+}) {
   if (node is md.Text) {
-    return [TextSpan(text: node.text, style: base, recognizer: gesture)];
+    return _textWithTaskChips(
+      context,
+      node.text,
+      base,
+      gesture,
+      onTapTaskId,
+      inLink: inLink,
+      prevText: prevText,
+      nextText: nextText,
+    );
   }
   if (node is! md.Element) {
-    return [TextSpan(text: node.textContent, style: base, recognizer: gesture)];
+    return _textWithTaskChips(
+      context,
+      node.textContent,
+      base,
+      gesture,
+      onTapTaskId,
+      inLink: inLink,
+      prevText: prevText,
+      nextText: nextText,
+    );
   }
   if (node.tag == 'pre' && links != null) {
     return [
@@ -275,6 +406,7 @@ List<InlineSpan> _inline(
     filePath = _fileLinkPath(node.attributes['href']);
     gesture = links?.call(node);
   }
+  final childInLink = inLink || node.tag == 'a';
   final style = switch (node.tag) {
     'strong' => base.copyWith(fontWeight: Fw.bold),
     'em' => base.copyWith(fontStyle: FontStyle.italic),
@@ -302,21 +434,37 @@ List<InlineSpan> _inline(
     _ => base,
   };
   final children = node.children;
-  final inner = (node.tag == 'code' || children == null || children.isEmpty)
-      ? <InlineSpan>[
-          TextSpan(text: node.textContent, style: style, recognizer: gesture),
-        ]
-      : <InlineSpan>[
-          for (final child in children)
-            ..._inline(
-              context,
-              child,
-              style,
-              links,
-              gesture,
-              inFileLink || filePath != null,
-            ),
-        ];
+  final List<InlineSpan> inner;
+  if (node.tag == 'code' || children == null || children.isEmpty) {
+    inner = _textWithTaskChips(
+      context,
+      node.textContent,
+      style,
+      gesture,
+      onTapTaskId,
+      inLink: childInLink,
+      prevText: prevText,
+      nextText: nextText,
+    );
+  } else {
+    inner = <InlineSpan>[
+      for (var i = 0; i < children.length; i++)
+        ..._inline(
+          context,
+          children[i],
+          style,
+          links,
+          gesture: gesture,
+          inFileLink: inFileLink || filePath != null,
+          inLink: childInLink,
+          onTapTaskId: onTapTaskId,
+          prevText: i > 0 ? children[i - 1].textContent : prevText,
+          nextText: i + 1 < children.length
+              ? children[i + 1].textContent
+              : nextText,
+        ),
+    ];
+  }
   if (filePath != null) {
     return [
       WidgetSpan(

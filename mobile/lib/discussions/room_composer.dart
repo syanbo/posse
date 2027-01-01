@@ -20,6 +20,243 @@ extension _ComposerViews on _DiscussionRoomState {
     return null;
   }
 
+  /// 底部统一停靠栈（与桌面及活跃会话严格同构顺序）：
+  /// 1. Todo 栏 -> 2. 多级后台任务条 -> 3. 垂直编号权限审批卡 -> 4. 独立圆角排队消息托盘。
+  List<Widget> dockStackWidgets() {
+    final l = context.l10n;
+    final todos = activeMemberTodos();
+    final showTodos =
+        todos.isNotEmpty && chatTodosSignature(todos) != todosDismissedSig;
+    final (runningTasks, visibleTasks) = activeMemberTasks();
+    final showTasks =
+        (runningTasks > 0 || visibleTasks.isNotEmpty) &&
+        (runningTasks > 0 ||
+            chatTasksSignature(0, visibleTasks) != tasksDismissedSig);
+    final validPerms = [
+      for (final p in state.permissions)
+        if (discText(p, 'id').isNotEmpty) p,
+    ];
+    final mergedQueue = mergeDiscQueueEntries(
+      queuedDrafts: state.queuedDrafts,
+      executions: state.executions,
+      queuePaused: state.queuePaused,
+      self: widget.self,
+    );
+    final queueEntries = <ChatQueueTrayEntry>[
+      for (final entry in mergedQueue) _discQueueTrayEntry(entry, l),
+    ];
+    return [
+      if (showTodos)
+        ChatTodoBar(
+          items: todos,
+          collapsed: todosCollapsed,
+          working: botWorking,
+          onToggle: () => update(() => todosCollapsed = !todosCollapsed),
+          onDismiss: todos.every((t) => t.status == 'completed')
+              ? () {
+                  todosAutoHideTimer?.cancel();
+                  update(() => todosDismissedSig = chatTodosSignature(todos));
+                }
+              : null,
+        ),
+      if (showTasks)
+        ChatTasksBar(
+          runningCount: runningTasks,
+          items: visibleTasks,
+          collapsed: tasksCollapsed,
+          onToggle: () => update(() {
+            tasksCollapsed = !tasksCollapsed;
+            tasksUserToggled = true;
+          }),
+          onTapTask: (item) => unawaited(
+            openChatTaskItem(
+              context,
+              widget.api.model,
+              item,
+              fallbackWorktreeId: discText(state.discussion, 'workspaceId'),
+              onNotice: (msg) => update(() => error = msg),
+            ),
+          ),
+          onDismiss: runningTasks == 0
+              ? () => update(
+                  () => tasksDismissedSig = chatTasksSignature(0, visibleTasks),
+                )
+              : null,
+          onOpenTerminal: liveBotWorkerMember() == null
+              ? null
+              : () => worker(liveBotWorkerMember()!),
+        ),
+      if (validPerms.isNotEmpty)
+        ChatPermissionDock(
+          items: [
+            for (final p in validPerms)
+              ChatPermissionItem(
+                id: discText(p, 'id'),
+                tool: discText(p, 'tool'),
+                summary: discText(p, 'summary'),
+                fullCommand: discText(p, 'fullCommand'),
+                workspace: discText(p, 'workspace'),
+                blockedSegments: discStrings(p['blockedSegments']),
+                ruleLabel: discText(p, 'ruleLabel'),
+                allowRoundEligible: p['allowRoundEligible'] == true,
+                busy: _decidingPerms.contains(discText(p, 'id')),
+              ),
+          ],
+          canWrite: writable,
+          onDecide: (permId, behavior) =>
+              unawaited(decidePermission(permId, behavior)),
+          onPeekTerminal: peekPermissionTerminal,
+        ),
+      if (queueEntries.isNotEmpty || state.queuePaused)
+        ChatQueueTray(
+          entries: queueEntries,
+          paused: state.queuePaused,
+          collapsed: queueCollapsed,
+          waitingApproval: validPerms.isNotEmpty,
+          pauseErrorText: state.displayQueuePauseError,
+          resumeBusy: queueResuming,
+          onToggle: () => update(() => queueCollapsed = !queueCollapsed),
+          onResume: state.queuePaused && writable
+              ? () => unawaited(discQueueResume())
+              : null,
+          onSendNow: !writable
+              ? null
+              : (uiEntry) {
+                  final match = mergedQueue
+                      .where((e) => e.id == uiEntry.id)
+                      .firstOrNull;
+                  if (match != null) unawaited(discQueueSendNow(match));
+                },
+          onRecall: !writable
+              ? null
+              : (uiEntry) {
+                  final match = mergedQueue
+                      .where((e) => e.id == uiEntry.id)
+                      .firstOrNull;
+                  if (match?.draft != null) {
+                    unawaited(discQueueRecall(match!.draft!));
+                  }
+                },
+          onRemove: !writable
+              ? null
+              : (uiEntry) {
+                  final match = mergedQueue
+                      .where((e) => e.id == uiEntry.id)
+                      .firstOrNull;
+                  if (match != null) unawaited(discQueueRemove(match));
+                },
+          onTapThumb: (uiEntry, idx) {
+            final match = mergedQueue
+                .where((e) => e.id == uiEntry.id)
+                .firstOrNull;
+            if (match?.draft != null) {
+              unawaited(openDiscQueueLightbox(match!.draft!, idx));
+            }
+          },
+        ),
+    ];
+  }
+
+  ChatQueueTrayEntry _discQueueTrayEntry(
+    DiscMergedQueueEntry entry,
+    AppLocalizations l,
+  ) {
+    if (entry.draft case final draft?) {
+      final draftId = discText(draft, 'id');
+      final body = plainSnippet(discText(draft, 'body'));
+      final atts = discList(draft['attachments']);
+      final imgAtts = [
+        for (final a in atts)
+          if (discText(a, 'type').startsWith('image/') ||
+              isImageFile(discText(a, 'name')))
+            a,
+      ];
+      final nonImgNames = [
+        for (final a in atts)
+          if (!(discText(a, 'type').startsWith('image/') ||
+                  isImageFile(discText(a, 'name'))) &&
+              discText(a, 'name').isNotEmpty)
+            discText(a, 'name'),
+      ];
+      var summary = body;
+      var muted = false;
+      if (summary.isEmpty) {
+        if (nonImgNames.isNotEmpty) {
+          summary = nonImgNames.join(', ');
+        } else if (imgAtts.isNotEmpty) {
+          summary = l.chatImageCount(imgAtts.length);
+        } else if (atts.isNotEmpty) {
+          summary = l.composerAttachmentCount(atts.length);
+        }
+        muted = true;
+      } else if (nonImgNames.isNotEmpty) {
+        summary = '$summary · ${nonImgNames.join(', ')}';
+      }
+      return ChatQueueTrayEntry(
+        id: draftId,
+        summary: summary,
+        summaryMuted: muted,
+        thumbs: [
+          for (final a in imgAtts)
+            ChatQueueTrayThumb(
+              label: discText(a, 'name'),
+              loadThumb: () async {
+                final t = await thumbs.get(
+                  widget.room,
+                  '',
+                  discText(a, 'id'),
+                  queueId: draftId,
+                );
+                return t?.bytes;
+              },
+              loadFull: () async {
+                try {
+                  return await widget.api.download(
+                    widget.room,
+                    '',
+                    discText(a, 'id'),
+                    queueId: draftId,
+                  );
+                } catch (_) {
+                  return null;
+                }
+              },
+            ),
+        ],
+        syncToLark: draft['syncToLark'] == true,
+        canRecall: true,
+        canSendNow: true,
+        isExternal: false,
+        busy: queueBusyIds.contains(draftId),
+      );
+    }
+    final exec = entry.exec!;
+    final execId = discText(exec, 'id');
+    final msgId = discText(exec, 'message');
+    final msg = state.messages.where((m) => m['id'] == msgId).firstOrNull;
+    final parsed = msg == null
+        ? const FeishuDisplayMsg(fromFeishu: false, body: '')
+        : parseFeishuDisplayBody(discText(msg, 'body'));
+    final body = msg == null
+        ? l.discStateQueued
+        : plainSnippet(parsed.fromFeishu ? parsed.body : discText(msg, 'body'));
+    final sender = msg == null
+        ? ''
+        : (discAuthorName(msg).trim().isNotEmpty
+              ? discAuthorName(msg).trim()
+              : parsed.sender);
+    return ChatQueueTrayEntry(
+      id: execId,
+      summary: body.isNotEmpty ? body : l.discStateQueued,
+      summaryMuted: body.isEmpty,
+      sourceTag: sender.isNotEmpty ? sender : l.discLarkSource,
+      canRecall: false,
+      canSendNow: entry.canPreempt,
+      isExternal: true,
+      busy: queueBusyIds.contains(execId),
+    );
+  }
+
   /// 引用消息。
   void quoteMessage(DiscJson m) {
     quote = discText(m, 'id');
@@ -108,36 +345,36 @@ extension _ComposerViews on _DiscussionRoomState {
       );
     }
     final quoteRow = state.messages.where((m) => m['id'] == quote).firstOrNull;
-    final chips = [
-      if (answering.isNotEmpty)
-        chip(
-          l.discAnswerTo(answerTo),
-          locked
-              ? null
-              : () {
-                  update(() {
-                    answering = '';
-                    answerTo = '';
-                  });
-                  scheduleSave();
-                },
-          color: c.honey,
-        ),
-      if (quote.isNotEmpty)
-        chip(
-          '${l.discQuote} · ${quoteRow == null ? '' : plainSnippet(discText(quoteRow, 'body'))}',
-          locked
-              ? null
-              : () {
-                  update(clearQuote);
-                  scheduleSave();
-                },
-          onTap: () => locate(quote),
-        ),
-    ];
-    // 回答不带附件：回答模式下先藏起来，回到发言时还在
+    final quoteAuthor = quoteRow == null ? '' : discAuthorName(quoteRow).trim();
+    final quoteSnippet = quoteRow == null
+        ? ''
+        : plainSnippet(
+            parseFeishuDisplayBody(discText(quoteRow, 'body')).body,
+          );
+    final quoteCapsuleText = quoteAuthor.isNotEmpty
+        ? l.discReplyTo(
+            quoteAuthor,
+            quoteSnippet.isNotEmpty ? quoteSnippet : l.discQuote,
+          )
+        : l.discReplyPrefix(
+            quoteSnippet.isNotEmpty ? quoteSnippet : l.discQuote,
+          );
+    // 回答不带附件：回答模式下先藏起来，回到发言时还在；召回附件排在前面与新附件共用 48×48 托盘。
     final trayAttachments = answering.isEmpty
         ? [
+            for (final r in recalledAttachments)
+              _recalledAttachmentFromMap(
+                r,
+                loadThumb: () async {
+                  final t = await thumbs.get(
+                    widget.room,
+                    '',
+                    discText(r, 'attachmentId'),
+                    recalledToken: discText(r, 'token'),
+                  );
+                  return t?.bytes;
+                },
+              ),
             for (final a in attachments)
               ComposerAttachment(
                 name: discText(a, 'name'),
@@ -150,10 +387,15 @@ extension _ComposerViews on _DiscussionRoomState {
           ]
         : const <ComposerAttachment>[];
     final directBot = singleDirectBot;
+    final ctxBrief = activeMemberContext();
+    final showContextGauge =
+        activeContextMemberId().isNotEmpty || (ctxBrief?.known == true);
     final hint = answering.isNotEmpty
         ? l.discAnswerHint
         : directBot != null
-        ? l.discMessageHintTo(discText(directBot, 'name'))
+        ? (botWorking
+              ? l.chatQueueReplyHint(discText(directBot, 'name'))
+              : l.discMessageHintTo(discText(directBot, 'name')))
         : l.discMessageHint;
     if (!locked && deferredVoiceDraft.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -164,18 +406,14 @@ extension _ComposerViews on _DiscussionRoomState {
       listenable: Listenable.merge([voice, input]),
       builder: (context, _) {
         final busyVoice = voice.isBusy;
-        final ready =
-            !sending &&
-            !uploading &&
-            !busyVoice &&
-            (locked ||
-                input.text.trim().isNotEmpty ||
-                answering.isEmpty && attachments.isNotEmpty);
-        final queuedCount = state.executions
-            .where((x) => x['state'] == 'queued' && discMine(x, widget.self))
-            .length;
-        final showQuickStrip =
-            !locked && answering.isEmpty && (queuedCount > 0 || isLarkGroup);
+        final hasDraftContent =
+            locked ||
+            input.text.trim().isNotEmpty ||
+            (answering.isEmpty &&
+                (attachments.isNotEmpty || recalledAttachments.isNotEmpty));
+        final ready = !sending && !uploading && !busyVoice && hasDraftContent;
+        final showStop = botWorking && !locked && !busyVoice;
+        final showQuickStrip = !locked && answering.isEmpty && isLarkGroup;
         return SafeArea(
           top: false,
           child: Column(
@@ -191,24 +429,14 @@ extension _ComposerViews on _DiscussionRoomState {
                       vertical: 2,
                     ),
                     children: [
-                      if (queuedCount > 0) ...[
-                        chip(
-                          l.discQueueManage(queuedCount),
-                          null,
-                          color: c.honey,
-                          onTap: () => unawaited(details(initialTab: 'turns')),
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      if (isLarkGroup)
-                        chip(
-                          syncToLark
-                              ? l.discLarkSendGroup
-                              : l.discLarkSendLocal,
-                          null,
-                          color: syncToLark ? c.sky : null,
-                          onTap: () => update(() => syncToLark = !syncToLark),
-                        ),
+                      chip(
+                        syncToLark
+                            ? l.discLarkSendGroup
+                            : l.discLarkSendLocal,
+                        null,
+                        color: syncToLark ? c.sky : null,
+                        onTap: () => update(() => syncToLark = !syncToLark),
+                      ),
                     ],
                   ),
                 ),
@@ -265,10 +493,20 @@ extension _ComposerViews on _DiscussionRoomState {
                                   !busyVoice,
                               showRef: false,
                               onRemove: (index) {
-                                if (index >= 0 && index < attachments.length) {
-                                  unawaited(
-                                    removeAttachment(attachments[index]),
+                                final recalledLen = recalledAttachments.length;
+                                if (index >= 0 && index < recalledLen) {
+                                  update(
+                                    () => recalledAttachments.removeAt(index),
                                   );
+                                  scheduleSave();
+                                } else {
+                                  final attIdx = index - recalledLen;
+                                  if (attIdx >= 0 &&
+                                      attIdx < attachments.length) {
+                                    unawaited(
+                                      removeAttachment(attachments[attIdx]),
+                                    );
+                                  }
                                 }
                               },
                               onTap: (index) {
@@ -283,13 +521,69 @@ extension _ComposerViews on _DiscussionRoomState {
                                 }
                               },
                             ),
-                          if (chips.isNotEmpty)
+                          if (answering.isNotEmpty)
                             Padding(
                               padding: const EdgeInsets.fromLTRB(6, 4, 6, 2),
-                              child: Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: chips,
+                              child: chip(
+                                l.discAnswerTo(answerTo),
+                                locked
+                                    ? null
+                                    : () {
+                                        update(() {
+                                          answering = '';
+                                          answerTo = '';
+                                        });
+                                        scheduleSave();
+                                      },
+                                color: c.honey,
+                              ),
+                            ),
+                          if (quote.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(6, 4, 6, 2),
+                              child: GestureDetector(
+                                onTap: () => locate(quote),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: c.wash,
+                                    borderRadius: BorderRadius.circular(
+                                      Rd.button,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          quoteCapsuleText,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: Fs.small,
+                                            color: c.muted,
+                                          ),
+                                        ),
+                                      ),
+                                      if (!locked) ...[
+                                        const SizedBox(width: 4),
+                                        GestureDetector(
+                                          onTap: () {
+                                            update(clearQuote);
+                                            scheduleSave();
+                                          },
+                                          child: ReiconView(
+                                            Reicons.close,
+                                            size: Ic.inline,
+                                            color: c.faint,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
                           Row(
@@ -379,6 +673,20 @@ extension _ComposerViews on _DiscussionRoomState {
                                   ),
                                 ),
                               ),
+                              if (showContextGauge && !busyVoice)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: ContextGaugeButton(
+                                    percent: ctxBrief?.known == true
+                                        ? ctxBrief!.percent
+                                        : null,
+                                    usedTokens: ctxBrief?.known == true
+                                        ? ctxBrief!.used
+                                        : 0,
+                                    onTap: () =>
+                                        unawaited(openDiscContextSheet()),
+                                  ),
+                                ),
                               if (busyVoice)
                                 VoiceInlineTrailing(controller: voice),
                               if (!busyVoice || voice.isHolding)
@@ -388,7 +696,14 @@ extension _ComposerViews on _DiscussionRoomState {
                                       ? null
                                       : voice.start,
                                 ),
-                              if (!busyVoice) ...[
+                              if (showStop) ...[
+                                const SizedBox(width: 4),
+                                ChatStopButton(
+                                  busy: stopping,
+                                  onPressed: () => unawaited(softStopBot()),
+                                ),
+                              ],
+                              if (!busyVoice && (!showStop || hasDraftContent)) ...[
                                 const SizedBox(width: 4),
                                 ComposerSendButton(
                                   ready: ready,
@@ -481,8 +796,12 @@ extension _ComposerViews on _DiscussionRoomState {
 
   /// 点击托盘里的待发附件弹出预览与移出面板（讨论附件不暴露宿主机磁盘路径）。
   Future<void> openAttachmentPreview(int index, ComposerAttachment item) async {
-    if (index < 0 || index >= attachments.length) return;
-    final target = attachments[index];
+    final recalledLen = recalledAttachments.length;
+    if (index < 0 || index >= recalledLen + attachments.length) return;
+    final isRecalled = index < recalledLen;
+    final target = isRecalled
+        ? recalledAttachments[index]
+        : attachments[index - recalledLen];
     final action = await showComposerAttachmentSheet(
       context,
       attachment: item,
@@ -499,8 +818,31 @@ extension _ComposerViews on _DiscussionRoomState {
         voice.isBusy) {
       return;
     }
+    if (isRecalled) {
+      if (recalledAttachments.contains(target)) {
+        update(() => recalledAttachments.remove(target));
+        scheduleSave();
+      }
+      return;
+    }
     if (attachments.contains(target)) {
       await removeAttachment(target);
     }
   }
+}
+
+ComposerAttachment _recalledAttachmentFromMap(
+  DiscJson r, {
+  required Future<Uint8List?> Function() loadThumb,
+}) {
+  final name = discText(r, 'name');
+  final isImage = isImageFile(name) || discText(r, 'type').startsWith('image/');
+  return ComposerAttachment(
+    name: name,
+    sizeBytes: r['size'] is num ? (r['size'] as num).toInt() : null,
+    isImage: isImage,
+    recalledToken: discText(r, 'token'),
+    recalledAttachmentId: discText(r, 'attachmentId'),
+    loadThumb: isImage ? loadThumb : null,
+  );
 }

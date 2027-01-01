@@ -3,6 +3,8 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../chat/models.dart';
+
 typedef DiscJson = Map<String, Object?>;
 DiscJson discMap(Object? v) => v is Map ? v.cast<String, Object?>() : {};
 List<DiscJson> discList(Object? v) => v is List ? v.map(discMap).toList() : [];
@@ -184,6 +186,178 @@ DateTime? discSummaryTime(DiscJson disc) {
   return DateTime.tryParse(raw)?.toLocal();
 }
 
+/// 讨论成员上下文摘要（来自 `discView.memberContext`）。
+class DiscContextBrief {
+  const DiscContextBrief({
+    required this.known,
+    this.used = 0,
+    this.window = 0,
+    this.percent,
+    this.model = '',
+    this.agent = '',
+    this.sessionId = '',
+  });
+
+  final bool known;
+  final int used;
+  final int window;
+  final int? percent;
+  final String model;
+  final String agent;
+  final String sessionId;
+
+  factory DiscContextBrief.fromJson(DiscJson json) => DiscContextBrief(
+    known: json['known'] == true,
+    used: discInt(json, 'used'),
+    window: discInt(json, 'window'),
+    percent: (json['percent'] as num?)?.toInt(),
+    model: discText(json, 'model'),
+    agent: discText(json, 'agent'),
+    sessionId: discText(json, 'sessionId'),
+  );
+
+  ChatContextBreakdown toBreakdown() => ChatContextBreakdown(
+    known: known,
+    model: model,
+    agent: agent,
+    sessionId: sessionId,
+    maxTokens: window,
+    totalTokens: used,
+    percent: percent,
+  );
+}
+
+/// 讨论排队托盘中按服务端真实调度序归并后的单条记录：本地待发草稿或外部入队执行。
+class DiscMergedQueueEntry {
+  const DiscMergedQueueEntry({
+    this.draft,
+    this.exec,
+    this.canPreempt = false,
+  });
+
+  final DiscJson? draft;
+  final DiscJson? exec;
+  final bool canPreempt;
+
+  bool get isDraft => draft != null;
+  String get id =>
+      draft != null ? discText(draft!, 'id') : discText(exec ?? const {}, 'id');
+}
+
+/// 读取讨论消息或草稿的时间戳（毫秒），兼容 `createdAtMs` 与 RFC3339 `createdAt`。
+int discTimestampMs(DiscJson m) {
+  final ms = discInt(m, 'createdAtMs');
+  if (ms > 0) return ms;
+  final raw = discText(m, 'createdAt');
+  if (raw.isEmpty) return 0;
+  return DateTime.tryParse(raw)?.millisecondsSinceEpoch ?? 0;
+}
+
+/// 返回排队执行的真实调度序键（优先 `queueOrder`，缺省回退 `createdAt` 毫秒）。
+int discExecOrderKey(DiscJson x) {
+  final ord = discInt(x, 'queueOrder');
+  if (ord > 0) return ord;
+  return discTimestampMs(x);
+}
+
+/// 按服务端与桌面端 `discMergedQueueEntries` 严格同构的真实调度序归并本地排队草稿与外部飞书 `ExecQueued`：
+/// - 暂停态：外部入队执行照常派发，排在前面；已暂停的本地草稿排在后面；
+/// - 非暂停态：按时间戳与 `queueOrder` 稳定归并（严格 `<` 时本地草稿在前，否则外部执行在前）。
+List<DiscMergedQueueEntry> mergeDiscQueueEntries({
+  required List<DiscJson> queuedDrafts,
+  required List<DiscJson> executions,
+  required bool queuePaused,
+  String self = '',
+}) {
+  final queuedExecs = executions
+      .where(
+        (x) =>
+            x['state'] == 'queued' && (self.isEmpty || discMine(x, self)),
+      )
+      .toList();
+  queuedExecs.sort((a, b) {
+    final cmp = discExecOrderKey(a).compareTo(discExecOrderKey(b));
+    if (cmp != 0) return cmp;
+    return discText(a, 'id').compareTo(discText(b, 'id'));
+  });
+  if (queuedDrafts.isEmpty && queuedExecs.isEmpty) return const [];
+
+  var earlierDraftAll = false;
+  final earlierDraftByMember = <String>{};
+  void recordDraft(DiscJson dq) {
+    if (queuePaused) return;
+    final target = discText(dq, 'target');
+    if (target.isEmpty) {
+      earlierDraftAll = true;
+      return;
+    }
+    earlierDraftByMember.add(target);
+  }
+
+  bool isFirstPendingForMember(String member, String execId) {
+    for (final qx in queuedExecs) {
+      if (discText(qx, 'member') == member) {
+        return discText(qx, 'id') == execId;
+      }
+    }
+    return false;
+  }
+
+  bool execCanPreempt(DiscJson qx) {
+    final member = discText(qx, 'member');
+    final id = discText(qx, 'id');
+    if (!queuePaused &&
+        (earlierDraftAll || earlierDraftByMember.contains(member))) {
+      return false;
+    }
+    if (!isFirstPendingForMember(member, id)) return false;
+    for (final x in executions) {
+      if (discText(x, 'id') == id) continue;
+      if (discText(x, 'member') != member) continue;
+      final st = discText(x, 'state');
+      if (st == 'running' || st == 'waiting') return true;
+      if (st == 'starting') return false;
+    }
+    return false;
+  }
+
+  final out = <DiscMergedQueueEntry>[];
+  if (queuePaused) {
+    for (final qx in queuedExecs) {
+      out.add(DiscMergedQueueEntry(exec: qx, canPreempt: execCanPreempt(qx)));
+    }
+    for (final dq in queuedDrafts) {
+      out.add(DiscMergedQueueEntry(draft: dq));
+    }
+    return out;
+  }
+
+  var di = 0;
+  var ei = 0;
+  while (di < queuedDrafts.length && ei < queuedExecs.length) {
+    final dq = queuedDrafts[di];
+    final qx = queuedExecs[ei];
+    if (discTimestampMs(dq) < discExecOrderKey(qx)) {
+      recordDraft(dq);
+      out.add(DiscMergedQueueEntry(draft: dq));
+      di++;
+    } else {
+      out.add(DiscMergedQueueEntry(exec: qx, canPreempt: execCanPreempt(qx)));
+      ei++;
+    }
+  }
+  while (di < queuedDrafts.length) {
+    final dq = queuedDrafts[di++];
+    recordDraft(dq);
+    out.add(DiscMergedQueueEntry(draft: dq));
+  }
+  while (ei < queuedExecs.length) {
+    final qx = queuedExecs[ei++];
+    out.add(DiscMergedQueueEntry(exec: qx, canPreempt: execCanPreempt(qx)));
+  }
+  return out;
+}
+
 /// 消息窗口与讨论版本分开：读旧历史时只更新状态，不把新增消息拼到旧页后面。
 class DiscussionState extends ChangeNotifier {
   DiscussionState(this.call, this.room);
@@ -198,6 +372,14 @@ class DiscussionState extends ChangeNotifier {
   List<DiscJson> keys = [];
   List<DiscJson> permissions = [];
   List<DiscJson> resolvedPermissions = [];
+  List<DiscJson> queuedDrafts = [];
+  bool queuePaused = false;
+  String queuePauseReason = '';
+  String queuePauseError = '';
+  String queuePauseErrorText = '';
+  Map<String, ChatTasksState> memberTasks = {};
+  Map<String, List<ChatTodoItem>> memberTodos = {};
+  Map<String, DiscContextBrief> memberContext = {};
   bool more = false;
   bool moreAfter = false;
   bool loading = false;
@@ -211,12 +393,26 @@ class DiscussionState extends ChangeNotifier {
   int get first => messages.isEmpty ? 0 : discInt(messages.first, 'seq');
   int get last => messages.isEmpty ? 0 : discInt(messages.last, 'seq');
 
+  String get displayQueuePauseError =>
+      queuePauseErrorText.isNotEmpty ? queuePauseErrorText : queuePauseError;
+
   static List<DiscJson> merge(List<DiscJson> old, List<DiscJson> updates) {
     final byId = {for (final row in old) discText(row, 'id'): row};
     for (final row in updates) {
       byId[discText(row, 'id')] = row;
     }
     return byId.values.toList();
+  }
+
+  /// 立即应用 `discussion.queue.*` 返回的最新队列快照，无需等待下一次 2 秒轮询。
+  void applyQueueSnapshot(DiscJson result) {
+    if (_disposed) return;
+    queuedDrafts = discList(result['queuedDrafts']);
+    queuePaused = result['queuePaused'] == true;
+    queuePauseReason = discText(result, 'queuePauseReason');
+    queuePauseError = discText(result, 'queuePauseError');
+    queuePauseErrorText = discText(result, 'queuePauseErrorText');
+    notifyListeners();
   }
 
   Future<void> page({
@@ -238,6 +434,7 @@ class DiscussionState extends ChangeNotifier {
       });
       if (_disposed || gen != _generation) return;
       final append = before > 0 || after > 0;
+      final isHistoryPage = append || message.isNotEmpty;
       final rows = discList(result['messages']);
       messages = append ? merge(messages, rows) : rows;
       messages.sort((a, b) => discInt(a, 'seq').compareTo(discInt(b, 'seq')));
@@ -260,8 +457,9 @@ class DiscussionState extends ChangeNotifier {
       }
       _metadata(
         result,
-        replace: !append && message.isEmpty,
-        updateRev: !append && message.isEmpty,
+        replace: !isHistoryPage,
+        updateRev: !isHistoryPage,
+        updateLiveDock: !isHistoryPage,
       );
       loading = false;
     } catch (e) {
@@ -276,6 +474,7 @@ class DiscussionState extends ChangeNotifier {
     DiscJson result, {
     bool replace = false,
     bool updateRev = true,
+    bool updateLiveDock = true,
   }) {
     discussion = discMap(result['discussion']);
     if (updateRev) rev = discInt(discussion, 'rev');
@@ -283,6 +482,43 @@ class DiscussionState extends ChangeNotifier {
     progress = discMap(result['progress']);
     permissions = discList(result['permissions']);
     resolvedPermissions = discList(result['resolvedPermissions']);
+    // 阶段 5A Nit-2：后端 discView 顶层实时停靠字段带 omitempty，队列排空时 JSON 会省略键；
+    // 非历史翻页（首屏与 since>0 增量）必须无条件按 discList/discMap 覆盖，而 before/after/message 历史翻页严禁清空顶层实时态。
+    if (updateLiveDock) {
+      queuedDrafts = discList(result['queuedDrafts']);
+      queuePaused =
+          result['queuePaused'] == true || discussion['queuePaused'] == true;
+      queuePauseReason = discText(result, 'queuePauseReason').isNotEmpty
+          ? discText(result, 'queuePauseReason')
+          : discText(discussion, 'queuePauseReason');
+      queuePauseError = discText(result, 'queuePauseError').isNotEmpty
+          ? discText(result, 'queuePauseError')
+          : discText(discussion, 'queuePauseError');
+      queuePauseErrorText = discText(result, 'queuePauseErrorText').isNotEmpty
+          ? discText(result, 'queuePauseErrorText')
+          : discText(discussion, 'queuePauseErrorText');
+      final rawTasks = discMap(result['memberTasks']);
+      memberTasks = {
+        for (final entry in rawTasks.entries)
+          if (entry.value is Map)
+            entry.key: ChatTasksState.fromJson(
+              (entry.value! as Map).cast<String, Object?>(),
+            ),
+      };
+      final rawTodos = discMap(result['memberTodos']);
+      memberTodos = {
+        for (final entry in rawTodos.entries)
+          if (entry.value is List) entry.key: parseChatTodos(entry.value),
+      };
+      final rawCtx = discMap(result['memberContext']);
+      memberContext = {
+        for (final entry in rawCtx.entries)
+          if (entry.value is Map)
+            entry.key: DiscContextBrief.fromJson(
+              (entry.value! as Map).cast<String, Object?>(),
+            ),
+      };
+    }
     members = replace
         ? discList(result['members'])
         : merge(members, discList(result['members']));

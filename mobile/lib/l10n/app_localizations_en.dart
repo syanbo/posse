@@ -4306,4 +4306,253 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get snippetsDefaultSummaryText =>
       'Concisely summarize the modified files, root causes, and verification performed; list any unverified items or remaining risks separately.';
+
+  @override
+  String get chatQueueTitle => 'Queued messages';
+
+  @override
+  String get chatQueueWaiting => 'Waiting for current reply to finish';
+
+  @override
+  String get chatQueueWaitingApproval => 'Waiting for tool approval';
+
+  @override
+  String get chatQueuePaused => 'Paused — tap Resume to continue';
+
+  @override
+  String get chatQueueResume => 'Resume';
+
+  @override
+  String get chatQueueSendNow => 'Send now';
+
+  @override
+  String get chatQueueRecall => 'Edit draft';
+
+  @override
+  String get chatQueueRemove => 'Remove';
+
+  @override
+  String get chatQueueCancelExec => 'Cancel execution';
+
+  @override
+  String get chatQueuePreempt => 'Preempt now';
+
+  @override
+  String get chatQueueSyncLarkTag => 'To Feishu';
+
+  @override
+  String chatQueueReplyHint(String who) {
+    return 'Queue a message for $who…';
+  }
+
+  @override
+  String get chatQueueRecalledOldDesktop =>
+      'This desktop version does not support recalled attachments. Remove them before retrying.';
+
+  @override
+  String get chatSoftStop => 'Stop current reply';
+
+  @override
+  String get chatTodoAllDone => 'All tasks completed';
+
+  @override
+  String get chatTodoDismiss => 'Dismiss task list';
+
+  @override
+  String chatTasksRunningSummary(int count) {
+    return '$count background running';
+  }
+
+  @override
+  String chatTasksRunningBadge(int count) {
+    return '$count running';
+  }
+
+  @override
+  String chatTasksEndedSummary(int count) {
+    return '$count background finished';
+  }
+
+  @override
+  String chatTasksEndedBadge(int count) {
+    return '$count done';
+  }
+
+  @override
+  String chatTasksMoreUntracked(int count) {
+    return '$count more background tasks';
+  }
+
+  @override
+  String get chatTasksDismiss => 'Dismiss tasks';
+
+  @override
+  String get chatTasksOpenTerminal => 'Open terminal';
+
+  @override
+  String get chatTaskStatusRunning => 'Running';
+
+  @override
+  String get chatTaskStatusCompleted => 'Done';
+
+  @override
+  String get chatTaskStatusFailed => 'Failed';
+
+  @override
+  String get chatTaskStatusStopped => 'Stopped';
+
+  @override
+  String chatTaskStatusExitCode(int code) {
+    return 'Exit $code';
+  }
+
+  @override
+  String get chatTaskKindShell => 'shell';
+
+  @override
+  String get chatTaskKindDaemon => 'daemon';
+
+  @override
+  String get chatTaskKindCron => 'cron';
+
+  @override
+  String get chatTaskKindSubagent => 'subagent';
+
+  @override
+  String get chatTaskKindWorker => 'worker';
+
+  @override
+  String get chatTaskKindMonitor => 'monitor';
+
+  @override
+  String get chatTaskKindUnknown => 'task';
+
+  @override
+  String get chatPermAllowDetail => 'Allow this tool call once';
+
+  @override
+  String get chatPermAllowRound => 'Allow for this turn';
+
+  @override
+  String get chatPermAllowRoundDetail => 'Applies only to the current reply';
+
+  @override
+  String get chatPermAllowSession => 'Allow in this session';
+
+  @override
+  String get chatPermDenyDetail =>
+      'Block this command and let the assistant adjust';
+
+  @override
+  String chatPermBlockedWarning(String segments) {
+    return 'Restricted segments: $segments';
+  }
+
+  @override
+  String get chatPermExpandCommand => 'Show full command';
+
+  @override
+  String get chatPermCollapseCommand => 'Collapse command';
+
+  @override
+  String get chatPermCopyCommand => 'Copy command';
+
+  @override
+  String get chatPermPeekTerminal => 'Open terminal';
+
+  @override
+  String get chatContextTitle => 'Context';
+
+  @override
+  String chatContextUsedPct(int percent) {
+    return '$percent% used';
+  }
+
+  @override
+  String chatContextUsedOnly(String used) {
+    return '$used used';
+  }
+
+  @override
+  String get chatContextUnavailable => 'Context breakdown unavailable';
+
+  @override
+  String get chatContextLoading => 'Loading context breakdown…';
+
+  @override
+  String chatContextAutoCompact(String threshold) {
+    return 'Auto-compact at $threshold';
+  }
+
+  @override
+  String get chatContextFreeSpace => 'Free space';
+
+  @override
+  String get chatContextDeferred => 'Deferred';
+
+  @override
+  String get chatContextCatMessages => 'Messages';
+
+  @override
+  String get chatContextCatSystemTools => 'System tools';
+
+  @override
+  String get chatContextCatSystemPrompt => 'System prompt';
+
+  @override
+  String get chatContextCatMcpTools => 'MCP tools';
+
+  @override
+  String get chatContextCatSkills => 'Skills';
+
+  @override
+  String get chatContextCatMcpInstructions => 'MCP instructions';
+
+  @override
+  String get chatContextCatMemoryFiles => 'Memory files';
+
+  @override
+  String get chatContextCatAutoCompact => 'Auto-compact buffer';
+
+  @override
+  String get chatContextCatFreeSpace => 'Free space';
+
+  @override
+  String get chatContextCatMcpDeferred => 'MCP tools (deferred)';
+
+  @override
+  String get chatContextCatSystemDeferred => 'System tools (deferred)';
+
+  @override
+  String get chatTaskReportTitle => 'Task Report';
+
+  @override
+  String chatTaskNotFound(String taskId) {
+    return 'Task $taskId not found';
+  }
+
+  @override
+  String chatTaskJumpUnavailable(String taskId) {
+    return 'No live terminal, report, or session found for $taskId';
+  }
+
+  @override
+  String chatWorkedDuration(String duration) {
+    return 'Worked $duration';
+  }
+
+  @override
+  String get discExtCardZoomTable => 'Expand table';
+
+  @override
+  String get discExtCardShowRaw => 'View raw text';
+
+  @override
+  String get discExtCardHideRaw => 'Hide raw text';
+
+  @override
+  String get discExtCardReadOnlyFoot => 'Feishu card · Read-only';
+
+  @override
+  String get discLarkLocalShort => 'Local only';
 }

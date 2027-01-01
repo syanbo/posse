@@ -7435,6 +7435,444 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Concisely summarize the modified files, root causes, and verification performed; list any unverified items or remaining risks separately.'**
   String get snippetsDefaultSummaryText;
+
+  /// Header title of the queued messages tray above the composer.
+  ///
+  /// In en, this message translates to:
+  /// **'Queued messages'**
+  String get chatQueueTitle;
+
+  /// Subtitle of the queued messages tray while waiting for the active turn.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for current reply to finish'**
+  String get chatQueueWaiting;
+
+  /// Subtitle of the queued messages tray while a permission approval is pending.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for tool approval'**
+  String get chatQueueWaitingApproval;
+
+  /// Subtitle of the queued messages tray when delivery is paused.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused — tap Resume to continue'**
+  String get chatQueuePaused;
+
+  /// Button that resumes sending paused queued messages.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume'**
+  String get chatQueueResume;
+
+  /// Tooltip for sending a queued message immediately.
+  ///
+  /// In en, this message translates to:
+  /// **'Send now'**
+  String get chatQueueSendNow;
+
+  /// Tooltip for recalling a queued message back into the composer.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit draft'**
+  String get chatQueueRecall;
+
+  /// Tooltip for removing a queued message.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get chatQueueRemove;
+
+  /// Tooltip for cancelling an external queued execution.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel execution'**
+  String get chatQueueCancelExec;
+
+  /// Tooltip for preempting the active execution with an external queued execution.
+  ///
+  /// In en, this message translates to:
+  /// **'Preempt now'**
+  String get chatQueuePreempt;
+
+  /// Compact tag on a queued draft that will also sync to the Feishu group.
+  ///
+  /// In en, this message translates to:
+  /// **'To Feishu'**
+  String get chatQueueSyncLarkTag;
+
+  /// Composer placeholder when sending adds a message to the queue.
+  ///
+  /// In en, this message translates to:
+  /// **'Queue a message for {who}…'**
+  String chatQueueReplyHint(String who);
+
+  /// Error shown when an older daemon rejects a queued draft containing recalled attachments.
+  ///
+  /// In en, this message translates to:
+  /// **'This desktop version does not support recalled attachments. Remove them before retrying.'**
+  String get chatQueueRecalledOldDesktop;
+
+  /// Tooltip for the red square soft-stop button in the composer.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop current reply'**
+  String get chatSoftStop;
+
+  /// Summary shown in the Todo bar when every item is completed.
+  ///
+  /// In en, this message translates to:
+  /// **'All tasks completed'**
+  String get chatTodoAllDone;
+
+  /// Tooltip for dismissing the Todo bar.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss task list'**
+  String get chatTodoDismiss;
+
+  /// Summary text for running background tasks.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} background running'**
+  String chatTasksRunningSummary(int count);
+
+  /// Compact pill badge count for running background tasks.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} running'**
+  String chatTasksRunningBadge(int count);
+
+  /// Summary text when only recently finished background tasks remain.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} background finished'**
+  String chatTasksEndedSummary(int count);
+
+  /// Compact pill badge count for recently finished background tasks.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} done'**
+  String chatTasksEndedBadge(int count);
+
+  /// Fallback line when running count exceeds visible listed tasks.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} more background tasks'**
+  String chatTasksMoreUntracked(int count);
+
+  /// Tooltip for dismissing finished background tasks capsule.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss tasks'**
+  String get chatTasksDismiss;
+
+  /// Tooltip for opening the session terminal from the tasks bar.
+  ///
+  /// In en, this message translates to:
+  /// **'Open terminal'**
+  String get chatTasksOpenTerminal;
+
+  /// Status label for a running background task.
+  ///
+  /// In en, this message translates to:
+  /// **'Running'**
+  String get chatTaskStatusRunning;
+
+  /// Status label for a completed background task.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get chatTaskStatusCompleted;
+
+  /// Status label for a failed background task.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get chatTaskStatusFailed;
+
+  /// Status label for a stopped background task.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped'**
+  String get chatTaskStatusStopped;
+
+  /// Status label for a failed background task with an exit code.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit {code}'**
+  String chatTaskStatusExitCode(int code);
+
+  /// Kind tag for a shell background task.
+  ///
+  /// In en, this message translates to:
+  /// **'shell'**
+  String get chatTaskKindShell;
+
+  /// Kind tag for a daemon background task.
+  ///
+  /// In en, this message translates to:
+  /// **'daemon'**
+  String get chatTaskKindDaemon;
+
+  /// Kind tag for a cron background task.
+  ///
+  /// In en, this message translates to:
+  /// **'cron'**
+  String get chatTaskKindCron;
+
+  /// Kind tag for a subagent background task.
+  ///
+  /// In en, this message translates to:
+  /// **'subagent'**
+  String get chatTaskKindSubagent;
+
+  /// Kind tag for a dispatched posse task worker.
+  ///
+  /// In en, this message translates to:
+  /// **'worker'**
+  String get chatTaskKindWorker;
+
+  /// Kind tag for a monitor background task.
+  ///
+  /// In en, this message translates to:
+  /// **'monitor'**
+  String get chatTaskKindMonitor;
+
+  /// Fallback kind tag for an unknown background task.
+  ///
+  /// In en, this message translates to:
+  /// **'task'**
+  String get chatTaskKindUnknown;
+
+  /// Secondary description for the allow-once permission option.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow this tool call once'**
+  String get chatPermAllowDetail;
+
+  /// Label for allowing similar tool calls for the current turn.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow for this turn'**
+  String get chatPermAllowRound;
+
+  /// Secondary description for the allow-round permission option.
+  ///
+  /// In en, this message translates to:
+  /// **'Applies only to the current reply'**
+  String get chatPermAllowRoundDetail;
+
+  /// Label for allowing similar tool calls for the rest of the session.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow in this session'**
+  String get chatPermAllowSession;
+
+  /// Secondary description for the deny permission option.
+  ///
+  /// In en, this message translates to:
+  /// **'Block this command and let the assistant adjust'**
+  String get chatPermDenyDetail;
+
+  /// Warning listing blocked or dangerous command segments in a permission request.
+  ///
+  /// In en, this message translates to:
+  /// **'Restricted segments: {segments}'**
+  String chatPermBlockedWarning(String segments);
+
+  /// Button that expands a folded command preview in a permission card.
+  ///
+  /// In en, this message translates to:
+  /// **'Show full command'**
+  String get chatPermExpandCommand;
+
+  /// Button that collapses an expanded command preview in a permission card.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse command'**
+  String get chatPermCollapseCommand;
+
+  /// Tooltip for copying the command from a permission card.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy command'**
+  String get chatPermCopyCommand;
+
+  /// Tooltip for opening the worker terminal from a permission card.
+  ///
+  /// In en, this message translates to:
+  /// **'Open terminal'**
+  String get chatPermPeekTerminal;
+
+  /// Title of the context breakdown bottom sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Context'**
+  String get chatContextTitle;
+
+  /// Context breakdown overview with percentage used.
+  ///
+  /// In en, this message translates to:
+  /// **'{percent}% used'**
+  String chatContextUsedPct(int percent);
+
+  /// Context breakdown overview when only token count is known.
+  ///
+  /// In en, this message translates to:
+  /// **'{used} used'**
+  String chatContextUsedOnly(String used);
+
+  /// Notice when the host has no context breakdown data.
+  ///
+  /// In en, this message translates to:
+  /// **'Context breakdown unavailable'**
+  String get chatContextUnavailable;
+
+  /// Loading message inside the context breakdown sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading context breakdown…'**
+  String get chatContextLoading;
+
+  /// Label showing the auto-compact token threshold.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-compact at {threshold}'**
+  String chatContextAutoCompact(String threshold);
+
+  /// Label for remaining free space in the context window.
+  ///
+  /// In en, this message translates to:
+  /// **'Free space'**
+  String get chatContextFreeSpace;
+
+  /// Section header for deferred context categories.
+  ///
+  /// In en, this message translates to:
+  /// **'Deferred'**
+  String get chatContextDeferred;
+
+  /// Context category label for conversation messages.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages'**
+  String get chatContextCatMessages;
+
+  /// Context category label for system tools.
+  ///
+  /// In en, this message translates to:
+  /// **'System tools'**
+  String get chatContextCatSystemTools;
+
+  /// Context category label for system prompt.
+  ///
+  /// In en, this message translates to:
+  /// **'System prompt'**
+  String get chatContextCatSystemPrompt;
+
+  /// Context category label for MCP tools.
+  ///
+  /// In en, this message translates to:
+  /// **'MCP tools'**
+  String get chatContextCatMcpTools;
+
+  /// Context category label for skills.
+  ///
+  /// In en, this message translates to:
+  /// **'Skills'**
+  String get chatContextCatSkills;
+
+  /// Context category label for MCP instructions.
+  ///
+  /// In en, this message translates to:
+  /// **'MCP instructions'**
+  String get chatContextCatMcpInstructions;
+
+  /// Context category label for memory files.
+  ///
+  /// In en, this message translates to:
+  /// **'Memory files'**
+  String get chatContextCatMemoryFiles;
+
+  /// Context category label for auto-compact buffer.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-compact buffer'**
+  String get chatContextCatAutoCompact;
+
+  /// Context category label for free space.
+  ///
+  /// In en, this message translates to:
+  /// **'Free space'**
+  String get chatContextCatFreeSpace;
+
+  /// Context category label for deferred MCP tools.
+  ///
+  /// In en, this message translates to:
+  /// **'MCP tools (deferred)'**
+  String get chatContextCatMcpDeferred;
+
+  /// Context category label for deferred system tools.
+  ///
+  /// In en, this message translates to:
+  /// **'System tools (deferred)'**
+  String get chatContextCatSystemDeferred;
+
+  /// AppBar title of the read-only task report page.
+  ///
+  /// In en, this message translates to:
+  /// **'Task Report'**
+  String get chatTaskReportTitle;
+
+  /// Toast shown when task.show returns not found.
+  ///
+  /// In en, this message translates to:
+  /// **'Task {taskId} not found'**
+  String chatTaskNotFound(String taskId);
+
+  /// Toast shown when a task has neither live terminal, report, nor native session.
+  ///
+  /// In en, this message translates to:
+  /// **'No live terminal, report, or session found for {taskId}'**
+  String chatTaskJumpUnavailable(String taskId);
+
+  /// Centered subtle divider showing how long a turn took when at least 10 seconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Worked {duration}'**
+  String chatWorkedDuration(String duration);
+
+  /// Button on a Feishu Card 2.0 table bar that opens the full-screen table preview.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand table'**
+  String get discExtCardZoomTable;
+
+  /// Toggle button on a Feishu Card 2.0 to expand raw fallback text.
+  ///
+  /// In en, this message translates to:
+  /// **'View raw text'**
+  String get discExtCardShowRaw;
+
+  /// Toggle button on a Feishu Card 2.0 to collapse raw fallback text.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide raw text'**
+  String get discExtCardHideRaw;
+
+  /// Subtle footer label on a read-only Feishu Card 2.0.
+  ///
+  /// In en, this message translates to:
+  /// **'Feishu card · Read-only'**
+  String get discExtCardReadOnlyFoot;
+
+  /// Short label on the Feishu sync toggle when sending locally only.
+  ///
+  /// In en, this message translates to:
+  /// **'Local only'**
+  String get discLarkLocalShort;
 }
 
 class _AppLocalizationsDelegate

@@ -11,6 +11,8 @@ const posseClientName = 'posse-flutter';
 const posseClientVersion = 1;
 const deflateCapability = 'posse.deflate.v1';
 const chunkCapability = 'posse.chunk.v1';
+const chatQueueCapability = 'posse.chatQueue.v1';
+const chatExtrasCapability = 'posse.chatExtras.v1';
 const posseCapabilities = [
   'posse.permission.v1',
   'posse.git.v1',
@@ -35,6 +37,8 @@ const posseCapabilities = [
   'posse.chat.v1',
   'posse.cheatsheet.v1',
   'posse.snippets.v1',
+  chatQueueCapability,
+  chatExtrasCapability,
   deflateCapability,
   chunkCapability,
 ];

@@ -5,7 +5,12 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../chat/anchor.dart';
 import '../chat/chat.dart';
+import '../chat/chat_image.dart';
+import '../chat/context_meter.dart';
+import '../chat/dock_widgets.dart';
 import '../chat/merge.dart';
+import '../chat/models.dart';
+import '../chat/task_jump.dart';
 import '../chat/transcript.dart';
 import '../l10n/l10n.dart';
 import '../protocol/rpc.dart';
@@ -1366,6 +1371,56 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
     }
     _scroll.addListener(_onScroll);
     unawaited(_page(initial: true));
+    unawaited(_loadOfflineContext());
+  }
+
+  late final ChatImageCache _imageCache = ChatImageCache(
+    () => widget.model.rpc,
+  );
+  ChatContextBreakdown? _contextBreakdown;
+
+  bool get _canReadContext =>
+      widget.session.id.isNotEmpty &&
+      const {
+        'claude',
+        'codex',
+        'antigravity',
+        'opencode',
+        'grok',
+      }.contains(widget.session.agent);
+
+  Future<void> _loadOfflineContext() async {
+    final rpc = widget.model.rpc;
+    if (rpc == null || !_canReadContext) return;
+    final s = widget.session;
+    try {
+      final bd = await readChatContextWithFallback(
+        rpc,
+        allowExtras:
+            widget.model.hostStatus == null || widget.model.supportsChatExtras,
+        agent: s.agent,
+        sessionId: s.id,
+        transcriptPath: s.path.isNotEmpty ? s.path : null,
+      );
+      if (mounted && bd != null && bd.known) {
+        setState(() => _contextBreakdown = bd);
+      }
+    } catch (_) {
+      // 历史上下文明细为只读附加信息，老常驻进程或离线时静默省略。
+    }
+  }
+
+  Future<void> _openOfflineContextSheet() async {
+    final s = widget.session;
+    if (!_canReadContext) return;
+    await showChatContextBreakdownSheet(
+      context,
+      model: widget.model,
+      agent: s.agent,
+      sessionId: s.id,
+      transcriptPath: s.path.isNotEmpty ? s.path : null,
+      initial: _contextBreakdown,
+    );
   }
 
   @override
@@ -1632,6 +1687,18 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
           ],
         ),
         actions: [
+          if (_canReadContext && widget.model.rpc != null)
+            Center(
+              child: ContextGaugeButton(
+                percent: _contextBreakdown?.known == true
+                    ? _contextBreakdown!.percent
+                    : null,
+                usedTokens: _contextBreakdown?.known == true
+                    ? _contextBreakdown!.totalTokens
+                    : 0,
+                onTap: () => unawaited(_openOfflineContextSheet()),
+              ),
+            ),
           if (displayTab != null)
             IconButton(
               tooltip: context.l10n.commonMore,
@@ -1820,11 +1887,26 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
         children: [
           ThinkingRun(blocks: thoughts),
           if (rest.isNotEmpty)
-            MessageBubble(message: message, blocks: rest, agent: agent),
+            MessageBubble(
+              message: message,
+              blocks: rest,
+              agent: agent,
+              imageCache: _imageCache,
+              sessionId: widget.session.id,
+              onTapTaskId: (id) =>
+                  unawaited(openTaskById(context, widget.model, id)),
+            ),
         ],
       );
     }
-    return MessageBubble(message: message, blocks: entry.blocks, agent: agent);
+    return MessageBubble(
+      message: message,
+      blocks: entry.blocks,
+      agent: agent,
+      imageCache: _imageCache,
+      sessionId: widget.session.id,
+      onTapTaskId: (id) => unawaited(openTaskById(context, widget.model, id)),
+    );
   }
 }
 

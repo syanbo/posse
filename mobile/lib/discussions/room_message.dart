@@ -79,6 +79,14 @@ extension _MessageViews on _DiscussionRoomState {
   }
 
   Widget turnDividerRow(DiscTurnSummary t) {
+    // 1:1 机器人直聊隐藏普通正常完成轮次的冗余 `#N ✓` 分隔条，仅保留待处理、关键或飞书来源轮次。
+    if (isDirectBotChat &&
+        t.statusKind == 'done' &&
+        !t.starred &&
+        !t.fromLark &&
+        !t.attention) {
+      return const SizedBox.shrink();
+    }
     final c = PosseColors.of(context);
     final l = context.l10n;
     final Color lineColor = switch (t.statusKind) {
@@ -433,6 +441,42 @@ extension _MessageViews on _DiscussionRoomState {
     );
   }
 
+  /// 当回复对应轮次耗时 >= 10 秒时，在回复下方居中绘制轻分割线「── 用时 XXs ──」。
+  Widget replyDurationDivider(DiscJson m) {
+    if (m['kind'] != 'reply') return const SizedBox.shrink();
+    final execId = discText(m, 'execution');
+    if (execId.isEmpty) return const SizedBox.shrink();
+    final x = state.executions
+        .where((e) => discText(e, 'id') == execId)
+        .firstOrNull;
+    if (x == null) return const SizedBox.shrink();
+    final started = DateTime.tryParse(discText(x, 'startedAt'));
+    final ended = DateTime.tryParse(discText(x, 'endedAt'));
+    if (started == null || ended == null || ended.isBefore(started)) {
+      return const SizedBox.shrink();
+    }
+    final dur = ended.difference(started);
+    if (dur.inSeconds < 10) return const SizedBox.shrink();
+    final c = PosseColors.of(context);
+    final label = context.l10n.chatWorkedDuration(discFormatDuration(dur));
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Row(
+        children: [
+          Expanded(child: Divider(height: 1, color: c.line)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Text(
+              label,
+              style: TextStyle(fontSize: Fs.tiny, color: c.faint),
+            ),
+          ),
+          Expanded(child: Divider(height: 1, color: c.line)),
+        ],
+      ),
+    );
+  }
+
   Widget message(
     DiscJson m, {
     FeishuDisplayQuote? syntheticQuote,
@@ -440,16 +484,19 @@ extension _MessageViews on _DiscussionRoomState {
   }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
+    final directBot = isDirectBotChat;
     final agentSide = isDiscAgentSide(m);
-    final rightSide = !agentSide;
     final rawBody = discText(m, 'body');
-    final parsedFeishu = rightSide
+    final parsedFeishu = !agentSide
         ? parseFeishuDisplayBody(rawBody)
         : FeishuDisplayMsg(fromFeishu: false, body: rawBody);
     final mine = own(m, parsedFeishu: parsedFeishu);
+    final isPeerHuman = !agentSide && !mine;
+    // 方案 A：仅房主自己右对齐，飞书同事/协作者与机器人统一左对齐；第三方飞书卡片铺满宽度。
+    final rightAligned = !agentSide && mine;
     final hasAtts = discList(m['attachments']).isNotEmpty;
     var body = parsedFeishu.fromFeishu ? parsedFeishu.body : rawBody;
-    if (rightSide && hasAtts) {
+    if (!agentSide && hasAtts) {
       body = stripFeishuImagePlaceholders(body);
     }
     final larkPeer = isDiscLarkPeerMessage(m) || parsedFeishu.fromFeishu;
@@ -472,69 +519,68 @@ extension _MessageViews on _DiscussionRoomState {
         );
     final cardMap = discMap(m['card']);
     final cardView = cardMap.isNotEmpty ? externalCardView(m, cardMap) : null;
-    final align = rightSide ? CrossAxisAlignment.end : CrossAxisAlignment.start;
+    final align = rightAligned
+        ? CrossAxisAlignment.end
+        : CrossAxisAlignment.start;
     final tags = [
       for (final t in discTargets(m))
         if (discText(t, 'name').isNotEmpty) discText(t, 'name'),
     ];
-    final header = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (!rightSide) ...[
-          avatar(m),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              discAuthorName(m),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: Fs.small,
-                fontWeight: Fw.medium,
-                color: c.text,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-        ],
-        if (rightSide && larkPeer) ...[
-          pill(l.discLarkSource, c.sky),
-          const SizedBox(width: 6),
-        ],
-        if (m['keyAt'] != null) ...[
-          ReiconView(Reicons.star, size: Ic.inline, color: c.honey),
-          const SizedBox(width: 4),
-        ],
-        Text(
-          stamp(m),
-          style: TextStyle(fontSize: Fs.small, color: c.faint),
-        ),
-        if (rightSide && displayAuthor.isNotEmpty && (!mine || larkPeer)) ...[
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              displayAuthor,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: Fs.small,
-                fontWeight: Fw.medium,
-                color: c.text,
-              ),
-            ),
-          ),
-        ],
-        if (rightSide) ...[
-          const SizedBox(width: 6),
-          mine
-              ? selfAvatar(_avatar)
-              : avatar(m, fallbackName: displayAuthor, forcePeer: true),
-        ],
-      ],
-    );
-    // 移动端左侧 Agent 头像已进标题行，正文直接占满全宽（省出 28px 阅读宽度）；右侧人类消息用紧凑气泡包裹。
     final msgId = discText(m, 'id');
     final draftOpen = expandedDrafts.contains(msgId);
+    final timeLabel = stamp(m);
+    void taskTapHandler(String taskId) {
+      unawaited(
+        openTaskById(
+          context,
+          widget.api.model,
+          taskId,
+          fallbackWorktreeId: discText(state.discussion, 'workspaceId'),
+          onNotice: (msg) => update(() => error = msg),
+        ),
+      );
+    }
+    // 卡片 2.0 头像与作者/时间行上移卡片上方；同事左对齐顶行 [头像] 姓名 · 时间（无冗余「飞书群」标签）；
+    // 1:1 机器人直聊不画头像头行；房主不画头像头行。
+    final showTopHeader =
+        cardView != null || isPeerHuman;
+    final topHeader = showTopHeader
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              avatar(
+                m,
+                fallbackName: displayAuthor,
+                forcePeer: isPeerHuman,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  displayAuthor.isNotEmpty ? displayAuthor : discAuthorName(m),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: Fs.small,
+                    fontWeight: Fw.medium,
+                    color: c.text,
+                  ),
+                ),
+              ),
+              if (m['keyAt'] != null) ...[
+                const SizedBox(width: 4),
+                ReiconView(Reicons.star, size: Ic.inline, color: c.honey),
+              ],
+              if (timeLabel.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Text(
+                  '· $timeLabel',
+                  style: TextStyle(fontSize: Fs.tiny, color: c.faint),
+                ),
+              ],
+            ],
+          )
+        : null;
+    final showBotCardHeader = !directBot && agentSide && cardView == null;
     final bodyContent = Column(
       crossAxisAlignment: align,
       children: [
@@ -579,7 +625,7 @@ extension _MessageViews on _DiscussionRoomState {
               ],
             ),
           ),
-        if (tags.isNotEmpty)
+        if (tags.isNotEmpty && !directBot)
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
             child: Wrap(
@@ -595,6 +641,7 @@ extension _MessageViews on _DiscussionRoomState {
           MarkdownView(
             body,
             style: TextStyle(fontSize: Fs.body, height: Lh.read, color: c.text),
+            onTapTaskId: taskTapHandler,
           ),
         if (discList(m['attachments']).isNotEmpty || m['hasReport'] == true)
           Padding(
@@ -602,7 +649,9 @@ extension _MessageViews on _DiscussionRoomState {
             child: Wrap(
               spacing: 8,
               runSpacing: 8,
-              alignment: rightSide ? WrapAlignment.end : WrapAlignment.start,
+              alignment: rightAligned
+                  ? WrapAlignment.end
+                  : WrapAlignment.start,
               children: [
                 for (final a in discList(m['attachments'])) attachment(m, a),
                 if (m['hasReport'] == true)
@@ -618,63 +667,161 @@ extension _MessageViews on _DiscussionRoomState {
       ],
     );
 
+    final horizontalPad = cardView != null
+        ? const EdgeInsets.fromLTRB(16, 8, 16, 8)
+        : rightAligned
+        ? const EdgeInsets.fromLTRB(_ownIndent, 8, 16, 8)
+        : directBot
+        ? const EdgeInsets.fromLTRB(16, 8, 16, 8)
+        : const EdgeInsets.fromLTRB(16, 8, 32, 8);
+
     return GestureDetector(
       key: ValueKey(m['id']),
       behavior: HitTestBehavior.opaque,
       onLongPress: () => messageActions(m),
       child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          rightSide ? _ownIndent : 16,
-          8,
-          rightSide ? 16 : 32,
-          8,
-        ),
+        padding: horizontalPad,
         child: Column(
           crossAxisAlignment: align,
           children: [
-            header,
-            const SizedBox(height: 6),
-            if (rightSide)
+            if (topHeader != null) ...[
+              topHeader,
+              const SizedBox(height: 6),
+            ],
+            if (rightAligned) ...[
+              // 房主右对齐中性无描边气泡（无头像头行）
               Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 12,
                   vertical: 8,
                 ),
                 decoration: BoxDecoration(
-                  color: mine ? c.soft(c.accent) : c.soft(c.sky),
+                  color: c.ownerBubble,
                   borderRadius: const BorderRadius.only(
                     topLeft: Radius.circular(Rd.card),
                     topRight: Radius.circular(Rd.small),
                     bottomLeft: Radius.circular(Rd.card),
                     bottomRight: Radius.circular(Rd.card),
                   ),
-                  border: Border.all(
-                    color: (mine ? c.accent : c.sky).withValues(alpha: 0.2),
+                ),
+                child: bodyContent,
+              ),
+              if (!directBot &&
+                  (m['keyAt'] != null ||
+                      (larkPeer && displayAuthor.isNotEmpty)))
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (m['keyAt'] != null) ...[
+                        ReiconView(
+                          Reicons.star,
+                          size: Ic.inline,
+                          color: c.honey,
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      if (larkPeer && displayAuthor.isNotEmpty) ...[
+                        Text(
+                          displayAuthor,
+                          style: TextStyle(fontSize: Fs.tiny, color: c.faint),
+                        ),
+                        if (timeLabel.isNotEmpty) const SizedBox(width: 4),
+                      ],
+                      if (timeLabel.isNotEmpty)
+                        Text(
+                          timeLabel,
+                          style: TextStyle(fontSize: Fs.tiny, color: c.faint),
+                        ),
+                    ],
                   ),
+                ),
+            ] else if (isPeerHuman)
+              // 同事左对齐柔蓝气泡
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: c.soft(c.sky),
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(Rd.small),
+                    topRight: Radius.circular(Rd.card),
+                    bottomLeft: Radius.circular(Rd.card),
+                    bottomRight: Radius.circular(Rd.card),
+                  ),
+                  border: Border.all(color: c.sky.withValues(alpha: 0.22)),
                 ),
                 child: bodyContent,
               )
             else if (cardView != null)
               bodyContent
-            else
+            else if (directBot) ...[
+              // 1:1 机器人直聊无边框 Markdown 正文（与活跃会话同构）
+              bodyContent,
+              if (m['kind'] == 'reply') replyDeliverableAndPermEcho(m),
+            ] else
+              // 飞书群/多人会话机器人轻中性表面卡片（botCard + 细线描边 + 轻圆角）
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: c.card,
-                  borderRadius: BorderRadius.circular(Rd.card),
+                  color: c.botCard,
+                  borderRadius: BorderRadius.circular(Rd.input),
                   border: Border.all(color: c.line),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (showBotCardHeader) ...[
+                      Row(
+                        children: [
+                          avatar(m),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              discAuthorName(m),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: Fs.small,
+                                fontWeight: Fw.medium,
+                                color: c.text,
+                              ),
+                            ),
+                          ),
+                          if (m['keyAt'] != null) ...[
+                            const SizedBox(width: 4),
+                            ReiconView(
+                              Reicons.star,
+                              size: Ic.inline,
+                              color: c.honey,
+                            ),
+                          ],
+                          if (timeLabel.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              '· $timeLabel',
+                              style: TextStyle(
+                                fontSize: Fs.tiny,
+                                color: c.faint,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     bodyContent,
                     if (m['kind'] == 'reply') replyDeliverableAndPermEcho(m),
                   ],
                 ),
               ),
-            if (!rightSide && cardView != null && m['kind'] == 'reply')
+            if (cardView != null && m['kind'] == 'reply')
               replyDeliverableAndPermEcho(m),
+            if (m['kind'] == 'reply') replyDurationDivider(m),
             if (canAnswer)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -924,8 +1071,13 @@ extension _MessageViews on _DiscussionRoomState {
     final label = author.isNotEmpty
         ? l.discReplyTo(author, summary)
         : l.discReplyPrefix(summary);
-    final child = Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
+    // 单行无竖杠轻底胶囊（对齐方案 A）
+    final child = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: c.wash,
+        borderRadius: BorderRadius.circular(Rd.button),
+      ),
       child: Text(
         label,
         maxLines: 1,
@@ -1216,11 +1368,11 @@ extension _MessageViews on _DiscussionRoomState {
     if (!hasCardContent) return null;
 
     final Color accentCol = switch (headerColor) {
-      'red' => c.danger,
-      'orange' || 'yellow' => c.honey,
-      'green' => c.sage,
-      'purple' => c.plum,
-      'grey' => c.muted,
+      'red' || 'carmine' || 'crimson' => c.danger,
+      'orange' || 'yellow' || 'wathet_orange' || 'amber' => c.honey,
+      'green' || 'turquoise' || 'lime' => c.sage,
+      'purple' || 'violet' || 'indigo' => c.plum,
+      'grey' || 'gray' || 'neutral' => c.muted,
       _ => c.sky,
     };
 
@@ -1230,6 +1382,15 @@ extension _MessageViews on _DiscussionRoomState {
         MarkdownView(
           cardBody,
           style: TextStyle(fontSize: Fs.small, height: Lh.body, color: c.text),
+          onTapTaskId: (taskId) => unawaited(
+            openTaskById(
+              context,
+              widget.api.model,
+              taskId,
+              fallbackWorktreeId: discText(state.discussion, 'workspaceId'),
+              onNotice: (msg) => update(() => error = msg),
+            ),
+          ),
         ),
       );
     }
@@ -1271,59 +1432,111 @@ extension _MessageViews on _DiscussionRoomState {
         ),
       );
     }
-    for (final tbl in tables) {
+    for (var ti = 0; ti < tables.length; ti++) {
+      final tbl = tables[ti];
       final cols = discStrings(tbl['columns']);
       final rows = [
         for (final r in (tbl['rows'] is List ? tbl['rows'] as List : const []))
           discStrings(r),
       ];
       if (rows.isEmpty) continue;
+      final effectiveCols = cols.isNotEmpty ? cols : rows.first;
       bodySections.add(
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Container(
-            decoration: BoxDecoration(
-              border: Border.all(color: c.line),
-              borderRadius: BorderRadius.circular(Rd.small),
-            ),
-            child: DataTable(
-              headingRowHeight: 30,
-              dataRowMinHeight: 28,
-              dataRowMaxHeight: 40,
-              horizontalMargin: 10,
-              columnSpacing: 14,
-              headingRowColor: WidgetStatePropertyAll(c.wash),
-              columns: [
-                for (final col in cols.isNotEmpty ? cols : rows.first)
-                  DataColumn(
-                    label: Text(
-                      col,
-                      style: TextStyle(
-                        fontSize: Fs.tiny,
-                        fontWeight: Fw.medium,
-                        color: c.muted,
-                      ),
-                    ),
-                  ),
-              ],
-              rows: [
-                for (final r in rows)
-                  DataRow(
-                    cells: [
-                      for (var ci = 0;
-                          ci < (cols.isNotEmpty ? cols.length : r.length);
-                          ci++)
-                        DataCell(
-                          Text(
-                            ci < r.length ? r[ci] : '',
-                            style: TextStyle(fontSize: Fs.tiny, color: c.text),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              decoration: BoxDecoration(
+                border: Border.all(color: c.line),
+                borderRadius: BorderRadius.circular(Rd.small),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: DataTable(
+                  headingRowHeight: 30,
+                  dataRowMinHeight: 28,
+                  dataRowMaxHeight: 40,
+                  horizontalMargin: 10,
+                  columnSpacing: 14,
+                  headingRowColor: WidgetStatePropertyAll(c.tableHead),
+                  columns: [
+                    for (final col in effectiveCols)
+                      DataColumn(
+                        label: Text(
+                          col,
+                          style: TextStyle(
+                            fontSize: Fs.tiny,
+                            fontWeight: Fw.medium,
+                            color: c.muted,
                           ),
                         ),
+                      ),
+                  ],
+                  rows: [
+                    for (final r in rows)
+                      DataRow(
+                        cells: [
+                          for (var ci = 0; ci < effectiveCols.length; ci++)
+                            DataCell(
+                              Text(
+                                ci < r.length ? r[ci] : '',
+                                style: TextStyle(
+                                  fontSize: Fs.tiny,
+                                  color: c.text,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerRight,
+              child: InkWell(
+                key: Key('disc-card-zoom-table-$msgId-$ti'),
+                borderRadius: BorderRadius.circular(Rd.button),
+                onTap: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) => _CardTablePreviewScreen(
+                      title: title.isNotEmpty ? title : l.discExtCardBadge,
+                      columns: effectiveCols,
+                      rows: rows,
+                    ),
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ReiconView(
+                        Reicons.openExternal,
+                        size: Ic.inline,
+                        color: c.accent,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        l.discExtCardZoomTable,
+                        style: TextStyle(
+                          fontSize: Fs.tiny,
+                          fontWeight: Fw.medium,
+                          color: c.accent,
+                        ),
+                      ),
                     ],
                   ),
-              ],
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       );
     }
@@ -1394,15 +1607,62 @@ extension _MessageViews on _DiscussionRoomState {
         ),
       );
     }
-    if (cardBody.isEmpty &&
-        validFields.isEmpty &&
-        tables.isEmpty &&
-        panels.isEmpty &&
-        fallback.isNotEmpty) {
+    final hasStructured =
+        cardBody.isNotEmpty ||
+        validFields.isNotEmpty ||
+        tables.isNotEmpty ||
+        panels.isNotEmpty;
+    if (!hasStructured && fallback.isNotEmpty) {
       bodySections.add(
         Text(
           fallback,
           style: TextStyle(fontSize: Fs.small, height: Lh.body, color: c.text),
+        ),
+      );
+    } else if (hasStructured && fallback.isNotEmpty) {
+      final rawOpen = expandedCardRaw.contains(msgId);
+      bodySections.add(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            InkWell(
+              borderRadius: BorderRadius.circular(Rd.button),
+              onTap: () => update(() {
+                if (rawOpen) {
+                  expandedCardRaw.remove(msgId);
+                } else {
+                  expandedCardRaw.add(msgId);
+                }
+              }),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(
+                  rawOpen ? l.discExtCardHideRaw : l.discExtCardShowRaw,
+                  style: TextStyle(fontSize: Fs.tiny, color: c.muted),
+                ),
+              ),
+            ),
+            if (rawOpen) ...[
+              const SizedBox(height: 4),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: c.wash,
+                  borderRadius: BorderRadius.circular(Rd.small),
+                ),
+                child: Text(
+                  fallback,
+                  style: TextStyle(
+                    fontSize: Fs.tiny,
+                    height: Lh.body,
+                    color: c.muted,
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
       );
     }
@@ -1423,13 +1683,9 @@ extension _MessageViews on _DiscussionRoomState {
                 accentBg: true,
               ),
             for (final act in disabledActions)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: c.wash,
-                  borderRadius: BorderRadius.circular(Rd.button),
-                  border: Border.all(color: c.line),
-                ),
+              _DashedCardPill(
+                color: c.line,
+                background: c.wash,
                 child: Text(
                   l.discExtCardDisabledHint(act),
                   style: TextStyle(fontSize: Fs.tiny, color: c.faint),
@@ -1468,29 +1724,39 @@ extension _MessageViews on _DiscussionRoomState {
         Text(note, style: TextStyle(fontSize: Fs.tiny, color: c.honey)),
       );
     }
-    if (writable) {
-      bodySections.add(
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton(
-            style: TextButton.styleFrom(
-              minimumSize: const Size(0, 28),
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: () {
-              update(() => quoteMessage(m));
-              focus.requestFocus();
-              scheduleSave();
-            },
+    bodySections.add(
+      Row(
+        children: [
+          ReiconView(Reicons.documentText, size: Ic.inline, color: c.faint),
+          const SizedBox(width: 4),
+          Expanded(
             child: Text(
-              l.discExtCardQuoteInspect,
-              style: TextStyle(fontSize: Fs.small, color: c.accent),
+              l.discExtCardReadOnlyFoot,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: Fs.tiny, color: c.faint),
             ),
           ),
-        ),
-      );
-    }
+          if (writable)
+            TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 28),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () {
+                update(() => quoteMessage(m));
+                focus.requestFocus();
+                scheduleSave();
+              },
+              child: Text(
+                l.discExtCardQuoteInspect,
+                style: TextStyle(fontSize: Fs.small, color: c.accent),
+              ),
+            ),
+        ],
+      ),
+    );
 
     return Container(
       width: double.infinity,
@@ -1504,9 +1770,22 @@ extension _MessageViews on _DiscussionRoomState {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
+          // 方案 A 低透明度语义渐变顶带（覆盖 6 组模板色）+ 高对比标题 + 半透明描边标签
           Container(
-            color: c.soft(accentCol),
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  accentCol.withValues(alpha: 0.14),
+                  accentCol.withValues(alpha: 0.04),
+                ],
+              ),
+              border: Border(
+                bottom: BorderSide(color: accentCol.withValues(alpha: 0.18)),
+              ),
+            ),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1515,13 +1794,24 @@ extension _MessageViews on _DiscussionRoomState {
                   runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text(
-                      source.isNotEmpty ? source : l.discExtCardBadge,
-                      style: TextStyle(
-                        fontSize: Fs.tiny,
-                        fontWeight: Fw.medium,
-                        color: accentCol,
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ReiconView(
+                          Reicons.documentText,
+                          size: Ic.inline,
+                          color: accentCol,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          source.isNotEmpty ? source : l.discExtCardBadge,
+                          style: TextStyle(
+                            fontSize: Fs.tiny,
+                            fontWeight: Fw.medium,
+                            color: accentCol,
+                          ),
+                        ),
+                      ],
                     ),
                     for (final tg in headerTags)
                       Container(
@@ -1530,8 +1820,11 @@ extension _MessageViews on _DiscussionRoomState {
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
-                          color: c.card,
+                          color: accentCol.withValues(alpha: 0.10),
                           borderRadius: BorderRadius.circular(Rd.small),
+                          border: Border.all(
+                            color: accentCol.withValues(alpha: 0.30),
+                          ),
                         ),
                         child: Text(
                           tg,
@@ -1545,13 +1838,13 @@ extension _MessageViews on _DiscussionRoomState {
                   ],
                 ),
                 if (title.isNotEmpty) ...[
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 6),
                   Text(
                     title,
                     style: TextStyle(
                       fontSize: Fs.body,
-                      fontWeight: Fw.medium,
-                      color: accentCol,
+                      fontWeight: Fw.bold,
+                      color: c.text,
                     ),
                   ),
                 ],
@@ -1639,96 +1932,6 @@ extension _MessageViews on _DiscussionRoomState {
                 child: Text(l.discOpenWorker),
               ),
             ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 手机端挂起权限审批卡片：复用 daemon 权威裁决接口（daemon 侧自动标记 source=mobile）。
-  Widget execPermissionCard(DiscJson perm, bool mine) {
-    final c = PosseColors.of(context);
-    final l = context.l10n;
-    final permId = discText(perm, 'id');
-    final tool = discText(perm, 'tool');
-    final summary = discText(perm, 'summary');
-    final workspace = discText(perm, 'workspace');
-    final ruleLabel = discText(perm, 'ruleLabel').trim();
-    final canDecide =
-        writable && permId.isNotEmpty && !_decidingPerms.contains(permId);
-    return Padding(
-      padding: EdgeInsets.only(left: mine ? 0 : Ic.inline + 6, top: 6),
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 340),
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: c.soft(c.honey),
-          borderRadius: BorderRadius.circular(Rd.button),
-          border: Border.all(color: c.honey, width: 0.5),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              tool.isNotEmpty ? l.chatAllowTitle(tool) : l.chatAllow,
-              style: TextStyle(
-                fontSize: Fs.small,
-                fontWeight: Fw.medium,
-                color: c.honey,
-              ),
-            ),
-            if (workspace.isNotEmpty) ...[
-              const SizedBox(height: 2),
-              Text(
-                workspace,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: mono(Fs.tiny, color: c.muted),
-              ),
-            ],
-            if (summary.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(
-                summary,
-                maxLines: 4,
-                overflow: TextOverflow.ellipsis,
-                style: mono(Fs.tiny, color: c.text),
-              ),
-            ],
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                FilledButton(
-                  style: answerStyle,
-                  onPressed: canDecide
-                      ? () => decidePermission(permId, 'allow')
-                      : null,
-                  child: Text(l.chatAllow),
-                ),
-                if (ruleLabel.isNotEmpty)
-                  FilledButton.tonal(
-                    style: answerStyle,
-                    onPressed: canDecide
-                        ? () => decidePermission(permId, 'allow_session')
-                        : null,
-                    child: Text(
-                      l.discPermAllowSessionRule(ruleLabel),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                OutlinedButton(
-                  style: answerStyle,
-                  onPressed: canDecide
-                      ? () => decidePermission(permId, 'deny')
-                      : null,
-                  child: Text(l.chatDeny),
-                ),
-              ],
-            ),
           ],
         ),
       ),
@@ -1942,9 +2145,10 @@ extension _MessageViews on _DiscussionRoomState {
         ));
       }
       if (isActive) {
+        // 移除机器人停止确认弹框，点击直调 discussion.stop 软停。
         actions.add((
           l.discStop,
-          () => action('stop', {'execution': x['id']}, title: l.discStop),
+          () => action('stop', {'execution': x['id']}),
         ));
       }
       if (['failed', 'interrupted', 'stopped', 'cancelled'].contains(st)) {
@@ -2008,7 +2212,6 @@ extension _MessageViews on _DiscussionRoomState {
         ),
         if (isActive && isMine) execProgressLine(x, mine),
         if (isActive && isMine) execDraftCard(x, mine),
-        for (final perm in pendingPerms) execPermissionCard(perm, mine),
         if (liveWaiting)
           execLiveWaitingCard(
             x,
@@ -2228,3 +2431,137 @@ class _DiscThumbViewState extends State<DiscThumbView> {
 
 /// 自己的话左边至少空出的宽度，和别人的话错开（同对话页的自己的话）。
 const double _ownIndent = 48;
+
+/// 方案 A 虚线边框只读回调胶囊（用于飞书卡片 2.0 不可在端内触发的交互按钮）。
+class _DashedCardPill extends StatelessWidget {
+  const _DashedCardPill({
+    required this.color,
+    required this.background,
+    required this.child,
+  });
+
+  final Color color;
+  final Color background;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      painter: _DashedRRectPainter(color: color, radius: Rd.button),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(Rd.button),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
+class _DashedRRectPainter extends CustomPainter {
+  const _DashedRRectPainter({required this.color, required this.radius});
+
+  final Color color;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rrect = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      Radius.circular(radius),
+    );
+    final path = Path()..addRRect(rrect);
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    const dash = 4.0;
+    const gap = 3.0;
+    for (final metric in path.computeMetrics()) {
+      var dist = 0.0;
+      while (dist < metric.length) {
+        final end = min(dist + dash, metric.length);
+        canvas.drawPath(metric.extractPath(dist, end), paint);
+        dist += dash + gap;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedRRectPainter old) =>
+      old.color != color || old.radius != radius;
+}
+
+/// 飞书卡片 2.0 宽表格全屏放大预览页，支持横纵双轴滚动查看。
+class _CardTablePreviewScreen extends StatelessWidget {
+  const _CardTablePreviewScreen({
+    required this.title,
+    required this.columns,
+    required this.rows,
+  });
+
+  final String title;
+  final List<String> columns;
+  final List<List<String>> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    return Scaffold(
+      appBar: AppBar(title: Text(title)),
+      body: SideSafe(
+        child: Scrollbar(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: c.card,
+                  border: Border.all(color: c.line),
+                  borderRadius: BorderRadius.circular(Rd.small),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: DataTable(
+                  headingRowColor: WidgetStatePropertyAll(c.tableHead),
+                  columns: [
+                    for (final col in columns)
+                      DataColumn(
+                        label: Text(
+                          col,
+                          style: TextStyle(
+                            fontSize: Fs.small,
+                            fontWeight: Fw.medium,
+                            color: c.muted,
+                          ),
+                        ),
+                      ),
+                  ],
+                  rows: [
+                    for (final r in rows)
+                      DataRow(
+                        cells: [
+                          for (var ci = 0; ci < columns.length; ci++)
+                            DataCell(
+                              Text(
+                                ci < r.length ? r[ci] : '',
+                                style: TextStyle(
+                                  fontSize: Fs.small,
+                                  color: c.text,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

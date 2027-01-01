@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
+import 'dock_widgets.dart';
 import 'prompt.dart';
 import '../ui/theme.dart';
-import '../ui/widgets.dart';
 import 'chat_style.dart';
 
 class ApprovalCard extends StatelessWidget {
@@ -12,76 +12,52 @@ class ApprovalCard extends StatelessWidget {
     required this.approval,
     required this.busy,
     required this.onDecision,
+    this.permId = 'active',
+    this.fullCommand = '',
+    this.workspace = '',
+    this.blockedSegments = const [],
+    this.ruleLabel = '',
+    this.allowRoundEligible = false,
+    this.onPeekTerminal,
   });
 
   final Approval approval;
   final bool busy;
   final void Function(String key) onDecision;
+  final String permId;
+  final String fullCommand;
+  final String workspace;
+  final List<String> blockedSegments;
+  final String ruleLabel;
+  final bool allowRoundEligible;
+  final VoidCallback? onPeekTerminal;
 
   @override
   Widget build(BuildContext context) {
-    final c = PosseColors.of(context);
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-      decoration: askCard(c),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const StatusHex(state: AgentState.waiting, size: Ic.medium),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  context.l10n.chatAllowTitle(approval.tool),
-                  style: TextStyle(
-                    fontSize: Fs.title,
-                    fontWeight: Fw.bold,
-                    color: c.text,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (approval.summary.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              constraints: const BoxConstraints(maxHeight: 140),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: c.code,
-                borderRadius: BorderRadius.circular(Rd.button),
-              ),
-              child: SingleChildScrollView(
-                child: Text(
-                  approval.summary,
-                  style: mono(Fs.small, color: c.muted, height: Lh.code),
-                ),
-              ),
-            ),
-          ],
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: TextButton(
-                  onPressed: busy ? null : () => onDecision(denyKey),
-                  child: Text(context.l10n.chatDeny),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton(
-                  onPressed: busy ? null : () => onDecision(allowKey),
-                  child: Text(context.l10n.chatAllow),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+    return ChatPermissionDock(
+      canWrite: true,
+      onPeekTerminal: onPeekTerminal == null ? null : (_) => onPeekTerminal!(),
+      onDecide: (_, behavior) {
+        final key = switch (behavior) {
+          'allow' => allowKey,
+          'deny' => denyKey,
+          _ => behavior,
+        };
+        onDecision(key);
+      },
+      items: [
+        ChatPermissionItem(
+          id: permId,
+          tool: approval.tool,
+          summary: approval.summary,
+          fullCommand: fullCommand,
+          workspace: workspace,
+          blockedSegments: blockedSegments,
+          ruleLabel: ruleLabel,
+          allowRoundEligible: allowRoundEligible,
+          busy: busy,
+        ),
+      ],
     );
   }
 }

@@ -3,8 +3,10 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
+import 'chat_image.dart';
 import 'markdown_view.dart';
 import 'models.dart';
+import 'task_jump.dart';
 import 'transcript.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
@@ -187,11 +189,19 @@ class MessageBubble extends StatelessWidget {
     required this.message,
     required this.blocks,
     required this.agent,
+    this.imageCache,
+    this.terminalId,
+    this.sessionId,
+    this.onTapTaskId,
   });
 
   final ChatMessage message;
   final List<ChatBlock> blocks;
   final String? agent;
+  final ChatImageCache? imageCache;
+  final String? terminalId;
+  final String? sessionId;
+  final ValueChanged<String>? onTapTaskId;
 
   @override
   Widget build(BuildContext context) {
@@ -247,13 +257,29 @@ class MessageBubble extends StatelessWidget {
   Widget _block(BuildContext context, String role, ChatBlock block) {
     final muted = chatMuted(context);
     if (block.type == 'image-ref') {
-      return Text(
-        block.path ?? block.url ?? context.l10n.chatImage,
-        style: TextStyle(fontSize: Fs.small, color: muted),
-      );
+      final label = block.path ?? block.url ?? context.l10n.chatImage;
+      final ref = block.imageRef?.trim() ?? '';
+      if (ref.isNotEmpty && imageCache != null) {
+        return ChatImageRefView(
+          cache: imageCache!,
+          handle: ref,
+          label: label,
+          terminalId: terminalId,
+          agent: agent,
+          sessionId: sessionId,
+        );
+      }
+      return Text(label, style: TextStyle(fontSize: Fs.small, color: muted));
     }
     final text = block.text ?? '';
     if (role == 'user') {
+      if (onTapTaskId != null && findTaskIdMatches(text).isNotEmpty) {
+        return MarkdownView(
+          text,
+          onTapTaskId: onTapTaskId,
+          style: const TextStyle(fontSize: Fs.body, height: Lh.read),
+        );
+      }
       return Text(
         text,
         style: const TextStyle(fontSize: Fs.body, height: Lh.read),
@@ -263,6 +289,7 @@ class MessageBubble extends StatelessWidget {
       return MarkdownView(
         text,
         copyActions: true,
+        onTapTaskId: onTapTaskId,
         style: TextStyle(
           fontStyle: FontStyle.italic,
           color: muted,
@@ -273,7 +300,12 @@ class MessageBubble extends StatelessWidget {
     final style = role == 'system'
         ? TextStyle(fontSize: Fs.small, color: muted, height: Lh.body)
         : const TextStyle(fontSize: Fs.body, height: Lh.read);
-    return MarkdownView(text, style: style, copyActions: true);
+    return MarkdownView(
+      text,
+      style: style,
+      copyActions: true,
+      onTapTaskId: onTapTaskId,
+    );
   }
 }
 

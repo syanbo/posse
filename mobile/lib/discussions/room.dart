@@ -14,9 +14,13 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_state.dart';
 import '../chat/anchor.dart';
 import '../chat/bubbles.dart';
+import '../chat/chat_image.dart';
 import '../chat/composer_attachments.dart';
+import '../chat/dock_widgets.dart';
 import '../chat/image_pick.dart';
 import '../chat/markdown_view.dart';
+import '../chat/models.dart';
+import '../chat/task_jump.dart';
 import '../files/save.dart';
 import '../l10n/l10n.dart';
 import '../protocol/rpc.dart';
@@ -107,10 +111,27 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   List<DiscJson>? hits;
   int read = 0;
   List<DiscJson> attachments = [];
+  /// 从讨论预发送队列召回的附件（24h 租约免重传：每项含 token/attachmentId/name/type/size）。
+  List<DiscJson> recalledAttachments = [];
   final localFiles = <String, XFile>{};
   /// 仅留内存的待发图片预览字节（按 staged 索引，不写入草稿持久化）。
   final attachmentPreviews = <String, Uint8List>{};
   DiscJson? pending;
+
+  /// 底部停靠栈状态（Todo / 多级后台任务 / 排队消息 / 无弹窗软停）。
+  bool todosCollapsed = false;
+  String todosDismissedSig = '';
+  Timer? todosAutoHideTimer;
+  bool tasksCollapsed = false;
+  bool tasksUserToggled = false;
+  bool tasksHadRunning = false;
+  String tasksDismissedSig = '';
+  bool queueCollapsed = false;
+  final queueBusyIds = <String>{};
+  bool queueResuming = false;
+  bool discQueueUnsupported = false;
+  bool stopping = false;
+  final expandedCardRaw = <String>{};
 
   /// 操作的报错。放在 notifier 里：详情页是压在上面的另一个页面，房间页 setState 不会重画它，
   /// 它要自己听着，报错才看得见
@@ -257,6 +278,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       clientId = discText(saved, 'clientId');
       read = discInt(saved, 'read');
       attachments = discList(saved['attachments']);
+      recalledAttachments = discList(saved['recalledAttachments']);
       if (saved['pending'] is Map) pending = discMap(saved['pending']);
       restored = true;
     });
@@ -361,6 +383,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   void changed() {
     pruneAnsweredMultiDrafts();
     syncClock();
+    syncDockStates();
     final nextTail = _feedTail();
     final beforeTail = _lastTail;
     _lastTail = nextTail;
@@ -465,6 +488,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     timer?.cancel();
     saveTimer?.cancel();
     clockTimer?.cancel();
+    todosAutoHideTimer?.cancel();
     if (restored) unawaited(save());
     WidgetsBinding.instance.removeObserver(this);
     input.removeListener(scheduleSave);
@@ -497,6 +521,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     'clientId': clientId,
     'read': read,
     'attachments': attachments,
+    if (recalledAttachments.isNotEmpty)
+      'recalledAttachments': recalledAttachments,
     if (pending != null) 'pending': pending,
   });
   int get _latestReadSeq => max(state.last, discInt(state.discussion, 'msgSeq'));
@@ -642,6 +668,353 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   bool get isLarkGroup =>
       state.discussion['lark'] == true &&
       discText(state.discussion, 'larkChatType') == 'group';
+
+  /// 1:1 机器人直聊（非飞书群、单机器人成员）：消息流与活跃会话同构。
+  bool get isDirectBotChat =>
+      state.discussion['lark'] != true &&
+      activeMembers.length <= 1 &&
+      (isBotManagedRoom ||
+          activeMembers.any((m) => discText(m, 'botId').isNotEmpty));
+
+  /// 收集当前房间展示用的成员 Todo 列表（优先单机器人，其次首个非空成员）。
+  List<ChatTodoItem> activeMemberTodos() {
+    if (state.memberTodos.isEmpty) return const [];
+    final single = singleDirectBot;
+    if (single != null) {
+      final sid = discText(single, 'id');
+      final list = state.memberTodos[sid];
+      if (list != null && list.isNotEmpty) return list;
+    }
+    for (final list in state.memberTodos.values) {
+      if (list.isNotEmpty) return list;
+    }
+    return const [];
+  }
+
+  /// 汇总所有活跃成员的后台任务与多级派发树（按任务 ID 去重并套用 10 分钟可见窗口）。
+  (int, List<ChatTaskItem>) activeMemberTasks() {
+    if (state.memberTasks.isEmpty) return (0, const []);
+    var running = 0;
+    final seen = <String>{};
+    final raw = <ChatTaskItem>[];
+    for (final st in state.memberTasks.values) {
+      running += st.runningCount;
+      for (final item in st.items) {
+        if (item.id.isNotEmpty && !seen.add(item.id)) continue;
+        raw.add(item);
+      }
+    }
+    return (running, filterVisibleChatTasks(raw));
+  }
+
+  String activeContextMemberId() {
+    final single = singleDirectBot;
+    if (single != null && discText(single, 'id').isNotEmpty) {
+      return discText(single, 'id');
+    }
+    if (state.memberContext.isNotEmpty) {
+      return state.memberContext.keys.first;
+    }
+    for (final m in activeMembers) {
+      if (discMine(m, widget.self) && discText(m, 'id').isNotEmpty) {
+        return discText(m, 'id');
+      }
+    }
+    return '';
+  }
+
+  DiscContextBrief? activeMemberContext() {
+    final mid = activeContextMemberId();
+    if (mid.isNotEmpty && state.memberContext.containsKey(mid)) {
+      return state.memberContext[mid];
+    }
+    for (final brief in state.memberContext.values) {
+      if (brief.known) return brief;
+    }
+    return null;
+  }
+
+  /// 返回当前本机正在运行的执行（优先单机器人），供输入卡红方块直停与忙碌入队判断。
+  DiscJson? activeOwnExecution() {
+    final single = singleDirectBot;
+    final singleId = single == null ? '' : discText(single, 'id');
+    DiscJson? fallback;
+    for (final x in state.executions) {
+      if (!discMine(x, widget.self)) continue;
+      if (!const {'starting', 'running', 'waiting'}.contains(x['state'])) {
+        continue;
+      }
+      if (singleId.isNotEmpty && discText(x, 'member') == singleId) return x;
+      fallback ??= x;
+    }
+    return fallback;
+  }
+
+  bool get botWorking => writable && activeOwnExecution() != null;
+
+  void syncDockStates() {
+    final todos = activeMemberTodos();
+    final todoSig = chatTodosSignature(todos);
+    if (todos.isEmpty) {
+      todosAutoHideTimer?.cancel();
+      todosDismissedSig = '';
+    } else {
+      if (todoSig != todosDismissedSig) {
+        todosDismissedSig = '';
+      }
+      todosAutoHideTimer?.cancel();
+      if (todos.every((t) => t.status == 'completed')) {
+        todosAutoHideTimer = Timer(const Duration(seconds: 4), () {
+          if (mounted && chatTodosSignature(activeMemberTodos()) == todoSig) {
+            setState(() => todosDismissedSig = todoSig);
+          }
+        });
+      }
+    }
+    final (runningCount, visibleTasks) = activeMemberTasks();
+    final taskSig = chatTasksSignature(runningCount, visibleTasks);
+    if (taskSig != tasksDismissedSig) tasksDismissedSig = '';
+    if (runningCount == 0 && visibleTasks.isNotEmpty) {
+      if (tasksHadRunning || !tasksUserToggled) {
+        tasksCollapsed = true;
+        tasksUserToggled = false;
+      }
+    } else if (runningCount > 0 && !tasksHadRunning) {
+      tasksCollapsed = false;
+      tasksUserToggled = false;
+    }
+    tasksHadRunning = runningCount > 0;
+  }
+
+  void clearCompletedDocksOnSend() {
+    final (runningCount, visibleTasks) = activeMemberTasks();
+    if (runningCount == 0 && visibleTasks.isNotEmpty) {
+      tasksDismissedSig = chatTasksSignature(0, visibleTasks);
+    }
+    final todos = activeMemberTodos();
+    if (todos.isNotEmpty && todos.every((t) => t.status == 'completed')) {
+      todosAutoHideTimer?.cancel();
+      todosDismissedSig = chatTodosSignature(todos);
+    }
+  }
+
+  /// 直接软停当前运行中的机器人执行（无确认弹框）。
+  Future<void> softStopBot() async {
+    final exec = activeOwnExecution();
+    if (exec == null || stopping || !writable) return;
+    setState(() => stopping = true);
+    try {
+      await widget.api.call('stop', {'execution': discText(exec, 'id')});
+      await state.poll();
+    } catch (e) {
+      if (mounted) setState(() => error = e);
+    } finally {
+      if (mounted) setState(() => stopping = false);
+    }
+  }
+
+  Future<void> discQueueSendNow(DiscMergedQueueEntry entry) async {
+    if (!writable || queueBusyIds.contains(entry.id)) return;
+    setState(() => queueBusyIds.add(entry.id));
+    try {
+      if (entry.draft != null) {
+        final res = await widget.api.call('queue.sendNow', {
+          'discussion': widget.room,
+          'id': entry.id,
+        });
+        state.applyQueueSnapshot(res);
+        unawaited(latest());
+      } else if (entry.exec != null && entry.canPreempt) {
+        await widget.api.call('interrupt_prev', {'execution': entry.id});
+        unawaited(state.poll());
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = e);
+    } finally {
+      if (mounted) setState(() => queueBusyIds.remove(entry.id));
+    }
+  }
+
+  Future<void> discQueueRecall(DiscJson draft) async {
+    final id = discText(draft, 'id');
+    if (!writable || id.isEmpty || queueBusyIds.contains(id)) return;
+    setState(() => queueBusyIds.add(id));
+    try {
+      final res = await widget.api.call('queue.recall', {
+        'discussion': widget.room,
+        'id': id,
+      });
+      if (!mounted) return;
+      state.applyQueueSnapshot(res);
+      final item = discMap(res['item']).isNotEmpty
+          ? discMap(res['item'])
+          : draft;
+      final token = discText(res, 'recalledToken');
+      final body = discText(item, 'body');
+      final merged = [
+        if (body.isNotEmpty) body,
+        if (input.text.isNotEmpty) input.text,
+      ].join('\n');
+      final restored = <DiscJson>[
+        if (token.isNotEmpty)
+          for (final a in discList(item['attachments']))
+            if (discText(a, 'id').isNotEmpty)
+              {
+                'token': token,
+                'attachmentId': discText(a, 'id'),
+                'name': discText(a, 'name'),
+                'type': discText(a, 'type'),
+                'size': discInt(a, 'size'),
+              },
+      ];
+      setState(() {
+        input.value = TextEditingValue(
+          text: merged,
+          selection: TextSelection.collapsed(offset: merged.length),
+        );
+        if (quote.isEmpty && discText(item, 'quote').isNotEmpty) {
+          quote = discText(item, 'quote');
+        }
+        if (item['syncToLark'] == true && isLarkGroup) {
+          syncToLark = true;
+        }
+        if (restored.isNotEmpty) {
+          recalledAttachments.insertAll(0, restored);
+        }
+        clientId = '';
+      });
+      scheduleSave();
+      focus.requestFocus();
+    } catch (e) {
+      if (mounted) setState(() => error = e);
+    } finally {
+      if (mounted) setState(() => queueBusyIds.remove(id));
+    }
+  }
+
+  Future<void> discQueueRemove(DiscMergedQueueEntry entry) async {
+    if (!writable || queueBusyIds.contains(entry.id)) return;
+    setState(() => queueBusyIds.add(entry.id));
+    try {
+      if (entry.draft != null) {
+        final res = await widget.api.call('queue.remove', {
+          'discussion': widget.room,
+          'id': entry.id,
+        });
+        state.applyQueueSnapshot(res);
+      } else if (entry.exec != null) {
+        await widget.api.call('cancel', {'execution': entry.id});
+        unawaited(state.poll());
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = e);
+    } finally {
+      if (mounted) setState(() => queueBusyIds.remove(entry.id));
+    }
+  }
+
+  Future<void> discQueueResume() async {
+    if (!writable || queueResuming) return;
+    setState(() => queueResuming = true);
+    try {
+      final res = await widget.api.call('queue.resume', {
+        'discussion': widget.room,
+      });
+      state.applyQueueSnapshot(res);
+      unawaited(state.poll());
+    } catch (e) {
+      if (mounted) setState(() => error = e);
+    } finally {
+      if (mounted) setState(() => queueResuming = false);
+    }
+  }
+
+  Future<void> openDiscQueueLightbox(DiscJson draft, int thumbIndex) async {
+    final draftId = discText(draft, 'id');
+    final images = [
+      for (final a in discList(draft['attachments']))
+        if (discText(a, 'type').startsWith('image/') ||
+            isImageFile(discText(a, 'name')))
+          a,
+    ];
+    if (draftId.isEmpty || images.isEmpty) return;
+    final attIds = [for (final a in images) discText(a, 'id')];
+    await showChatImageLightbox(
+      context,
+      initialIndex: thumbIndex.clamp(0, images.length - 1),
+      images: [
+        for (final a in images)
+          ChatLightboxImage(
+            label: discText(a, 'name'),
+            loadFull: () async {
+              try {
+                return await widget.api.download(
+                  widget.room,
+                  '',
+                  discText(a, 'id'),
+                  queueId: draftId,
+                );
+              } catch (_) {
+                return null;
+              }
+            },
+          ),
+      ],
+      onDelete: !writable
+          ? null
+          : (idx) async {
+              if (idx < 0 || idx >= attIds.length) return false;
+              final attId = attIds[idx];
+              try {
+                final res = await widget.api.call('queue.remove', {
+                  'discussion': widget.room,
+                  'id': draftId,
+                  'attachmentId': attId,
+                });
+                attIds.removeAt(idx);
+                state.applyQueueSnapshot(res);
+                return true;
+              } catch (e) {
+                if (mounted) setState(() => error = e);
+                return false;
+              }
+            },
+    );
+  }
+
+  Future<void> openDiscContextSheet() async {
+    final memberId = activeContextMemberId();
+    final brief = activeMemberContext();
+    await showChatContextBreakdownSheet(
+      context,
+      model: widget.api.model,
+      discussion: widget.room,
+      member: memberId.isNotEmpty ? memberId : null,
+      initial: brief?.toBreakdown(),
+    );
+  }
+
+  void peekPermissionTerminal(String permId) {
+    final perm = state.permissions
+        .where((p) => discText(p, 'id') == permId)
+        .firstOrNull;
+    if (perm == null) return;
+    final execId = discText(perm, 'execId');
+    final exec = state.executions
+        .where((x) => discText(x, 'id') == execId)
+        .firstOrNull;
+    if (exec != null && discText(exec, 'worker').isNotEmpty) {
+      worker(exec);
+      return;
+    }
+    final memberId = discText(perm, 'member');
+    final mem = state.members
+        .where((m) => discText(m, 'id') == memberId)
+        .firstOrNull;
+    if (mem != null && discText(mem, 'worker').isNotEmpty) {
+      worker(mem);
+    }
+  }
 
   DiscFeedProjection currentFeed() => buildDiscFeedItems(
     messages: state.messages,
@@ -952,14 +1325,16 @@ class _DiscussionRoomState extends State<DiscussionRoom>
 
   Future<void> send() async {
     if (sending || !writable || uploading) return;
+    final hasAnyAttachments =
+        attachments.isNotEmpty || recalledAttachments.isNotEmpty;
     if (pending == null &&
         input.text.trim().isEmpty &&
-        (answering.isNotEmpty || attachments.isEmpty)) {
+        (answering.isNotEmpty || !hasAnyAttachments)) {
       return;
     }
     if (pending == null &&
         answering.isEmpty &&
-        attachments.isEmpty &&
+        !hasAnyAttachments &&
         canResetBotChat &&
         input.text.trim() == '/new') {
       setState(() {
@@ -972,13 +1347,99 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       await resetBotChat();
       return;
     }
+    clearCompletedDocksOnSend();
+    final l = context.l10n;
+    final directBot = singleDirectBot;
+    final targetId = directBot == null ? '' : discText(directBot, 'id');
+    // 忙碌、暂停或队列非空时优先走 discussion.queue.enqueue；遇老常驻进程 method_not_found 时：
+    // 无召回附件自动降级回 discussion.post，有召回附件保留草稿并提示升级（绝不丢图）。
+    final shouldQueue =
+        pending == null &&
+        answering.isEmpty &&
+        (activeOwnExecution() != null ||
+            state.queuePaused ||
+            state.queuedDrafts.isNotEmpty);
+    if (shouldQueue) {
+      final supportsQueue =
+          !discQueueUnsupported &&
+          (widget.api.model.hostStatus == null ||
+              widget.api.model.supportsChatQueue);
+      if (!supportsQueue) {
+        if (recalledAttachments.isNotEmpty) {
+          setState(() => error = l.chatQueueRecalledOldDesktop);
+          return;
+        }
+      } else {
+        setState(() {
+          sending = true;
+          error = null;
+        });
+        clientId = clientId.isEmpty ? discRequestId() : clientId;
+        final queuePayload = <String, Object?>{
+          'discussion': widget.room,
+          'body': input.text,
+          'quote': quote,
+          'target': targetId,
+          'clientId': clientId,
+          if (isLarkGroup && syncToLark) 'syncToLark': true,
+          if (attachments.isNotEmpty)
+            'attachments': attachments
+                .map((a) => {'staged': a['staged'], 'name': a['name']})
+                .toList(),
+          if (recalledAttachments.isNotEmpty)
+            'recalledAttachments': recalledAttachments
+                .map(
+                  (r) => {
+                    'token': discText(r, 'token'),
+                    'attachmentId': discText(r, 'attachmentId'),
+                  },
+                )
+                .toList(),
+        };
+        var fallbackToPost = false;
+        try {
+          final res = await widget.api.call('queue.enqueue', queuePayload);
+          if (!mounted) return;
+          state.applyQueueSnapshot(res);
+          setState(() {
+            input.clear();
+            quote = '';
+            attachments = [];
+            recalledAttachments = [];
+            localFiles.clear();
+            attachmentPreviews.clear();
+            clientId = '';
+          });
+          await save();
+          return;
+        } on RpcException catch (e) {
+          if (e.missingMethod) {
+            discQueueUnsupported = true;
+            if (recalledAttachments.isNotEmpty) {
+              if (mounted) {
+                setState(() => error = l.chatQueueRecalledOldDesktop);
+              }
+              return;
+            }
+            fallbackToPost = true;
+          } else {
+            if (mounted) setState(() => error = e);
+            return;
+          }
+        } catch (e) {
+          if (mounted) setState(() => error = e);
+          return;
+        } finally {
+          if (mounted && !fallbackToPost) setState(() => sending = false);
+        }
+        if (mounted) setState(() => sending = false);
+      }
+    }
     setState(() {
       sending = true;
       error = null;
     });
     clientId = clientId.isEmpty ? discRequestId() : clientId;
-    final directBot = singleDirectBot;
-    final targetId = directBot == null ? '' : discText(directBot, 'id');
     pending ??= answering.isNotEmpty
         ? {'question': answering, 'body': input.text, 'clientId': clientId}
         : {
@@ -991,6 +1452,15 @@ class _DiscussionRoomState extends State<DiscussionRoom>
             'attachments': attachments
                 .map((a) => {'staged': a['staged'], 'name': a['name']})
                 .toList(),
+            if (recalledAttachments.isNotEmpty)
+              'recalledAttachments': recalledAttachments
+                  .map(
+                    (r) => {
+                      'token': discText(r, 'token'),
+                      'attachmentId': discText(r, 'attachmentId'),
+                    },
+                  )
+                  .toList(),
           };
     await save();
     try {
@@ -1005,6 +1475,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
         // 回答不带附件：已选的附件留在草稿里，下一条发言再发
         if (!answered) {
           attachments = [];
+          recalledAttachments = [];
           localFiles.clear();
           attachmentPreviews.clear();
         }
@@ -1133,7 +1604,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       return;
     }
     const maxAttachments = 10;
-    final roomBefore = maxAttachments - attachments.length;
+    final roomBefore =
+        maxAttachments - attachments.length - recalledAttachments.length;
     if (roomBefore <= 0) {
       setState(() => error = RpcException('discussion_file_limit', ''));
       return;
@@ -1156,7 +1628,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
           answering.isNotEmpty) {
         return;
       }
-      final remaining = maxAttachments - attachments.length;
+      final remaining =
+          maxAttachments - attachments.length - recalledAttachments.length;
       if (remaining <= 0) {
         setState(() => error = RpcException('discussion_file_limit', ''));
         return;
@@ -1175,7 +1648,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
           if (!mounted ||
               !writable ||
               pending != null ||
-              attachments.length >= maxAttachments) {
+              attachments.length + recalledAttachments.length >=
+                  maxAttachments) {
             return;
           }
           setState(() {
@@ -2148,6 +2622,33 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                               FocusManager.instance.primaryFocus?.unfocus(),
                           child: state.loading
                               ? const Center(child: HexSpinner(size: Ic.hero))
+                              : (turnFilter.isEmpty &&
+                                    state.messages.isEmpty &&
+                                    isDirectBotChat &&
+                                    singleDirectBot != null)
+                              ? Center(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      AgentTile(
+                                        agent: discText(
+                                          singleDirectBot!,
+                                          'agent',
+                                        ),
+                                        size: Ic.hero,
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        discText(singleDirectBot!, 'name'),
+                                        style: TextStyle(
+                                          fontSize: Fs.title,
+                                          fontWeight: Fw.bold,
+                                          color: c.text,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                )
                               : EmptyState(
                                   icon: Reicons.forum,
                                   text: turnFilter.isNotEmpty &&
@@ -2331,7 +2832,10 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                 ],
               ),
             ),
-            if (!searching) composer(),
+            if (!searching) ...[
+              ChatDockContainer(children: dockStackWidgets()),
+              composer(),
+            ],
           ],
         ),
       ),

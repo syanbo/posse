@@ -741,24 +741,26 @@ void main() {
       );
       await t.pumpAndSettle();
 
-      // 长按 Agent 回复点「引用」后显示引用芯片；点 × 清空引用
+      // 长按 Agent 回复点「引用」后显示单行无竖杠引用胶囊；点 × 清空引用
       await t.longPress(find.text('Initial proposal ready.'));
       await t.pumpAndSettle();
       await t.tap(find.text('引用'));
       await t.pumpAndSettle();
-      expect(find.textContaining('引用 · '), findsOneWidget);
-      final quoteChip = find.ancestor(
-        of: find.textContaining('引用 · '),
-        matching: find.byType(Container),
-      ).first;
+      expect(find.textContaining('Claude'), findsAtLeastNWidgets(1));
+      final quoteCapsule = find
+          .ancestor(
+            of: find.textContaining('Initial proposal ready.').last,
+            matching: find.byType(Container),
+          )
+          .first;
       await t.tap(
         find.descendant(
-          of: quoteChip,
+          of: quoteCapsule,
           matching: find.byReicon(Reicons.close),
         ),
       );
       await t.pumpAndSettle();
-      expect(find.textContaining('引用 · '), findsNothing);
+      expect(find.textContaining('↩ Claude'), findsNothing);
 
       // 输入含 @ 文本直接发往绑定机器人成员，不弹候选列表、不带多目标 targets
       await t.enterText(find.byType(TextField), 'Review @other cleanly');
@@ -1308,7 +1310,7 @@ void main() {
       );
       await settle(t);
 
-      // 空 id 的权限项被过滤，仅渲染有效 perm_1；allow_session 带本地化前缀且单行省略
+      // 空 id 的权限项被过滤，仅渲染有效 perm_1；底部停靠垂直编号卡内 allow_session 带本地化前缀且单行省略
       expect(find.textContaining('EmptyIdTool'), findsNothing);
       final allowSessionText = find.text('本会话允许：Bash(go test)');
       expect(allowSessionText, findsOneWidget);
@@ -1317,23 +1319,22 @@ void main() {
       expect(labelWidget.maxLines, 1);
       expect(labelWidget.overflow, TextOverflow.ellipsis);
 
-      final allowBtn = find.widgetWithText(FilledButton, '允许');
-      final sessionBtn = find.ancestor(
-        of: allowSessionText,
-        matching: find.byType(FilledButton),
+      final allowOpt = find.byKey(const Key('chat-perm-allow-perm_1'));
+      final sessionOpt = find.byKey(
+        const Key('chat-perm-allow_session-perm_1'),
       );
-      final denyBtn = find.widgetWithText(OutlinedButton, '拒绝');
-      expect(t.widget<FilledButton>(allowBtn).onPressed, isNotNull);
-      expect(t.widget<FilledButton>(sessionBtn).onPressed, isNotNull);
-      expect(t.widget<OutlinedButton>(denyBtn).onPressed, isNotNull);
+      final denyOpt = find.byKey(const Key('chat-perm-deny-perm_1'));
+      expect(t.widget<InkWell>(allowOpt).onTap, isNotNull);
+      expect(t.widget<InkWell>(sessionOpt).onTap, isNotNull);
+      expect(t.widget<InkWell>(denyOpt).onTap, isNotNull);
 
-      // 提交中禁用所有按钮，重复点击不会二次发 RPC
-      await t.tap(sessionBtn);
+      // 提交中禁用所有选项，重复点击不会二次发 RPC
+      await t.tap(sessionOpt);
       await t.pump();
-      expect(t.widget<FilledButton>(allowBtn).onPressed, isNull);
-      expect(t.widget<FilledButton>(sessionBtn).onPressed, isNull);
-      expect(t.widget<OutlinedButton>(denyBtn).onPressed, isNull);
-      await t.tap(sessionBtn, warnIfMissed: false);
+      expect(t.widget<InkWell>(allowOpt).onTap, isNull);
+      expect(t.widget<InkWell>(sessionOpt).onTap, isNull);
+      expect(t.widget<InkWell>(denyOpt).onTap, isNull);
+      await t.tap(sessionOpt, warnIfMissed: false);
       await t.pump();
       final decideCalls = rpc.calls
           .where((c) => c.method == 'discussion.permission.decide')
@@ -1342,15 +1343,15 @@ void main() {
       expect(decideCalls.single.params['permId'], 'perm_1');
       expect(decideCalls.single.params['behavior'], 'allow_session');
 
-      // 完成后解锁按钮
+      // 完成后解锁选项
       decideGate.complete();
       await settle(t);
-      expect(t.widget<FilledButton>(allowBtn).onPressed, isNotNull);
+      expect(t.widget<InkWell>(allowOpt).onTap, isNotNull);
 
       await t.pumpWidget(const SizedBox());
       await settle(t);
 
-      // writable == false（归档态）时禁用所有审批按钮
+      // writable == false（归档态）时禁用所有审批选项
       archived = true;
       await t.pumpWidget(
         MaterialApp(
@@ -1366,9 +1367,9 @@ void main() {
         ),
       );
       await settle(t);
-      expect(t.widget<FilledButton>(allowBtn).onPressed, isNull);
-      expect(t.widget<FilledButton>(sessionBtn).onPressed, isNull);
-      expect(t.widget<OutlinedButton>(denyBtn).onPressed, isNull);
+      expect(t.widget<InkWell>(allowOpt).onTap, isNull);
+      expect(t.widget<InkWell>(sessionOpt).onTap, isNull);
+      expect(t.widget<InkWell>(denyOpt).onTap, isNull);
 
       await t.pumpWidget(const SizedBox());
       await settle(t);

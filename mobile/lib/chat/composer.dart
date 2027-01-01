@@ -6,8 +6,9 @@ import '../voice/voice_bar.dart';
 import '../voice/voice_controller.dart';
 import '../ui/reicon.dart';
 import 'composer_attachments.dart';
+import 'dock_widgets.dart';
 
-/// 对话页底部的输入区：待发附件托盘、选图/文件按钮、输入框和发送按钮。状态都在对话页里，这里只画。
+/// 对话页底部的输入区：待发附件托盘、选图/文件按钮、输入框、软停按钮与发送按钮。状态都在对话页里，这里只画。
 class ChatComposer extends StatelessWidget {
   const ChatComposer({
     super.key,
@@ -26,6 +27,10 @@ class ChatComposer extends StatelessWidget {
     required this.onPaste,
     required this.onContentInserted,
     this.voice,
+    this.working = false,
+    this.stopping = false,
+    this.onStop,
+    this.contextControl,
   });
 
   final TextEditingController controller;
@@ -47,6 +52,14 @@ class ChatComposer extends StatelessWidget {
   final VoidCallback onPaste;
   final ValueChanged<KeyboardInsertedContent> onContentInserted;
   final VoiceController? voice;
+
+  /// 活跃回复进行中时展示右下红方块 `■` 软停按钮（空输入单显 `■`，有内容时与 `↑` 并排）。
+  final bool working;
+  final bool stopping;
+  final VoidCallback? onStop;
+
+  /// 可选的 228.5° 上下文表盘入口控件。
+  final Widget? contextControl;
 
   void _pasteFromMenu(EditableTextState state) {
     state.hideToolbar();
@@ -144,11 +157,11 @@ class ChatComposer extends StatelessWidget {
     VoiceController? voiceCtrl,
   ) {
     final busyVoice = voiceCtrl != null && voiceCtrl.isBusy;
-    final ready =
-        !sending &&
-        !busyVoice &&
-        connected &&
-        (attachments.isNotEmpty || controller.text.trim().isNotEmpty);
+    final hasInput =
+        attachments.isNotEmpty || controller.text.trim().isNotEmpty;
+    final ready = !sending && !busyVoice && connected && hasInput;
+    final showStop = working && onStop != null && connected;
+    final showSend = !showStop || hasInput || sending;
     return SafeArea(
       top: false,
       child: Padding(
@@ -248,6 +261,11 @@ class ChatComposer extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (contextControl != null && !busyVoice)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: contextControl!,
+                        ),
                       if (busyVoice) VoiceInlineTrailing(controller: voiceCtrl),
                       if (voiceCtrl != null &&
                           (!busyVoice || voiceCtrl.isHolding))
@@ -255,7 +273,15 @@ class ChatComposer extends StatelessWidget {
                           controller: voiceCtrl,
                           onPressed: sending ? null : voiceCtrl.start,
                         ),
-                      if (!busyVoice) ...[
+                      if (!busyVoice && showStop) ...[
+                        const SizedBox(width: 4),
+                        ChatStopButton(
+                          key: const Key('chat-soft-stop'),
+                          busy: stopping,
+                          onPressed: onStop,
+                        ),
+                      ],
+                      if (!busyVoice && showSend) ...[
                         const SizedBox(width: 4),
                         ComposerSendButton(
                           ready: ready,

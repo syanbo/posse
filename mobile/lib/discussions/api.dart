@@ -227,12 +227,21 @@ class DiscussionApi {
     String message,
     String attachment, {
     bool report = false,
+    String? queueId,
+    String? recalledToken,
   }) async {
     final bytes = BytesBuilder(copy: false);
+    final useRecall = recalledToken != null && recalledToken.isNotEmpty;
+    final useQueue = !useRecall && queueId != null && queueId.isNotEmpty;
     while (true) {
       final result = await call(report ? 'report.read' : 'attachment.read', {
         'discussion': room,
-        'message': message,
+        if (useRecall)
+          'recalledToken': recalledToken
+        else if (useQueue)
+          'queueId': queueId
+        else
+          'message': message,
         'attachment': attachment,
         'offset': bytes.length,
       });
@@ -290,11 +299,28 @@ class DiscThumbs {
   static const keep = 40;
   final _cache = <String, Future<DiscThumb?>>{};
 
-  Future<DiscThumb?> get(String room, String message, String attachment) {
-    final key = '$message/$attachment';
+  Future<DiscThumb?> get(
+    String room,
+    String message,
+    String attachment, {
+    String? queueId,
+    String? recalledToken,
+  }) {
+    final useRecall = recalledToken != null && recalledToken.isNotEmpty;
+    final useQueue = !useRecall && queueId != null && queueId.isNotEmpty;
+    final scope = useRecall
+        ? 'r:$recalledToken'
+        : (useQueue ? 'q:$queueId' : 'm:$message');
+    final key = '$scope/$attachment';
     final hit = _cache.remove(key);
     if (hit != null) return _cache[key] = hit;
-    final next = _load(room, message, attachment);
+    final next = _load(
+      room,
+      message,
+      attachment,
+      queueId: useQueue ? queueId : null,
+      recalledToken: useRecall ? recalledToken : null,
+    );
     _cache[key] = next;
     while (_cache.length > keep) {
       _cache.remove(_cache.keys.first);
@@ -309,12 +335,19 @@ class DiscThumbs {
   Future<DiscThumb?> _load(
     String room,
     String message,
-    String attachment,
-  ) async {
+    String attachment, {
+    String? queueId,
+    String? recalledToken,
+  }) async {
     try {
       final r = await api.call('attachment.thumb', {
         'discussion': room,
-        'message': message,
+        if (recalledToken != null && recalledToken.isNotEmpty)
+          'recalledToken': recalledToken
+        else if (queueId != null && queueId.isNotEmpty)
+          'queueId': queueId
+        else
+          'message': message,
         'attachment': attachment,
       });
       final bytes = rpcBytes(r['content']);

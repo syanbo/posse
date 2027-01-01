@@ -8,6 +8,8 @@ import '../protocol/rpc.dart';
 import '../ui/theme.dart';
 import '../usage/usage.dart';
 import '../workspace/models.dart';
+import 'dock_widgets.dart';
+import 'models.dart';
 import 'send.dart';
 import 'transcript.dart' show chatWho;
 
@@ -24,15 +26,64 @@ Future<int?> readSessionContext(PhoneRpc rpc, SessionTab tab) async {
   return (res['percent'] as num?)?.toInt();
 }
 
+/// 优先经 `session.chat.context` 读取真实上下文构成明细；遇老常驻进程 `method_not_found` 自动降级到 `session.context`。
+Future<ChatContextBreakdown?> readChatContextWithFallback(
+  PhoneRpc rpc, {
+  required bool allowExtras,
+  String? terminalId,
+  String? agent,
+  String? sessionId,
+  String? transcriptPath,
+  String? discussion,
+  String? member,
+  bool refresh = false,
+}) async {
+  if (allowExtras) {
+    try {
+      final params = <String, Object?>{
+        if (terminalId != null && terminalId.isNotEmpty) 'terminal': terminalId,
+        if (discussion != null && discussion.isNotEmpty)
+          'discussion': discussion,
+        if (member != null && member.isNotEmpty) 'member': member,
+        if ((terminalId == null || terminalId.isEmpty) &&
+            (discussion == null || discussion.isEmpty) &&
+            agent != null &&
+            agent.isNotEmpty &&
+            sessionId != null &&
+            sessionId.isNotEmpty) ...{
+          'agent': agent,
+          'sessionId': sessionId,
+        },
+        if (refresh) 'refresh': true,
+      };
+      final res = await rpc.call('session.chat.context', params);
+      if (res.containsKey('known')) {
+        return ChatContextBreakdown.fromJson(res);
+      }
+    } on RpcException catch (e) {
+      if (!e.missingMethod) rethrow;
+    }
+  }
+  if (agent != null &&
+      agent.isNotEmpty &&
+      sessionId != null &&
+      sessionId.isNotEmpty) {
+    final res = await rpc.call('session.context', {
+      'agent': agent,
+      'sessionId': sessionId,
+      if (transcriptPath != null && transcriptPath.isNotEmpty)
+        'transcriptPath': transcriptPath,
+    });
+    return ChatContextBreakdown.fromJson(res);
+  }
+  return null;
+}
+
 /// 往终端里写一串按键。测试里替换成记下来。
 typedef ContextSender = Future<SendOutcome> Function(
   SessionTab tab,
   List<int> raw,
 );
-
-// 与同行的 StatusHex（12px）、三格 Wi-Fi 信号（Ic.small，视觉本体 ~12.45×9.53px、实绘线宽 1.33pt）和 12px 数字字干协调。
-const _contextRingDiameter = 10.5;
-const _contextRingStroke = 1.35;
 
 /// 标题下面状态行末尾的上下文用量：小圆环加「42%」，圆环已经说明是用量，不再写字。手机终端太窄，Claude 自己状态栏里的百分比常被截掉。
 /// 读到百分比就画圆环，只有 token 数时显示读数；点它可以压缩会话。
@@ -65,8 +116,10 @@ class ContextMeter extends StatefulWidget {
 class _ContextMeterState extends State<ContextMeter> {
   int? _percent;
   int? _tokens;
+  ChatContextBreakdown? _breakdown;
   Timer? _timer;
   var _unsupported = false;
+  var _extrasUnsupported = false;
 
   bool get _applies =>
       const {
@@ -74,6 +127,7 @@ class _ContextMeterState extends State<ContextMeter> {
         'codex',
         'antigravity',
         'opencode',
+        'grok',
       }.contains(widget.tab.agent) &&
       (widget.tab.sessionId?.isNotEmpty ?? false);
 
@@ -97,6 +151,7 @@ class _ContextMeterState extends State<ContextMeter> {
           old.tab.agent != widget.tab.agent) {
         _percent = null;
         _tokens = null;
+        _breakdown = null;
       }
       _refresh();
     }
@@ -115,38 +170,64 @@ class _ContextMeterState extends State<ContextMeter> {
     if (read == null && rpc == null) return;
     final tab = widget.tab;
     try {
-      if (tab.agent == 'antigravity') {
-        int? tokens;
-        int? percent;
-        if (read != null) {
-          tokens = await read(tab);
-        } else {
-          final res = await rpc!.call('session.context', {
-            'agent': tab.agent,
-            'sessionId': tab.sessionId,
-            if (tab.transcriptPath != null)
-              'transcriptPath': tab.transcriptPath,
-          });
-          if (res['known'] == true) {
-            tokens = (res['used'] as num?)?.toInt();
-            percent = (res['percent'] as num?)?.toInt();
-          }
-        }
+      if (read != null) {
+        if (tab.agent == 'grok') return;
+        final val = await read(tab);
         if (mounted &&
             tab.sessionId == widget.tab.sessionId &&
             tab.agent == widget.tab.agent) {
           setState(() {
-            _tokens = tokens;
-            _percent = percent;
+            if (tab.agent == 'antigravity') {
+              _tokens = val;
+              _percent = null;
+            } else {
+              _percent = val;
+            }
           });
         }
         return;
       }
-      final percent = await (read ?? (t) => readSessionContext(rpc!, t))(tab);
+      final allowExtras =
+          !_extrasUnsupported &&
+          (widget.model.hostStatus == null || widget.model.supportsChatExtras);
+      ChatContextBreakdown? bd;
+      if (allowExtras) {
+        try {
+          final res = await rpc!.call('session.chat.context', {
+            if (tab.terminalId.isNotEmpty) 'terminal': tab.terminalId,
+            if (tab.terminalId.isEmpty) ...{
+              'agent': tab.agent,
+              'sessionId': tab.sessionId,
+            },
+          });
+          if (res.containsKey('known')) {
+            bd = ChatContextBreakdown.fromJson(res);
+          }
+        } on RpcException catch (e) {
+          if (e.missingMethod) {
+            _extrasUnsupported = true;
+          } else {
+            rethrow;
+          }
+        }
+      }
+      if (bd == null) {
+        if (tab.agent == 'grok') return;
+        final res = await rpc!.call('session.context', {
+          'agent': tab.agent,
+          'sessionId': tab.sessionId,
+          if (tab.transcriptPath != null) 'transcriptPath': tab.transcriptPath,
+        });
+        bd = ChatContextBreakdown.fromJson(res);
+      }
       if (mounted &&
           tab.sessionId == widget.tab.sessionId &&
           tab.agent == widget.tab.agent) {
-        setState(() => _percent = percent);
+        setState(() {
+          _breakdown = bd!.known ? bd : null;
+          _percent = bd.known ? bd.percent : null;
+          _tokens = bd.known && bd.totalTokens > 0 ? bd.totalTokens : null;
+        });
       }
     } on RpcException catch (e) {
       if (e.missingMethod) _unsupported = true;
@@ -172,6 +253,7 @@ class _ContextMeterState extends State<ContextMeter> {
         who: who,
         percent: percent,
         tokens: _tokens,
+        breakdown: _breakdown,
       ),
     );
     if (ok != true || !mounted) return;
@@ -248,10 +330,12 @@ class _ContextMeterState extends State<ContextMeter> {
             SizedBox.square(
               dimension: Ic.glyph,
               child: Center(
-                child: _ContextRing(
+                child: _ContextGaugePulse(
                   percent: percent,
-                  color: color,
-                  backgroundColor: c.fill,
+                  child: ChatContextGaugeIcon(
+                    dimension: Ic.glyph,
+                    percent: percent,
+                  ),
                 ),
               ),
             ),
@@ -264,25 +348,19 @@ class _ContextMeterState extends State<ContextMeter> {
   }
 }
 
-/// 上下文小圆环；达到 90% 及以上时轻柔呼吸提醒，尊重系统减少动态设置。
-class _ContextRing extends StatefulWidget {
-  const _ContextRing({
-    required this.percent,
-    required this.color,
-    required this.backgroundColor,
-  });
+/// 上下文达到 90% 及以上时轻柔呼吸 3 个周期后自动停表，避免常驻满帧空转耗电发热。
+class _ContextGaugePulse extends StatefulWidget {
+  const _ContextGaugePulse({required this.percent, required this.child});
 
   final int percent;
-  final Color color;
-  final Color backgroundColor;
+  final Widget child;
 
   @override
-  State<_ContextRing> createState() => _ContextRingState();
+  State<_ContextGaugePulse> createState() => _ContextGaugePulseState();
 }
 
-class _ContextRingState extends State<_ContextRing>
+class _ContextGaugePulseState extends State<_ContextGaugePulse>
     with TickerProviderStateMixin {
-  /// 跨过 90% 阈值后轻柔呼吸 3 个周期即停在满不透明度，避免常驻 60/120Hz 满帧空转耗电发热。
   static const _maxPulseCycles = 3;
 
   AnimationController? _pulse;
@@ -297,7 +375,7 @@ class _ContextRingState extends State<_ContextRing>
   }
 
   @override
-  void didUpdateWidget(_ContextRing old) {
+  void didUpdateWidget(_ContextGaugePulse old) {
     super.didUpdateWidget(old);
     if ((old.percent >= 90) != _shouldPulse) {
       if (_shouldPulse) _completedCycles = 0;
@@ -315,7 +393,6 @@ class _ContextRingState extends State<_ContextRing>
       if (_completedCycles < _maxPulseCycles) {
         pulse.reverse();
       } else {
-        // 播完有限周期后立即释放控制器与外层 AnimatedBuilder，直接回到静态高亮圆环。
         _syncPulse();
         if (mounted) setState(() {});
       }
@@ -353,24 +430,14 @@ class _ContextRingState extends State<_ContextRing>
 
   @override
   Widget build(BuildContext context) {
-    final ring = SizedBox.square(
-      dimension: _contextRingDiameter,
-      child: CircularProgressIndicator(
-        value: (widget.percent / 100).clamp(0.0, 1.0),
-        strokeWidth: _contextRingStroke,
-        strokeCap: StrokeCap.round,
-        color: widget.color,
-        backgroundColor: widget.backgroundColor,
-      ),
-    );
     final pulse = _pulse;
-    if (pulse == null) return ring;
+    if (pulse == null) return widget.child;
     return RepaintBoundary(
       child: AnimatedBuilder(
         animation: pulse,
         builder: (_, child) =>
             Opacity(opacity: 0.55 + 0.45 * pulse.value, child: child),
-        child: ring,
+        child: widget.child,
       ),
     );
   }
@@ -384,6 +451,7 @@ class _ContextMeterSheet extends StatefulWidget {
     required this.who,
     required this.percent,
     required this.tokens,
+    this.breakdown,
   });
 
   final PosseAppModel model;
@@ -391,6 +459,7 @@ class _ContextMeterSheet extends StatefulWidget {
   final String who;
   final int? percent;
   final int? tokens;
+  final ChatContextBreakdown? breakdown;
 
   @override
   State<_ContextMeterSheet> createState() => _ContextMeterSheetState();
@@ -538,6 +607,35 @@ class _ContextMeterSheetState extends State<_ContextMeterSheet> {
                           ),
                         ),
                       ],
+                    ],
+                    if (widget.breakdown case final bd?
+                        when bd.categories.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      for (final cat in bd.categories)
+                        if (cat.kind == 'used' || cat.kind == 'buffer')
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    cat.name.isNotEmpty ? cat.name : cat.id,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: Fs.tiny,
+                                      color: c.muted,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  formatCompactTokens(cat.tokens),
+                                  style: mono(Fs.tiny, color: c.text),
+                                ),
+                              ],
+                            ),
+                          ),
                     ],
                   ],
                 ),

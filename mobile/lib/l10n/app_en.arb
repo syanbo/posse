@@ -5851,5 +5851,367 @@
   "snippetsDefaultSummaryText": "Concisely summarize the modified files, root causes, and verification performed; list any unverified items or remaining risks separately.",
   "@snippetsDefaultSummaryText": {
     "description": "Default seeded prompt snippet content for summarizing edits and verification."
+  },
+  "chatQueueTitle": "Queued messages",
+  "@chatQueueTitle": {
+    "description": "Header title of the queued messages tray above the composer."
+  },
+  "chatQueueWaiting": "Waiting for current reply to finish",
+  "@chatQueueWaiting": {
+    "description": "Subtitle of the queued messages tray while waiting for the active turn."
+  },
+  "chatQueueWaitingApproval": "Waiting for tool approval",
+  "@chatQueueWaitingApproval": {
+    "description": "Subtitle of the queued messages tray while a permission approval is pending."
+  },
+  "chatQueuePaused": "Paused — tap Resume to continue",
+  "@chatQueuePaused": {
+    "description": "Subtitle of the queued messages tray when delivery is paused."
+  },
+  "chatQueueResume": "Resume",
+  "@chatQueueResume": {
+    "description": "Button that resumes sending paused queued messages."
+  },
+  "chatQueueSendNow": "Send now",
+  "@chatQueueSendNow": {
+    "description": "Tooltip for sending a queued message immediately."
+  },
+  "chatQueueRecall": "Edit draft",
+  "@chatQueueRecall": {
+    "description": "Tooltip for recalling a queued message back into the composer."
+  },
+  "chatQueueRemove": "Remove",
+  "@chatQueueRemove": {
+    "description": "Tooltip for removing a queued message."
+  },
+  "chatQueueCancelExec": "Cancel execution",
+  "@chatQueueCancelExec": {
+    "description": "Tooltip for cancelling an external queued execution."
+  },
+  "chatQueuePreempt": "Preempt now",
+  "@chatQueuePreempt": {
+    "description": "Tooltip for preempting the active execution with an external queued execution."
+  },
+  "chatQueueSyncLarkTag": "To Feishu",
+  "@chatQueueSyncLarkTag": {
+    "description": "Compact tag on a queued draft that will also sync to the Feishu group."
+  },
+  "chatQueueReplyHint": "Queue a message for {who}…",
+  "@chatQueueReplyHint": {
+    "description": "Composer placeholder when sending adds a message to the queue.",
+    "placeholders": {
+      "who": {
+        "type": "String"
+      }
+    }
+  },
+  "chatQueueRecalledOldDesktop": "This desktop version does not support recalled attachments. Remove them before retrying.",
+  "@chatQueueRecalledOldDesktop": {
+    "description": "Error shown when an older daemon rejects a queued draft containing recalled attachments."
+  },
+  "chatSoftStop": "Stop current reply",
+  "@chatSoftStop": {
+    "description": "Tooltip for the red square soft-stop button in the composer."
+  },
+  "chatTodoAllDone": "All tasks completed",
+  "@chatTodoAllDone": {
+    "description": "Summary shown in the Todo bar when every item is completed."
+  },
+  "chatTodoDismiss": "Dismiss task list",
+  "@chatTodoDismiss": {
+    "description": "Tooltip for dismissing the Todo bar."
+  },
+  "chatTasksRunningSummary": "{count} background running",
+  "@chatTasksRunningSummary": {
+    "description": "Summary text for running background tasks.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTasksRunningBadge": "{count} running",
+  "@chatTasksRunningBadge": {
+    "description": "Compact pill badge count for running background tasks.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTasksEndedSummary": "{count} background finished",
+  "@chatTasksEndedSummary": {
+    "description": "Summary text when only recently finished background tasks remain.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTasksEndedBadge": "{count} done",
+  "@chatTasksEndedBadge": {
+    "description": "Compact pill badge count for recently finished background tasks.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTasksMoreUntracked": "{count} more background tasks",
+  "@chatTasksMoreUntracked": {
+    "description": "Fallback line when running count exceeds visible listed tasks.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTasksDismiss": "Dismiss tasks",
+  "@chatTasksDismiss": {
+    "description": "Tooltip for dismissing finished background tasks capsule."
+  },
+  "chatTasksOpenTerminal": "Open terminal",
+  "@chatTasksOpenTerminal": {
+    "description": "Tooltip for opening the session terminal from the tasks bar."
+  },
+  "chatTaskStatusRunning": "Running",
+  "@chatTaskStatusRunning": {
+    "description": "Status label for a running background task."
+  },
+  "chatTaskStatusCompleted": "Done",
+  "@chatTaskStatusCompleted": {
+    "description": "Status label for a completed background task."
+  },
+  "chatTaskStatusFailed": "Failed",
+  "@chatTaskStatusFailed": {
+    "description": "Status label for a failed background task."
+  },
+  "chatTaskStatusStopped": "Stopped",
+  "@chatTaskStatusStopped": {
+    "description": "Status label for a stopped background task."
+  },
+  "chatTaskStatusExitCode": "Exit {code}",
+  "@chatTaskStatusExitCode": {
+    "description": "Status label for a failed background task with an exit code.",
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "chatTaskKindShell": "shell",
+  "@chatTaskKindShell": {
+    "description": "Kind tag for a shell background task."
+  },
+  "chatTaskKindDaemon": "daemon",
+  "@chatTaskKindDaemon": {
+    "description": "Kind tag for a daemon background task."
+  },
+  "chatTaskKindCron": "cron",
+  "@chatTaskKindCron": {
+    "description": "Kind tag for a cron background task."
+  },
+  "chatTaskKindSubagent": "subagent",
+  "@chatTaskKindSubagent": {
+    "description": "Kind tag for a subagent background task."
+  },
+  "chatTaskKindWorker": "worker",
+  "@chatTaskKindWorker": {
+    "description": "Kind tag for a dispatched posse task worker."
+  },
+  "chatTaskKindMonitor": "monitor",
+  "@chatTaskKindMonitor": {
+    "description": "Kind tag for a monitor background task."
+  },
+  "chatTaskKindUnknown": "task",
+  "@chatTaskKindUnknown": {
+    "description": "Fallback kind tag for an unknown background task."
+  },
+  "chatPermAllowDetail": "Allow this tool call once",
+  "@chatPermAllowDetail": {
+    "description": "Secondary description for the allow-once permission option."
+  },
+  "chatPermAllowRound": "Allow for this turn",
+  "@chatPermAllowRound": {
+    "description": "Label for allowing similar tool calls for the current turn."
+  },
+  "chatPermAllowRoundDetail": "Applies only to the current reply",
+  "@chatPermAllowRoundDetail": {
+    "description": "Secondary description for the allow-round permission option."
+  },
+  "chatPermAllowSession": "Allow in this session",
+  "@chatPermAllowSession": {
+    "description": "Label for allowing similar tool calls for the rest of the session."
+  },
+  "chatPermDenyDetail": "Block this command and let the assistant adjust",
+  "@chatPermDenyDetail": {
+    "description": "Secondary description for the deny permission option."
+  },
+  "chatPermBlockedWarning": "Restricted segments: {segments}",
+  "@chatPermBlockedWarning": {
+    "description": "Warning listing blocked or dangerous command segments in a permission request.",
+    "placeholders": {
+      "segments": {
+        "type": "String"
+      }
+    }
+  },
+  "chatPermExpandCommand": "Show full command",
+  "@chatPermExpandCommand": {
+    "description": "Button that expands a folded command preview in a permission card."
+  },
+  "chatPermCollapseCommand": "Collapse command",
+  "@chatPermCollapseCommand": {
+    "description": "Button that collapses an expanded command preview in a permission card."
+  },
+  "chatPermCopyCommand": "Copy command",
+  "@chatPermCopyCommand": {
+    "description": "Tooltip for copying the command from a permission card."
+  },
+  "chatPermPeekTerminal": "Open terminal",
+  "@chatPermPeekTerminal": {
+    "description": "Tooltip for opening the worker terminal from a permission card."
+  },
+  "chatContextTitle": "Context",
+  "@chatContextTitle": {
+    "description": "Title of the context breakdown bottom sheet."
+  },
+  "chatContextUsedPct": "{percent}% used",
+  "@chatContextUsedPct": {
+    "description": "Context breakdown overview with percentage used.",
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "chatContextUsedOnly": "{used} used",
+  "@chatContextUsedOnly": {
+    "description": "Context breakdown overview when only token count is known.",
+    "placeholders": {
+      "used": {
+        "type": "String"
+      }
+    }
+  },
+  "chatContextUnavailable": "Context breakdown unavailable",
+  "@chatContextUnavailable": {
+    "description": "Notice when the host has no context breakdown data."
+  },
+  "chatContextLoading": "Loading context breakdown…",
+  "@chatContextLoading": {
+    "description": "Loading message inside the context breakdown sheet."
+  },
+  "chatContextAutoCompact": "Auto-compact at {threshold}",
+  "@chatContextAutoCompact": {
+    "description": "Label showing the auto-compact token threshold.",
+    "placeholders": {
+      "threshold": {
+        "type": "String"
+      }
+    }
+  },
+  "chatContextFreeSpace": "Free space",
+  "@chatContextFreeSpace": {
+    "description": "Label for remaining free space in the context window."
+  },
+  "chatContextDeferred": "Deferred",
+  "@chatContextDeferred": {
+    "description": "Section header for deferred context categories."
+  },
+  "chatContextCatMessages": "Messages",
+  "@chatContextCatMessages": {
+    "description": "Context category label for conversation messages."
+  },
+  "chatContextCatSystemTools": "System tools",
+  "@chatContextCatSystemTools": {
+    "description": "Context category label for system tools."
+  },
+  "chatContextCatSystemPrompt": "System prompt",
+  "@chatContextCatSystemPrompt": {
+    "description": "Context category label for system prompt."
+  },
+  "chatContextCatMcpTools": "MCP tools",
+  "@chatContextCatMcpTools": {
+    "description": "Context category label for MCP tools."
+  },
+  "chatContextCatSkills": "Skills",
+  "@chatContextCatSkills": {
+    "description": "Context category label for skills."
+  },
+  "chatContextCatMcpInstructions": "MCP instructions",
+  "@chatContextCatMcpInstructions": {
+    "description": "Context category label for MCP instructions."
+  },
+  "chatContextCatMemoryFiles": "Memory files",
+  "@chatContextCatMemoryFiles": {
+    "description": "Context category label for memory files."
+  },
+  "chatContextCatAutoCompact": "Auto-compact buffer",
+  "@chatContextCatAutoCompact": {
+    "description": "Context category label for auto-compact buffer."
+  },
+  "chatContextCatFreeSpace": "Free space",
+  "@chatContextCatFreeSpace": {
+    "description": "Context category label for free space."
+  },
+  "chatContextCatMcpDeferred": "MCP tools (deferred)",
+  "@chatContextCatMcpDeferred": {
+    "description": "Context category label for deferred MCP tools."
+  },
+  "chatContextCatSystemDeferred": "System tools (deferred)",
+  "@chatContextCatSystemDeferred": {
+    "description": "Context category label for deferred system tools."
+  },
+  "chatTaskReportTitle": "Task Report",
+  "@chatTaskReportTitle": {
+    "description": "AppBar title of the read-only task report page."
+  },
+  "chatTaskNotFound": "Task {taskId} not found",
+  "@chatTaskNotFound": {
+    "description": "Toast shown when task.show returns not found.",
+    "placeholders": {
+      "taskId": {
+        "type": "String"
+      }
+    }
+  },
+  "chatTaskJumpUnavailable": "No live terminal, report, or session found for {taskId}",
+  "@chatTaskJumpUnavailable": {
+    "description": "Toast shown when a task has neither live terminal, report, nor native session.",
+    "placeholders": {
+      "taskId": {
+        "type": "String"
+      }
+    }
+  },
+  "chatWorkedDuration": "Worked {duration}",
+  "@chatWorkedDuration": {
+    "description": "Centered subtle divider showing how long a turn took when at least 10 seconds.",
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "discExtCardZoomTable": "Expand table",
+  "@discExtCardZoomTable": {
+    "description": "Button on a Feishu Card 2.0 table bar that opens the full-screen table preview."
+  },
+  "discExtCardShowRaw": "View raw text",
+  "@discExtCardShowRaw": {
+    "description": "Toggle button on a Feishu Card 2.0 to expand raw fallback text."
+  },
+  "discExtCardHideRaw": "Hide raw text",
+  "@discExtCardHideRaw": {
+    "description": "Toggle button on a Feishu Card 2.0 to collapse raw fallback text."
+  },
+  "discExtCardReadOnlyFoot": "Feishu card · Read-only",
+  "@discExtCardReadOnlyFoot": {
+    "description": "Subtle footer label on a read-only Feishu Card 2.0."
+  },
+  "discLarkLocalShort": "Local only",
+  "@discLarkLocalShort": {
+    "description": "Short label on the Feishu sync toggle when sending locally only."
   }
 }

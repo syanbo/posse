@@ -10,6 +10,11 @@ class LivePermission {
     this.requestId,
     this.tool = '',
     this.input,
+    this.fullCommand = '',
+    this.workspace = '',
+    this.blockedSegments = const [],
+    this.ruleLabel = '',
+    this.allowRoundEligible = false,
     this.sawWaiting = false,
     this.settled = false,
   });
@@ -17,6 +22,11 @@ class LivePermission {
   final String? requestId;
   final String tool;
   final Object? input;
+  final String fullCommand;
+  final String workspace;
+  final List<String> blockedSegments;
+  final String ruleLabel;
+  final bool allowRoundEligible;
   final bool sawWaiting;
   final bool settled;
 
@@ -25,11 +35,21 @@ class LivePermission {
     required String tool,
     required Object? input,
     required bool alreadyWaiting,
+    String fullCommand = '',
+    String workspace = '',
+    List<String> blockedSegments = const [],
+    String ruleLabel = '',
+    bool allowRoundEligible = false,
   }) {
     return LivePermission(
       requestId: requestId,
       tool: tool,
       input: input,
+      fullCommand: fullCommand,
+      workspace: workspace,
+      blockedSegments: blockedSegments,
+      ruleLabel: ruleLabel,
+      allowRoundEligible: allowRoundEligible,
       sawWaiting: sawWaiting || alreadyWaiting,
     );
   }
@@ -40,6 +60,11 @@ class LivePermission {
         requestId: requestId,
         tool: tool,
         input: input,
+        fullCommand: fullCommand,
+        workspace: workspace,
+        blockedSegments: blockedSegments,
+        ruleLabel: ruleLabel,
+        allowRoundEligible: allowRoundEligible,
         sawWaiting: true,
         settled: settled,
       );
@@ -66,8 +91,22 @@ String permissionSummary(Object? input) {
   return '';
 }
 
+/// 权限输入里的完整命令（不截断，用于审批卡折叠命令框展开查看）。
+String permissionFullCommand(Object? input) {
+  if (input is! Map) return '';
+  for (final key in ['command', 'file_path', 'path', 'url', 'pattern']) {
+    final value = input[key];
+    if (value is String && value.isNotEmpty) return value;
+  }
+  return '';
+}
+
 String? permissionBehavior(String key) => switch (key) {
   allowKey => 'allow',
   denyKey => 'deny',
+  'allow' => 'allow',
+  'allow_round' => 'allow_round',
+  'allow_session' => 'allow_session',
+  'deny' => 'deny',
   _ => null,
 };

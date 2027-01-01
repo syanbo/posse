@@ -4127,4 +4127,251 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get snippetsDefaultSummaryText =>
       '简洁总结这次改了哪些文件、核心原因和已执行的验证结果；如果有未验证项或遗留风险请单独列出。';
+
+  @override
+  String get chatQueueTitle => '排队消息';
+
+  @override
+  String get chatQueueWaiting => '等待当前回复完成后按序发送';
+
+  @override
+  String get chatQueueWaitingApproval => '等待工具审批后按序发送';
+
+  @override
+  String get chatQueuePaused => '已暂停，确认后点继续发送';
+
+  @override
+  String get chatQueueResume => '继续发送';
+
+  @override
+  String get chatQueueSendNow => '立即发送';
+
+  @override
+  String get chatQueueRecall => '召回编辑';
+
+  @override
+  String get chatQueueRemove => '删除';
+
+  @override
+  String get chatQueueCancelExec => '取消执行';
+
+  @override
+  String get chatQueuePreempt => '插队执行';
+
+  @override
+  String get chatQueueSyncLarkTag => '发飞书群';
+
+  @override
+  String chatQueueReplyHint(String who) {
+    return '向 $who 发送消息或加入排队…';
+  }
+
+  @override
+  String get chatQueueRecalledOldDesktop => '旧版电脑不支持召回附件，请先移除召回附件后再发送。';
+
+  @override
+  String get chatSoftStop => '停止当前回复';
+
+  @override
+  String get chatTodoAllDone => '已完成全部任务';
+
+  @override
+  String get chatTodoDismiss => '收起任务清单';
+
+  @override
+  String chatTasksRunningSummary(int count) {
+    return '$count 个后台任务运行中';
+  }
+
+  @override
+  String chatTasksRunningBadge(int count) {
+    return '$count 运行中';
+  }
+
+  @override
+  String chatTasksEndedSummary(int count) {
+    return '$count 个后台任务已结束';
+  }
+
+  @override
+  String chatTasksEndedBadge(int count) {
+    return '$count 已结束';
+  }
+
+  @override
+  String chatTasksMoreUntracked(int count) {
+    return '另有 $count 个后台任务';
+  }
+
+  @override
+  String get chatTasksDismiss => '关闭任务条';
+
+  @override
+  String get chatTasksOpenTerminal => '打开终端';
+
+  @override
+  String get chatTaskStatusRunning => '运行中';
+
+  @override
+  String get chatTaskStatusCompleted => '已完成';
+
+  @override
+  String get chatTaskStatusFailed => '已失败';
+
+  @override
+  String get chatTaskStatusStopped => '已停止';
+
+  @override
+  String chatTaskStatusExitCode(int code) {
+    return '退出码 $code';
+  }
+
+  @override
+  String get chatTaskKindShell => 'shell';
+
+  @override
+  String get chatTaskKindDaemon => 'daemon';
+
+  @override
+  String get chatTaskKindCron => 'cron';
+
+  @override
+  String get chatTaskKindSubagent => '子代理';
+
+  @override
+  String get chatTaskKindWorker => '任务';
+
+  @override
+  String get chatTaskKindMonitor => '监控';
+
+  @override
+  String get chatTaskKindUnknown => '任务';
+
+  @override
+  String get chatPermAllowDetail => '仅本次工具调用';
+
+  @override
+  String get chatPermAllowRound => '本轮允许同类';
+
+  @override
+  String get chatPermAllowRoundDetail => '仅当前回复周期生效';
+
+  @override
+  String get chatPermAllowSession => '本会话允许同类';
+
+  @override
+  String get chatPermDenyDetail => '停止该命令并由助手调整';
+
+  @override
+  String chatPermBlockedWarning(String segments) {
+    return '含受限命令段：$segments';
+  }
+
+  @override
+  String get chatPermExpandCommand => '展开完整命令';
+
+  @override
+  String get chatPermCollapseCommand => '收起命令';
+
+  @override
+  String get chatPermCopyCommand => '复制命令';
+
+  @override
+  String get chatPermPeekTerminal => '打开终端';
+
+  @override
+  String get chatContextTitle => '上下文';
+
+  @override
+  String chatContextUsedPct(int percent) {
+    return '已用 $percent%';
+  }
+
+  @override
+  String chatContextUsedOnly(String used) {
+    return '已用 $used';
+  }
+
+  @override
+  String get chatContextUnavailable => '暂无上下文构成明细';
+
+  @override
+  String get chatContextLoading => '加载上下文构成…';
+
+  @override
+  String chatContextAutoCompact(String threshold) {
+    return '自动压缩阈值 $threshold';
+  }
+
+  @override
+  String get chatContextFreeSpace => '剩余空间';
+
+  @override
+  String get chatContextDeferred => '延迟加载';
+
+  @override
+  String get chatContextCatMessages => '对话消息';
+
+  @override
+  String get chatContextCatSystemTools => '系统工具';
+
+  @override
+  String get chatContextCatSystemPrompt => '系统提示词';
+
+  @override
+  String get chatContextCatMcpTools => 'MCP 工具';
+
+  @override
+  String get chatContextCatSkills => '技能';
+
+  @override
+  String get chatContextCatMcpInstructions => 'MCP 说明';
+
+  @override
+  String get chatContextCatMemoryFiles => '记忆文件';
+
+  @override
+  String get chatContextCatAutoCompact => '自动压缩预留';
+
+  @override
+  String get chatContextCatFreeSpace => '剩余空间';
+
+  @override
+  String get chatContextCatMcpDeferred => 'MCP 工具（延迟）';
+
+  @override
+  String get chatContextCatSystemDeferred => '系统工具（延迟）';
+
+  @override
+  String get chatTaskReportTitle => '任务报告';
+
+  @override
+  String chatTaskNotFound(String taskId) {
+    return '未找到任务 $taskId';
+  }
+
+  @override
+  String chatTaskJumpUnavailable(String taskId) {
+    return '任务 $taskId 暂无可查看的终端、报告或会话记录';
+  }
+
+  @override
+  String chatWorkedDuration(String duration) {
+    return '用时 $duration';
+  }
+
+  @override
+  String get discExtCardZoomTable => '放大表格';
+
+  @override
+  String get discExtCardShowRaw => '查看原始文本';
+
+  @override
+  String get discExtCardHideRaw => '收起原始文本';
+
+  @override
+  String get discExtCardReadOnlyFoot => '飞书卡片 · 只读视图';
+
+  @override
+  String get discLarkLocalShort => '仅本地';
 }

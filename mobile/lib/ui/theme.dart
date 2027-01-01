@@ -237,6 +237,14 @@ class PosseColors extends ThemeExtension<PosseColors> {
   Color get inlineCodeBg => text.withValues(alpha: dark ? 0.08 : 0.06);
   Color get inlineFileBg => sky.withValues(alpha: dark ? 0.14 : 0.10);
 
+  /// 方案 A 飞书群机器人轻中性卡片表面、房主无描边气泡、排队托盘底色与表头底色。
+  Color get botCard => dark ? const Color(0xFF252522) : const Color(0xFFFAF9F7);
+  Color get ownerBubble =>
+      dark ? const Color(0xFF2A2A27) : const Color(0xFFF3F2EF);
+  Color get queueBg => dark ? const Color(0xFF2A2A27) : const Color(0x09000000);
+  Color get tableHead =>
+      dark ? const Color(0xFF272724) : const Color(0xFFF5F4F2);
+
   /// 没装 Posse 主题（比如测试里的裸 MaterialApp）时按明暗取默认色板。
   static PosseColors of(BuildContext context) {
     final theme = Theme.of(context);

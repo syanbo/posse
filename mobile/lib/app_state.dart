@@ -818,6 +818,14 @@ class HostStatusInfo {
   bool get historyPageSupported =>
       serverCapabilities?.contains('posse.history.page.v1') ?? false;
 
+  bool get chatQueueSupported =>
+      (capabilities?.contains('chatQueue') ?? false) ||
+      (serverCapabilities?.contains(chatQueueCapability) ?? false);
+
+  bool get chatExtrasSupported =>
+      (capabilities?.contains('chatExtras') ?? false) ||
+      (serverCapabilities?.contains(chatExtrasCapability) ?? false);
+
   bool get isServer => platform == 'linux' || edition == 'headless';
 }
 
@@ -2883,6 +2891,18 @@ class PosseAppModel extends ChangeNotifier {
   bool get supportsChat {
     if (_disposed || rpc == null) return false;
     return hostStatus?.chatSupported ?? false;
+  }
+
+  /// 当前连接的服务端是否宣告支持活跃会话预发送队列与分块暂存上传（posse.chatQueue.v1 / hostCapabilities.chatQueue）。
+  bool get supportsChatQueue {
+    if (_disposed || rpc == null) return false;
+    return hostStatus?.chatQueueSupported ?? false;
+  }
+
+  /// 当前连接的服务端是否宣告支持多级任务树、安全图片句柄、真实上下文明细与任务跳转（posse.chatExtras.v1 / hostCapabilities.chatExtras）。
+  bool get supportsChatExtras {
+    if (_disposed || rpc == null) return false;
+    return hostStatus?.chatExtrasSupported ?? false;
   }
 
   /// 当前正在打开草稿详情页的连接，防止服务端响应前连续双击叠出多层页面。
