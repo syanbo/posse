@@ -87,10 +87,14 @@ func TestDiscListPersistsAcrossLoadOlderAndPreparsesMarkdown(t *testing.T) {
 	a.disc.onDiscRowBuild = func(key string) { built[key]++ }
 	defer func() { a.disc.onDiscRowBuild = nil }()
 
-	// 1. 点击「加载更早的消息」：b.older 翻为 true，列表实例不变，按钮切为「加载中…」，零消息行重造
-	if err := tt.Click(L().DiscLoadOlder()); err != nil {
-		t.Fatalf("click load older: %v", err)
+	// 1. 顶部无常驻悬浮「加载更早的消息」按钮；触发静默 loadOlder 后 b.older 翻为 true，列表实例不变，顶胶囊切为「加载中…」，零消息行重造
+	if tt.HasText("加载更早的消息") {
+		t.Fatalf("expected no persistent floating load-older button at top")
 	}
+	d.holdPlace()
+	d.listEl.HoldPlace()
+	a.loadOlder(d.key)
+	a.markDiscDirty()
 	tt.Frame()
 	if !a.disc.older {
 		t.Fatal("expected b.older=true while loadOlder in flight")
@@ -388,14 +392,19 @@ func TestDiscListEmptyFilterDoesNotReplayLoadOlderHoldPlace(t *testing.T) {
 	a.markDirty()
 	settle(tt)
 
-	// 1. 跳到顶部手动点击一次 loadOlder（加载 1..50 后 d.more=false），在 scrollCmdSig 中留下已消费的 holdPlace + revealRow
+	// 1. 跳到顶部触发一次 loadOlder（无常驻悬浮按钮，加载 1..50 后 d.more=false），在 scrollCmdSig 中留下已消费的 holdPlace + revealRow
 	d.holdPlace()
 	d.listEl.HoldPlace()
 	d.listEl.ScrollTo(0, style.Start)
 	settle(tt)
-	if err := tt.Click(L().DiscLoadOlder()); err != nil {
-		t.Fatalf("click load older: %v", err)
+	if tt.HasText("加载更早的消息") {
+		t.Fatalf("expected no persistent floating load-older button at top")
 	}
+	d.holdPlace()
+	d.listEl.HoldPlace()
+	a.loadOlder(d.key)
+	a.markDiscDirty()
+	tt.Frame()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && (a.disc.older || d.msgs[0].Seq == 51) {
 		a.runPending()

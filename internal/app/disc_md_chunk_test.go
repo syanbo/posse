@@ -254,7 +254,6 @@ func TestDiscMDChunkVisualGeometryParity(t *testing.T) {
 			"分隔线后紧跟的校验段落。",
 			"短标题",
 			"尾段收尾正文，用于核对整卡底部与尾注位置。",
-			"claude-sonnet-4",
 		}
 		rects = make(map[string]ui.Rect, len(probes))
 		for _, probe := range probes {
@@ -559,16 +558,20 @@ func TestDiscMDChunkContextMenuFlashRevealAndLoadOlder(t *testing.T) {
 		t.Fatalf("flash expiry failed: flash=%q sameList=%v built=%v", a.disc.flash, d.listEl == origList, built)
 	}
 
-	// 4. 跳回顶部手动点击 loadOlder，验证锚定在原顶行 u_top、已挂载块零重造、后台已预切分 olderLongBody
+	// 4. 跳回顶部触发静默历史加载（无常驻悬浮「加载更早的消息」按钮），验证锚定在原顶行 u_top、已挂载块零重造、后台已预切分 olderLongBody
 	d.holdPlace()
 	d.listEl.HoldPlace()
 	d.listEl.ScrollTo(0, style.Start)
 	settle(tt)
 	clear(built)
 
-	if err := tt.Click(L().DiscLoadOlder()); err != nil {
-		t.Fatalf("click loadOlder: %v", err)
+	if tt.HasText("加载更早的消息") {
+		t.Fatalf("expected no persistent floating load-older button at top")
 	}
+	d.holdPlace()
+	d.listEl.HoldPlace()
+	a.loadOlder(d.key)
+	a.markDiscDirty()
 	tt.Frame()
 	close(release)
 	deadline := time.Now().Add(3 * time.Second)

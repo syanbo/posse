@@ -30,34 +30,389 @@ type discScrollCmd struct {
 	scrollEnd   bool
 	revealRow   int
 	revealAlign style.Alignment
+	smooth      bool
 }
 
-func discEmptyText(m locales.Messages, b *discBoard, d *discDetail) string {
+// discFeedState 承载单个持久化讨论消息流共享的响应式交互状态（高亮、跨分块悬停与波浪时间线导轨区间），
+// 仅在 discMessagesPersistent 挂载期创建一次，不触发整列表重建。
+type discFeedState struct {
+	flashSel        *ui.Selector[string]
+	hoverMsgSig     *ui.Signal[string]
+	hoverMsgSel     *ui.Selector[string]
+	hoverCounts     map[string]int
+	turnIndexOf     func(string) int
+	visibleTurnsSig *ui.Signal[chatVisibleTurnRange]
+	activeTurnSig   *ui.Signal[string]
+}
+
+// bindHover 将消息行（含超长回复的首块与所有 msg_md 续块）绑定到共享悬停选择器：
+// 引用计数防止指针跨分块移动时闪烁；清理阶段经 c.Post 延迟归零，杜绝 OnCleanup 内同步写信号触发 WriteInOwnedScope。
+func (fs *discFeedState) bindHover(el ui.Element, msgID string) {
+	if fs == nil || fs.hoverMsgSig == nil || msgID == "" || !el.Valid() {
+		return
+	}
+	c := ui.Current()
+	elemHovered := false
+	pickOther := func() string {
+		for id, cnt := range fs.hoverCounts {
+			if cnt > 0 {
+				return id
+			}
+		}
+		return ""
+	}
+	el.OnHover(func(in bool) {
+		if in == elemHovered {
+			return
+		}
+		elemHovered = in
+		if fs.hoverCounts == nil {
+			fs.hoverCounts = map[string]int{}
+		}
+		if in {
+			fs.hoverCounts[msgID]++
+			if fs.hoverMsgSig.Peek() != msgID {
+				fs.hoverMsgSig.Set(msgID)
+			}
+			return
+		}
+		if fs.hoverCounts[msgID] > 1 {
+			fs.hoverCounts[msgID]--
+			return
+		}
+		delete(fs.hoverCounts, msgID)
+		if fs.hoverMsgSig.Peek() == msgID {
+			fs.hoverMsgSig.Set(pickOther())
+		}
+	})
+	ui.OnCleanup(func() {
+		if !elemHovered {
+			return
+		}
+		elemHovered = false
+		if fs.hoverCounts[msgID] > 1 {
+			fs.hoverCounts[msgID]--
+			return
+		}
+		delete(fs.hoverCounts, msgID)
+		if fs.hoverMsgSig.Peek() != msgID {
+			return
+		}
+		next := pickOther()
+		if c != nil {
+			c.Post(func() {
+				if fs.hoverCounts[msgID] <= 0 && fs.hoverMsgSig.Peek() == msgID {
+					fs.hoverMsgSig.Set(next)
+				}
+			})
+		}
+	})
+}
+
+type discEmptyKind uint8
+
+const (
+	discEmptyNone discEmptyKind = iota
+	discEmptyFilter
+	discEmptyDirectBot
+	discEmptyGeneric
+)
+
+type discEmptyState struct {
+	kind     discEmptyKind
+	text     string
+	botID    string
+	botName  string
+	botAgent string
+}
+
+func (a *app) discEmptyStateFor(m locales.Messages, b *discBoard, d *discDetail) discEmptyState {
 	if b.filter[d.key] != "" && len(d.msgs) > 0 {
-		return m.DiscFilterEmpty()
+		return discEmptyState{kind: discEmptyFilter, text: m.DiscFilterEmpty()}
 	}
-	if d.effectiveBotID() == "" || len(activeMembers(d)) > 1 {
-		return m.DiscNoMessagesHint()
+	if a.discIsDirect1on1(d) {
+		a.ensureRolesLoaded()
+		botID := d.effectiveBotID()
+		var botName, botAgent string
+		if botID != "" {
+			if r := a.findGlobalRole(botID); r != nil {
+				botName = strings.TrimSpace(r.Name)
+				botAgent = strings.TrimSpace(r.Agent)
+			}
+		}
+		if active := activeMembers(d); len(active) == 1 {
+			if botID == "" {
+				botID = active[0].BotID
+			}
+			if botName == "" {
+				botName = strings.TrimSpace(active[0].Name)
+			}
+			if botAgent == "" {
+				botAgent = strings.TrimSpace(active[0].Agent)
+			}
+		}
+		if botName == "" {
+			botName = strings.TrimSpace(cmp.Or(d.info.Title, agentTitle(botAgent)))
+		}
+		if botID != "" || botName != "" || botAgent != "" {
+			return discEmptyState{
+				kind:     discEmptyDirectBot,
+				botID:    botID,
+				botName:  botName,
+				botAgent: botAgent,
+			}
+		}
 	}
-	return ""
+	return discEmptyState{kind: discEmptyGeneric, text: m.DiscNoMessagesHint()}
+}
+
+func discTimelineMessageTitle(it discListItem) string {
+	msg := it.msg
+	if msg.Card != nil {
+		return oneLine(cmp.Or(strings.TrimSpace(msg.Card.Title), strings.TrimSpace(msg.Card.Subtitle), firstCleanLine(msg.Card.Body), strings.TrimSpace(msg.AuthorName)))
+	}
+	if it.turnHeader != nil && strings.TrimSpace(it.turnHeader.Title) != "" {
+		return oneLine(it.turnHeader.Title)
+	}
+	pf := parseFeishuDisplayBody(msg.Body)
+	return oneLine(cmp.Or(pf.Body, msg.Body))
+}
+
+func isDiscTimelineMarkerItem(it discListItem) bool {
+	if it.kind != "msg" {
+		return false
+	}
+	if it.turnHeader != nil {
+		return !it.turnHeader.Silent
+	}
+	if it.hasTurnHeader {
+		return true
+	}
+	if it.msg.Card != nil {
+		return true
+	}
+	if it.msg.Kind == "user" {
+		if _, isSub := isManagedSubtaskMessage(it.msg); !isSub {
+			return true
+		}
+	}
+	return false
+}
+
+// buildDiscTurnOrder 构建当前消息流中全部时间线节点（轮次触发消息 + 外部飞书卡片）到 1-based 序号的映射，
+// 不依赖主题色，供滚动监听实时计算可见轮次闭区间。
+func buildDiscTurnOrder(items []discListItem) map[string]int {
+	order := map[string]int{}
+	idx := 0
+	for _, it := range items {
+		if !isDiscTimelineMarkerItem(it) {
+			continue
+		}
+		if discTimelineMessageTitle(it) == "" {
+			continue
+		}
+		idx++
+		order[it.msg.ID] = idx
+	}
+	return order
+}
+
+// extractDiscTurnMarkers 从当前讨论虚拟列表投影出右侧波浪时间线导轨节点（含回复摘要与飞书卡片语义色点）。
+func extractDiscTurnMarkers(items []discListItem, th *ui.Theme, p palette) ([]chatTurnMarker, map[string]int) {
+	var turns []chatTurnMarker
+	var lengths []int
+	var rawReplies []string
+	order := map[string]int{}
+	idx := 0
+
+	for _, it := range items {
+		if it.kind != "msg" {
+			continue
+		}
+		msg := it.msg
+		if isDiscTimelineMarkerItem(it) {
+			txt := discTimelineMessageTitle(it)
+			if txt == "" {
+				continue
+			}
+			idx++
+			order[msg.ID] = idx
+			preview := txt
+			if r := []rune(preview); len(r) > 48 {
+				preview = string(r[:48]) + "…"
+			}
+			title := txt
+			if r := []rune(title); len(r) > 160 {
+				title = string(r[:160]) + "…"
+			}
+			var hiCol style.Color
+			if msg.Card != nil {
+				hiCol = discExternalCardTone(th, p, msg.Card.HeaderColor).dot
+			}
+			turns = append(turns, chatTurnMarker{
+				Index:          idx,
+				MsgID:          msg.ID,
+				Preview:        preview,
+				Title:          title,
+				AtUnixNano:     msg.CreatedAt.UnixNano(),
+				HighlightColor: hiCol,
+			})
+			lengths = append(lengths, len(txt))
+			rawCard := ""
+			if msg.Card != nil {
+				rawCard = strings.TrimSpace(cmp.Or(msg.Card.Subtitle, msg.Card.Body))
+			}
+			rawReplies = append(rawReplies, rawCard)
+			continue
+		}
+		if len(turns) == 0 {
+			continue
+		}
+		if msg.Kind == "reply" || msg.Kind == "question" || msg.Kind == "delegate" {
+			raw := strings.TrimSpace(msg.Body)
+			if raw == "" {
+				continue
+			}
+			reply := oneLine(raw)
+			last := len(turns) - 1
+			lengths[last] += len(reply)
+			if rawReplies[last] == "" {
+				rawReplies[last] = raw
+			} else if len(rawReplies[last]) < 480 {
+				rawReplies[last] += "\n" + raw
+			}
+			if turns[last].ReplyPreview == "" {
+				if r := []rune(reply); len(r) > 84 {
+					reply = string(r[:84]) + "…"
+				}
+				turns[last].ReplyPreview = reply
+			}
+		}
+	}
+	if len(turns) < chatTimelineMinTurns {
+		return nil, order
+	}
+	var maxLog float64
+	for _, n := range lengths {
+		if l := math.Log1p(float64(max(n, 1))); l > maxLog {
+			maxLog = l
+		}
+	}
+	for i := range turns {
+		if maxLog > 0 {
+			turns[i].Weight = float32(math.Log1p(float64(max(lengths[i], 1))) / maxLog)
+		}
+		if rawReplies[i] != "" {
+			turns[i].ReplyLines, turns[i].ReplyTruncated = extractChatReplyPreviewLines(rawReplies[i])
+		}
+	}
+	if len(turns) <= chatTimelineMaxDots {
+		return turns, order
+	}
+	out := make([]chatTurnMarker, 0, chatTimelineMaxDots)
+	step := float64(len(turns)-1) / float64(chatTimelineMaxDots-1)
+	for i := 0; i < chatTimelineMaxDots; i++ {
+		pos := int(float64(i)*step + 0.5)
+		if pos >= len(turns) {
+			pos = len(turns) - 1
+		}
+		out = append(out, turns[pos])
+	}
+	return out, order
+}
+
+// computeDiscVisibleTurnRange 根据讨论虚拟列表当前可见半开区间 [first, last) 与贴底态，
+// 计算视口内可见的轮次闭区间 [firstID, lastID]，供右侧波浪时间线导轨静止态区间高亮。
+func computeDiscVisibleTurnRange(items []discListItem, turnOrder map[string]int, first, last int, atEnd bool) chatVisibleTurnRange {
+	n := len(items)
+	if n == 0 || len(turnOrder) == 0 {
+		return chatVisibleTurnRange{}
+	}
+	markerAt := func(i int) string {
+		if items[i].kind == "msg" && turnOrder[items[i].msg.ID] > 0 {
+			return items[i].msg.ID
+		}
+		return ""
+	}
+	findBack := func(from int) string {
+		if from >= n {
+			from = n - 1
+		}
+		for i := from; i >= 0; i-- {
+			if id := markerAt(i); id != "" {
+				return id
+			}
+		}
+		return ""
+	}
+	findForward := func(from int) string {
+		if from < 0 {
+			from = 0
+		}
+		for i := from; i < n; i++ {
+			if id := markerAt(i); id != "" {
+				return id
+			}
+		}
+		return ""
+	}
+	if first == 0 && last == 0 {
+		if atEnd {
+			id := findBack(n - 1)
+			return chatVisibleTurnRange{firstID: id, lastID: id}
+		}
+		id := findForward(0)
+		return chatVisibleTurnRange{firstID: id, lastID: id}
+	}
+	if first < 0 {
+		first = 0
+	}
+	if first >= n {
+		first = n - 1
+	}
+	lastIdx := last - 1
+	if lastIdx < first {
+		lastIdx = first
+	}
+	if lastIdx >= n {
+		lastIdx = n - 1
+	}
+	firstID := findBack(first)
+	if firstID == "" {
+		firstID = findForward(first)
+	}
+	var lastID string
+	if atEnd {
+		lastID = findBack(n - 1)
+	} else {
+		lastID = findBack(lastIdx)
+	}
+	if lastID == "" {
+		lastID = firstID
+	}
+	if firstID == "" {
+		firstID = lastID
+	}
+	return chatVisibleTurnRange{firstID: firstID, lastID: lastID}
 }
 
 // discMessagesPersistent 将消息虚拟列表持久化挂载在当前讨论详情实例上：
 // 同一讨论内翻页、新消息到达、b.older 翻转、d.follow 翻转、b.flash/b.quote 变更均只通过响应式信号增量更新，
 // 不销毁重建 ui.List，复用已挂载行节点与测宽缓存。
 func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discHold *dragHoldState, discHoldSig *ui.Signal[uint64]) {
+	c := ui.Current()
 	m := L()
 	b := &a.disc
 	s := d.scrollState()
-	const inset = discContentInset - discMessagePadX
 
 	olderSig := ui.NewSignal(d.loadingOlder)
 	olderErrSig := ui.NewSignal(d.olderErr)
 	newerSig := ui.NewSignal(d.loadingNewer)
 	newerErrSig := ui.NewSignal(d.newerErr)
-	moreSig := ui.NewSignal(d.more)
 	flashSig := ui.NewSignal("")
 	flashSel := ui.NewSelector(flashSig)
+	hoverMsgSig := ui.NewSignal("")
+	hoverMsgSel := ui.NewSelector(hoverMsgSig)
 	moreAfterSig := ui.NewSignal(d.moreAfter)
 	unreadAfterSig := ui.NewSignal(countAfter(d.msgs, d.seen))
 	turnIndexSig := ui.NewSignal(uint64(0))
@@ -66,11 +421,25 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 		turnIndexSig.Get()
 		return turnIndices[key]
 	}
+	visibleTurnsSig := ui.NewSignal(chatVisibleTurnRange{})
+	activeTurnSig := ui.NewSignal("")
+	railRevSig := ui.NewSignal(uint64(0))
+
+	feed := &discFeedState{
+		flashSel:        flashSel,
+		hoverMsgSig:     hoverMsgSig,
+		hoverMsgSel:     hoverMsgSel,
+		hoverCounts:     map[string]int{},
+		turnIndexOf:     turnIndexOf,
+		visibleTurnsSig: visibleTurnsSig,
+		activeTurnSig:   activeTurnSig,
+	}
 
 	itemByKey := map[string]discListItem{}
 	itemIdxByKey := map[string]int{}
 	var curItems []discListItem
 	var curRows []discListRow
+	var curTurnOrder map[string]int
 	var lastFeedHash uint64
 	var hasFeedHash bool
 
@@ -81,7 +450,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 	rowsSig := ui.NewSignalFunc([]discListRow(nil), nil)
 	listSlotSig := ui.NewSignal(discListSlotKey{})
 	var listResetGen uint64
-	emptyTextSig := ui.NewSignal("")
+	emptyStateSig := ui.NewSignal(discEmptyState{})
 	filterBarSig := ui.NewSignal(discFilterBarKey{})
 	scrollCmdSig := ui.NewSignal(discScrollCmd{revealRow: -1})
 	var nextCmdSeq uint64
@@ -95,6 +464,23 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 	})
 
 	var box ui.Element
+
+	syncVisibleTurns := func(first, last int, atEnd bool) {
+		r := computeDiscVisibleTurnRange(curItems, curTurnOrder, first, last, atEnd)
+		if r.firstID == "" && r.lastID == "" {
+			return
+		}
+		activeID := r.firstID
+		if atEnd && r.lastID != "" {
+			activeID = r.lastID
+		}
+		if activeID != "" && activeTurnSig.Peek() != activeID {
+			activeTurnSig.Set(activeID)
+		}
+		if visibleTurnsSig.Peek() != r {
+			visibleTurnsSig.Set(r)
+		}
+	}
 
 	// expandHiddenReveal 若跳转目标藏在未展开的旁听/静默折叠胶囊内，自动展开对应分组并返回 true。
 	expandHiddenReveal := func(items []discListItem, revealID string) bool {
@@ -150,6 +536,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 		if initial {
 			flashSig = ui.NewSignal(activeFlash)
 			flashSel = ui.NewSelector(flashSig)
+			feed.flashSel = flashSel
 		} else {
 			flashSig.Set(activeFlash)
 		}
@@ -165,13 +552,12 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 			cancelFlashTimer = nil
 		}
 
-		// 2. 分页加载态与更早页可用态（严格按当前房间 d 隔离，不与其他分屏房间串态，也不重建列表与消息行）
+		// 2. 分页加载态（严格按当前房间 d 隔离，不与其他分屏房间串态，也不重建列表与消息行）
 		if !initial {
 			olderSig.Set(d.loadingOlder)
 			olderErrSig.Set(d.olderErr)
 			newerSig.Set(d.loadingNewer)
 			newerErrSig.Set(d.newerErr)
-			moreSig.Set(d.more)
 		}
 
 		// 3. 吸底跟随与已读推进
@@ -307,26 +693,47 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 			rowsChanged = initial || !slices.Equal(curRows, rows)
 			curItems = items
 			curRows = rows
+			curTurnOrder = buildDiscTurnOrder(items)
 			lastFeedHash = feedHash
 			hasFeedHash = true
 
 			fb := discFilterBarState(d, b.filter[d.key], turns)
-			emptyTxt := discEmptyText(m, b, d)
+			emptySt := a.discEmptyStateFor(m, b, d)
 			if initial {
 				filterBarSig = ui.NewSignal(fb)
-				emptyTextSig = ui.NewSignal(emptyTxt)
+				emptyStateSig = ui.NewSignal(emptySt)
 				rowsSig = ui.NewSignalFunc(rows, nil)
 				listSlotSig = ui.NewSignal(discListSlotKey{hasRows: len(rows) > 0, resetGen: listResetGen})
+				initRange := computeDiscVisibleTurnRange(curItems, curTurnOrder, 0, 0, followEnd)
+				initActive := initRange.firstID
+				if followEnd && initRange.lastID != "" {
+					initActive = initRange.lastID
+				}
+				visibleTurnsSig = ui.NewSignal(initRange)
+				activeTurnSig = ui.NewSignal(initActive)
+				feed.visibleTurnsSig = visibleTurnsSig
+				feed.activeTurnSig = activeTurnSig
 			} else {
 				filterBarSig.Set(fb)
-				emptyTextSig.Set(emptyTxt)
+				emptyStateSig.Set(emptySt)
 				if rowsChanged {
 					rowsSig.Set(rows)
+					railRevSig.Update(func(n uint64) uint64 { return n + 1 })
 				}
 				if disjointContent {
 					listResetGen++
 				}
 				listSlotSig.Set(discListSlotKey{hasRows: len(rows) > 0, resetGen: listResetGen})
+				if d.listEl != nil && d.listEl.Valid() {
+					vis := ui.Untrack(func() [2]int {
+						f, l := d.listEl.Visible()
+						return [2]int{f, l}
+					})
+					atEnd := ui.Untrack(d.listEl.AtEnd)
+					syncVisibleTurns(vis[0], vis[1], atEnd)
+				} else {
+					syncVisibleTurns(0, 0, followEnd)
+				}
 			}
 		}
 
@@ -447,14 +854,47 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				if !slot.hasRows {
 					d.listEl = nil
 					// 空态不绑定列表的 ScrollState，避免把非空态保存的锚点与偏移覆写归零。
-					ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-						ui.DynamicOn(emptyTextSig.Get, func(emptyText string) {
-							if emptyText != "" {
-								ui.Column().Style(style.Padding(12, inset, 16, inset), style.Gap(16)).Children(func() {
-									bodyText(emptyText, style.Padding(0, discMessagePadX), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+					type emptyRenderKey struct {
+						state  discEmptyState
+						theme  *ui.Theme
+						locale string
+					}
+					ui.DynamicOn(func() emptyRenderKey {
+						return emptyRenderKey{
+							state:  emptyStateSig.Get(),
+							theme:  currentTheme(c),
+							locale: c.Locale(),
+						}
+					}, func(k emptyRenderKey) {
+						switch k.state.kind {
+						case discEmptyDirectBot:
+							// 模式一（1:1 机器人直聊）极简空态：居中展示机器人头像与名称，去掉多余副标题与提示文案。
+							ui.Box().Key("disc-empty-minimal").Style(
+								style.Width(style.Fill),
+								style.Height(style.Fill),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Padding(24),
+							).Children(func() {
+								ui.Column().Style(style.Align(style.Center), style.Gap(12), style.MaxWidth(380)).Children(func() {
+									a.memberRoleAvatar(k.state.botID, k.state.botAgent, tileLarge())
+									if k.state.botName != "" {
+										titleText(k.state.botName, fsTitle)
+									}
 								})
+							})
+						case discEmptyFilter, discEmptyGeneric:
+							if k.state.text == "" {
+								return
 							}
-						})
+							ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+								a.transcriptColumn(func() {
+									ui.Column().Style(style.Padding(16, 0), style.Gap(12)).Children(func() {
+										bodyText(k.state.text, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+									})
+								})
+							})
+						}
 					})
 					if isVisible != nil {
 						ui.Watch(isVisible, func(vis, _ bool) {
@@ -482,14 +922,16 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 					}
 					withMenuHold(menuHold, func() {
 						if it.kind == "msg_md" {
-							a.discMessageMDChunkRowLive(d, it, flashSel)
+							a.discMessageMDChunkRowLive(d, it, feed)
 							return
 						}
 						// 以行顶 12px 内边距替代 ui.List 统一 Gap(12)，保证同消息内 msg + msg_md 续块 0px 贴合无缝。
 						ui.Box().Style(style.Padding(discFeedRowGap, 0, 0, 0)).Children(func() {
 							switch it.kind {
 							case "newer":
-								discLoadPageRowLive("newer", m.DiscLoadNewer(), newerSig.Get, newerErrSig.Get, func() { a.loadNewer(d.key); a.markDiscDirty() })
+								a.transcriptColumn(func() {
+									discLoadPageRowLive("newer", m.DiscLoadNewer(), newerSig.Get, newerErrSig.Get, func() { a.loadNewer(d.key); a.markDiscDirty() })
+								})
 							case "chatter_group":
 								a.discChatterGroupRow(it.chatter)
 							case "silent_group":
@@ -497,7 +939,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 							case "exec_left":
 								a.discAgentExecRow(d, it.msg, it.execs)
 							default:
-								a.discMessageRowItemLive(d, it, flashSel, turnIndexOf)
+								a.discMessageRowItemLive(d, it, feed)
 							}
 						})
 					})
@@ -512,7 +954,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 					}
 				})
 				topPad := max(float32(discStreamTopPad), 6+sz(24)+4) - discFeedRowGap
-				listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(topPad, inset, 24, inset))
+				listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(topPad, 0, 24, 0))
 
 				// 仅消费尚未执行的新命令；listSlotSig 重建列表时不重放历史 revealRow / holdPlace。
 				initCmd := discScrollCmd{revealRow: -1}
@@ -580,14 +1022,18 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 					}
 					if cmd.revealRow >= 0 {
 						scrollingToEnd = false
-						listEl.ScrollTo(cmd.revealRow, cmd.revealAlign)
+						if cmd.smooth && !reduceMotion(c) {
+							listEl.ScrollTo(cmd.revealRow, cmd.revealAlign, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
+						} else {
+							listEl.ScrollTo(cmd.revealRow, cmd.revealAlign)
+						}
 					} else if cmd.scrollEnd && !d.moreAfter {
 						scrollingToEnd = true
 						listEl.ScrollToEnd()
 					}
 				})
 
-				// 独立的滚动状态监听：用 ui.Watch 在非 owned 作用域同步 d.follow、未读气泡与已读序号，
+				// 独立的滚动状态监听：用 ui.Watch 在非 owned 作用域同步 d.follow、波浪导轨可见区间、未读气泡与已读序号，
 				// 既不触发列表重建，也避免在 Effect 内调用 markDirty 产生 WriteInOwnedScope 违规。
 				type scrollSnap struct {
 					y, my     float32
@@ -610,6 +1056,13 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 					} else if !d.moreAfter {
 						d.follow = true
 					}
+					if listEl.Valid() {
+						vis := ui.Untrack(func() [2]int {
+							f, l := listEl.Visible()
+							return [2]int{f, l}
+						})
+						syncVisibleTurns(vis[0], vis[1], cur.listAtEnd)
+					}
 					curTarget := discLatestSeq(d)
 					if cur.visible && atBottom && curTarget > 0 && !d.moreAfter {
 						if curLast := discLastMsgSeq(d); curLast > 0 {
@@ -623,7 +1076,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				})
 			})
 
-			// 顶部悬浮「加载更早的消息 / 加载中 / 重试」胶囊：不占 ui.List 的 rows[0]，保证 v.anchorKey 永锚在真实消息行上。
+			// 顶部静默历史预加载状态胶囊：仅在拉取中或拉取失败重试时短时出现，不渲染常驻「加载更早消息」悬浮钮。
 			type discOlderKey struct {
 				show    bool
 				loading bool
@@ -632,25 +1085,22 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				locale  string
 			}
 			ui.DynamicOn(func() discOlderKey {
-				c := ui.Current()
 				if !listSlotSig.Get().hasRows {
 					return discOlderKey{theme: currentTheme(c), locale: c.Locale()}
 				}
 				loading := olderSig.Get()
 				errMsg := olderErrSig.Get()
-				more := moreSig.Get()
-				if !more && !loading && errMsg == "" {
+				if !loading && errMsg == "" {
 					return discOlderKey{theme: currentTheme(c), locale: c.Locale()}
 				}
 				y, my := s.Y(), s.MaxY()
-				nearTop := my <= 2 || y <= 24
 				nearErr := my <= 2 || y <= discAutoLoadOlderPx
 				if !nearErr && d.listEl != nil && d.listEl.Valid() {
 					first, _ := d.listEl.Visible()
 					nearErr = first <= discAutoLoadOlderRows
 				}
 				return discOlderKey{
-					show:    loading || (errMsg != "" && nearErr) || (more && nearTop),
+					show:    loading || (errMsg != "" && nearErr),
 					loading: loading,
 					errMsg:  errMsg,
 					theme:   currentTheme(c),
@@ -660,8 +1110,9 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				if !k.show {
 					return
 				}
-				_, p := curPalette()
-				triggerManual := func() {
+				p := colors(k.theme)
+				om := locales.In(k.locale)
+				triggerRetry := func() {
 					d.holdPlace()
 					if d.listEl != nil && d.listEl.Valid() {
 						d.listEl.HoldPlace()
@@ -677,8 +1128,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 					style.Align(style.Center),
 				).PassThrough(true).Children(func() {
 					h := sz(24)
-					switch {
-					case k.loading:
+					if k.loading {
 						pill := ui.Row().Key("disc-load-older-loading").Style(
 							style.Height(h),
 							style.Padding(0, 12),
@@ -691,47 +1141,100 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 						)
 						elevFloat(pill)
 						pill.Children(func() {
-							hexSpinner(fsSmall, style.Palette.Accent, m.CommonLoading())
-							smallText(m.CommonLoading(), style.Palette.TextMuted, style.SingleLine(true))
+							hexSpinner(fsSmall, style.Palette.Accent, om.CommonLoading())
+							smallText(om.CommonLoading(), style.Palette.TextMuted, style.SingleLine(true))
 						})
-					case k.errMsg != "":
-						btn := ui.Row().Key("disc-load-older-retry").Style(
-							style.Height(h),
-							style.Padding(0, 12),
-							style.Gap(6),
-							style.Radius(full(h)),
-							style.Background(p.raised),
-							style.BorderWidth(hairline),
-							style.BorderColor(p.line),
-							style.Hover(style.Background(p.wash)),
-							hoverColorTransition,
-							style.Align(style.Center),
-						).Role(ui.RoleButton).Label(m.CommonRetry()).Tooltip(k.errMsg)
-						elevFloat(btn)
-						btn.Children(func() {
-							styledIcon(iconRefresh, fsSmall, style.Palette.Danger)
-							smallText(m.CommonRetry(), style.Palette.Danger, style.SingleLine(true))
-						})
-						pressable(btn).OnClick(triggerManual)
-					default:
-						btn := ui.Row().Key("older").Style(
-							style.Height(h),
-							style.Padding(0, 12),
-							style.Gap(4),
-							style.Radius(full(h)),
-							style.Background(p.raised),
-							style.BorderWidth(hairline),
-							style.BorderColor(p.line),
-							style.Hover(style.Background(p.wash)),
-							hoverColorTransition,
-							style.Align(style.Center),
-						).Role(ui.RoleButton).Label(m.DiscLoadOlder())
-						elevFloat(btn)
-						btn.Children(func() {
-							smallText(m.DiscLoadOlder(), style.Palette.TextMuted, style.SingleLine(true))
-						})
-						pressable(btn).OnClick(triggerManual)
+						return
 					}
+					btn := ui.Row().Key("disc-load-older-retry").Style(
+						style.Height(h),
+						style.Padding(0, 12),
+						style.Gap(6),
+						style.Radius(full(h)),
+						style.Background(p.raised),
+						style.BorderWidth(hairline),
+						style.BorderColor(p.line),
+						style.Hover(style.Background(p.wash)),
+						hoverColorTransition,
+						style.Align(style.Center),
+					).Role(ui.RoleButton).Label(om.CommonRetry()).Tooltip(k.errMsg)
+					elevFloat(btn)
+					btn.Children(func() {
+						styledIcon(iconRefresh, fsSmall, style.Palette.Danger)
+						smallText(om.CommonRetry(), style.Palette.Danger, style.SingleLine(true))
+					})
+					pressable(btn).OnClick(triggerRetry)
+				})
+			})
+
+			// 右侧无边框波浪时间线导轨（与活跃会话 / 历史会话共用 chatTimelineRailView，零未追踪读取）。
+			type discRailKey struct {
+				count  int
+				sig    uint64
+				theme  *ui.Theme
+				locale string
+			}
+			ui.DynamicOn(func() discRailKey {
+				railRevSig.Get()
+				slot := listSlotSig.Get()
+				th := currentTheme(c)
+				k := discRailKey{
+					theme:  th,
+					locale: clockLocale(c.Locale(), c.Region().Get().HourCycle),
+				}
+				if !slot.hasRows || len(curItems) == 0 {
+					return k
+				}
+				turns, _ := extractDiscTurnMarkers(curItems, th, colors(th))
+				k.count = len(turns)
+				if k.count >= chatTimelineMinTurns {
+					k.sig = chatTimelineFingerprint(turns)
+				}
+				return k
+			}, func(k discRailKey) {
+				if k.count < chatTimelineMinTurns || len(curItems) == 0 {
+					return
+				}
+				turns, turnOrder := extractDiscTurnMarkers(curItems, k.theme, colors(k.theme))
+				if len(turns) < chatTimelineMinTurns {
+					return
+				}
+				rm := locales.In(k.locale)
+				chatTimelineRailView(chatTimelineRailConfig{
+					Turns:           turns,
+					TurnOrder:       turnOrder,
+					VisibleTurnsSig: visibleTurnsSig,
+					ActiveTurnSig:   activeTurnSig,
+					Right:           func() float32 { return float32(findBarRight - sessionColGap) },
+					Top:             func() float32 { return 16 },
+					Bottom:          chatTimelineRailBottom,
+					Theme:           k.theme,
+					Msg:             &rm,
+					OnJump: func(msgID string) {
+						idx, ok := itemIdxByKey[msgID]
+						if !ok || idx < 0 || idx >= len(curItems) {
+							return
+						}
+						d.follow = false
+						b.flash = msgID
+						b.flashAt = time.Now()
+						flashSig.Set(msgID)
+						if cancelFlashTimer != nil {
+							cancelFlashTimer()
+						}
+						cancelFlashTimer = afterUI(time.Second, func() {
+							cancelFlashTimer = nil
+							a.markDiscDirty()
+						})
+						nextCmdSeq++
+						scrollCmdSig.Set(discScrollCmd{
+							seq:         nextCmdSeq,
+							holdPlace:   true,
+							revealRow:   idx,
+							revealAlign: style.Start,
+							smooth:      true,
+						})
+					},
 				})
 			})
 
@@ -912,9 +1415,13 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 	discHashBool(&h, d.info.Lark)
 	discHashStr(&h, d.info.LarkChatType)
 	discHashStr(&h, d.info.LarkChatName)
+	discHashBool(&h, a.discIsDirect1on1(d))
 	discHashBool(&h, d.more)
 	discHashBool(&h, d.moreAfter)
 	discHashBool(&h, b.sending)
+	if ds := a.discDockFor(d.key); ds != nil {
+		discHashBool(&h, ds.stopping)
+	}
 	discHashU64(&h, b.uiRev)
 	discHashU64(&h, a.discThumbs.ver)
 	discHashF32(&h, a.mdSize())
@@ -959,6 +1466,10 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 	}
 	discHashU64(&h, traceXor)
 
+	owner := a.windowOwner()
+	if owner == nil {
+		owner = a
+	}
 	attRoot := a.discAttachmentRoot(d)
 	discHashU64(&h, uint64(len(d.msgs)))
 	for i := range d.msgs {
@@ -978,6 +1489,9 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 		discHashStr(&h, m.Report)
 		discHashStr(&h, m.KeyBy)
 		discHashBool(&h, strings.TrimSpace(m.Body) != "")
+		if strings.Contains(m.Body, "k_") {
+			discHashU64(&h, owner.chatTextTaskLinkSig(m.Body))
+		}
 		if (m.Kind == "reply" || m.Kind == "delegate") && m.Card == nil {
 			streaming := d.isMessageStreaming(*m)
 			discHashBool(&h, streaming)
@@ -988,6 +1502,9 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 		discHashBool(&h, m.KeyAt != nil)
 		discHashBool(&h, m.Multi)
 		discHashU64(&h, uint64(uintptr(unsafe.Pointer(m.Card))))
+		if m.Card != nil && strings.Contains(m.Card.Body, "k_") {
+			discHashU64(&h, owner.chatTextTaskLinkSig(m.Card.Body))
+		}
 		discHashU64(&h, uint64(len(m.Targets)))
 		discHashU64(&h, uint64(len(m.Attachments)))
 		for j := range m.Attachments {
@@ -1088,6 +1605,11 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 	case "exec_left":
 		discHashStr(&h, it.msg.ID)
 		discHashBool(&h, d.writable())
+		discHashBool(&h, a.discIsDirect1on1(d))
+		discHashBool(&h, len(d.perms) > 0)
+		if ds := a.discDockFor(d.key); ds != nil {
+			discHashBool(&h, ds.stopping)
+		}
 		discHashU64(&h, uint64(len(it.execs)))
 		for _, x := range it.execs {
 			a.mixDiscExecRowSig(&h, d, x, true)
@@ -1095,15 +1617,23 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 		return h
 	case "msg_md":
 		msg := it.msg
+		owner := a.windowOwner()
+		if owner == nil {
+			owner = a
+		}
 		isLast := it.mdChunkIdx == it.mdChunkCount-1
 		discHashStr(&h, msg.ID)
 		discHashStr(&h, msg.Kind)
 		discHashBool(&h, d.writable())
+		discHashBool(&h, a.discIsDirect1on1(d))
 		discHashF32(&h, a.mdSize())
 		discHashU64(&h, uint64(it.mdChunkIdx))
 		discHashU64(&h, uint64(it.mdChunkCount))
 		discHashU64(&h, uint64(it.mdTopGap))
 		discHashU64(&h, it.mdChunkSig)
+		if strings.Contains(msg.Body, "k_") {
+			discHashU64(&h, owner.chatTextTaskLinkSig(msg.Body))
+		}
 		if strings.ContainsAny(msg.Body, "@＠") {
 			discHashU64(&h, d.mentionNamesHash(cmp.Or(a.selfID(d), d.info.Host), strings.TrimSpace(a.selfName(d))))
 		}
@@ -1114,10 +1644,18 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 	}
 
 	msg := it.msg
+	owner := a.windowOwner()
+	if owner == nil {
+		owner = a
+	}
 	splitFirst := it.mdChunkCount > 1
 	discHashStr(&h, msg.ID)
 	discHashU64(&h, uint64(msg.Seq))
 	discHashStr(&h, msg.Kind)
+	discHashBool(&h, a.discIsDirect1on1(d))
+	if strings.Contains(msg.Body, "k_") {
+		discHashU64(&h, owner.chatTextTaskLinkSig(msg.Body))
+	}
 	discHashStr(&h, msg.AuthorID)
 	discHashStr(&h, msg.AuthorMember)
 	discHashStr(&h, msg.AuthorName)
@@ -1164,6 +1702,9 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 		discHashU64(&h, uint64(uintptr(unsafe.Pointer(msg.Card))))
 		discHashStr(&h, msg.Card.Title)
 		discHashStr(&h, msg.Card.Body)
+		if strings.Contains(msg.Card.Body, "k_") {
+			discHashU64(&h, owner.chatTextTaskLinkSig(msg.Card.Body))
+		}
 		discHashBool(&h, b.extCardFallback[msg.ID])
 		for pi := range msg.Card.Panels {
 			discHashBool(&h, b.cardPanelOpen[fmt.Sprint(msg.ID, ":", pi)])

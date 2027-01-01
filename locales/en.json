@@ -10483,10 +10483,6 @@
   "@discKeyMessages": {
     "description": "Discussion side panel: section title."
   },
-  "discLoadOlder": "Load earlier messages",
-  "@discLoadOlder": {
-    "description": "Discussion: button at the top of the loaded messages."
-  },
   "discMarkKey": "Mark as Key",
   "@discMarkKey": {
     "description": "Discussion message action tooltip."
@@ -16833,27 +16829,6 @@
   "snippetsDefaultSummaryText": "Concisely summarize the modified files, root causes, and verification performed; list any unverified items or remaining risks separately.",
   "@snippetsDefaultSummaryText": {
     "description": "Default seeded prompt snippet content for summarizing edits and verification."
-  },
-  "discReplyPrefix": "Reply: {summary}",
-  "@discReplyPrefix": {
-    "description": "Compact inline quote preview when no author name is available.",
-    "placeholders": {
-      "summary": {
-        "type": "String"
-      }
-    }
-  },
-  "discReplyTo": "Reply to {author}: {summary}",
-  "@discReplyTo": {
-    "description": "Compact inline quote preview with author name, clickable to jump to the quoted message.",
-    "placeholders": {
-      "author": {
-        "type": "String"
-      },
-      "summary": {
-        "type": "String"
-      }
-    }
   },
   "pluginsOfficialTitle": "Official Plugins",
   "@pluginsOfficialTitle": {

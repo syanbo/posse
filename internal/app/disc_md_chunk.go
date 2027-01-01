@@ -3,8 +3,10 @@ package app
 import (
 	"hash/maphash"
 	"math"
+	"path/filepath"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -391,85 +393,352 @@ func appendDiscFeedItem(d *discDetail, out []discListItem, it discListItem) []di
 	return out
 }
 
+// chunkPos 标识机器人消息分块在整条消息中的相对位置，用于统一驱动首块、中块与末块的外框与圆角拼合。
+type chunkPos uint8
+
+const (
+	chunkSingle chunkPos = iota // 未拆分单行消息
+	chunkFirst                  // 分块首行（idx == 0）
+	chunkMiddle                 // 分块中间行（0 < idx < count-1）
+	chunkLast                   // 分块末行（idx == count-1）
+)
+
+// discBotChrome 描述机器人消息容器在 1:1 直聊（无框全宽）与飞书群方案 A（p.botCard 细线无缝卡片）下的统一几何与外观。
+type discBotChrome struct {
+	hasCardFrame bool
+	rowPadTop    float32
+	rowPadBottom float32
+	rowRadius    style.Attr
+	cardPadTop   float32
+	cardPadX     float32
+	cardPadBot   float32
+	cardRadius   style.Attr
+	cardBg       style.Color
+	cardBorder   style.Attr
+	cardBorderC  style.Color
+}
+
+// discBotChunkChrome 统一计算首块（discMessageRowChunkLive）与续块（discMessageMDChunkRowLive）的外观参数：
+//   - 1:1 模式无外框铺满 760pt 版心；
+//   - 飞书群方案 A 首/中/末块无缝拼合 p.botCard 背景、hairline 边框与上/无/下圆角（块间零双边框、零额外缝隙）。
+func discBotChunkChrome(isDirect1on1 bool, pos chunkPos) discBotChrome {
+	var p palette
+	if ui.InWindow() {
+		_, p = curPalette()
+	} else {
+		p = colors(posseTheme(false))
+	}
+	var ch discBotChrome
+	switch pos {
+	case chunkSingle:
+		ch.rowPadTop, ch.rowPadBottom = 4, 4
+		ch.rowRadius = style.Radius(rControl)
+	case chunkFirst:
+		ch.rowPadTop, ch.rowPadBottom = 4, 0
+		ch.rowRadius = style.Radius(rControl, rControl, 0, 0)
+	case chunkMiddle:
+		ch.rowPadTop, ch.rowPadBottom = 0, 0
+		ch.rowRadius = style.Radius(0)
+	case chunkLast:
+		ch.rowPadTop, ch.rowPadBottom = 0, 4
+		ch.rowRadius = style.Radius(0, 0, rControl, rControl)
+	}
+	if isDirect1on1 {
+		ch.hasCardFrame = false
+		ch.cardPadX = 2
+		ch.cardBg = style.Transparent
+		ch.cardBorder = style.BorderWidth(0)
+		ch.cardBorderC = style.Transparent
+		ch.cardRadius = style.Radius(0)
+		switch pos {
+		case chunkSingle:
+			ch.cardPadTop, ch.cardPadBot = 4, 4
+		case chunkFirst:
+			ch.cardPadTop, ch.cardPadBot = 4, 0
+		case chunkMiddle:
+			ch.cardPadTop, ch.cardPadBot = 0, 0
+		case chunkLast:
+			ch.cardPadTop, ch.cardPadBot = 0, 4
+		}
+		return ch
+	}
+
+	ch.hasCardFrame = true
+	ch.cardPadX = 16
+	ch.cardBg = p.botCard
+	ch.cardBorderC = p.line
+	switch pos {
+	case chunkSingle:
+		ch.cardPadTop, ch.cardPadBot = 12, 12
+		ch.cardRadius = style.Radius(rCard)
+		ch.cardBorder = style.BorderWidth(hairline)
+	case chunkFirst:
+		ch.cardPadTop, ch.cardPadBot = 12, 0
+		ch.cardRadius = style.Radius(rCard, rCard, 0, 0)
+		ch.cardBorder = style.BorderWidth(hairline, hairline, 0, hairline)
+	case chunkMiddle:
+		ch.cardPadTop, ch.cardPadBot = 0, 0
+		ch.cardRadius = style.Radius(0)
+		ch.cardBorder = style.BorderWidth(0, hairline, 0, hairline)
+	case chunkLast:
+		ch.cardPadTop, ch.cardPadBot = 0, 12
+		ch.cardRadius = style.Radius(0, 0, rCard, rCard)
+		ch.cardBorder = style.BorderWidth(0, hairline, hairline, hairline)
+	}
+	return ch
+}
+
+// discMarkdownBaseDir 返回讨论消息解析相对文件路径时的本机基准目录，严格通过 windowOwner() 查找本机工作区。
+func (a *app) discMarkdownBaseDir(d *discDetail, msg discMessage) string {
+	owner := a.windowOwner()
+	if owner == nil {
+		owner = a
+	}
+	if d == nil {
+		return ""
+	}
+	if msg.Execution != "" {
+		if x, ok := d.execs[msg.Execution]; ok && x.WorkspaceID != "" {
+			if w := owner.workspace(x.WorkspaceID); w != nil && w.Path != "" {
+				return w.Path
+			}
+		}
+	}
+	if msg.AuthorMember != "" {
+		if mem := d.member(msg.AuthorMember); mem != nil && mem.WorkspaceID != "" {
+			if w := owner.workspace(mem.WorkspaceID); w != nil && w.Path != "" {
+				return w.Path
+			}
+		}
+	}
+	if d.info.WorkspaceID != "" {
+		if w := owner.workspace(d.info.WorkspaceID); w != nil && w.Path != "" {
+			return w.Path
+		}
+	}
+	return owner.discAttachmentRoot(d)
+}
+
+func resolveDiscLocalPath(baseDir, relOrAbs string) string {
+	p := strings.TrimSpace(relOrAbs)
+	if p == "" {
+		return ""
+	}
+	if p == "~" && homeDir != "" {
+		p = homeDir
+	} else if strings.HasPrefix(p, "~/") && homeDir != "" {
+		p = filepath.Join(homeDir, p[2:])
+	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	if baseDir == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.Join(baseDir, p))
+}
+
+func (a *app) openDiscMarkdownPath(abs string, line int) {
+	owner := a.activateLocalOwnerView()
+	if owner == nil {
+		return
+	}
+	owner.openChangedChatFileFor("", nil, abs, line)
+}
+
+// discMarkdownTaskLink 构造讨论/机器人上下文的本机 k_[0-9a-f]{8} 任务芯片点击回调：
+// 始终查本机 windowOwner().task，点击时切回本机宿主并强制 LocalFS=true 与 discussionRequest()，绝不泄漏到远端主机。
+func (a *app) discMarkdownTaskLink() func(string) func() {
+	if a == nil {
+		return nil
+	}
+	owner := a.windowOwner()
+	if owner == nil {
+		owner = a
+	}
+	return chatTaskLinkFrom(owner.task, func(taskID string) {
+		loc := a.activateLocalOwnerView()
+		if loc == nil {
+			return
+		}
+		q := loc.discussionRequest()
+		loc.openChatTaskWith(taskID, chatTaskOpenOptions{
+			LocalFS: true,
+			Invoke:  q.invoke,
+			Update:  q.update,
+		})
+	})
+}
+
+// discMarkdownView 构造带有完整本机文件芯片、目录判断、外链、本机任务号芯片、准确版心宽与全套放大预览钩子的 mdView。
+func (a *app) discMarkdownView(d *discDetail, msg discMessage, size float32, availW float32, mentions *discMentionHighlight) mdView {
+	owner := a.windowOwner()
+	if owner == nil {
+		owner = a
+	}
+	baseDir := a.discMarkdownBaseDir(d, msg)
+	var availFn func() float32
+	if availW > 0 {
+		w := availW
+		availFn = func() float32 { return w }
+	}
+	mv := mdView{
+		size:       size,
+		thinRule:   true,
+		mentions:   mentions,
+		availWidth: availFn,
+		fileLink: func(target string) func() {
+			relOrAbs, line, ok := parseChatFileLinkTarget(target)
+			if !ok {
+				return nil
+			}
+			abs := resolveDiscLocalPath(baseDir, relOrAbs)
+			if abs == "" {
+				return nil
+			}
+			if exists, _ := owner.localChatPathInfo(abs); !exists {
+				return nil
+			}
+			return func() {
+				a.openDiscMarkdownPath(abs, line)
+			}
+		},
+		codeFileLink: func(raw string) (string, func()) {
+			if !looksLikeChatCodeFilePath(raw) {
+				return "", nil
+			}
+			relOrAbs, line, ok := parseChatFileLinkTarget(raw)
+			if !ok {
+				return "", nil
+			}
+			abs := resolveDiscLocalPath(baseDir, relOrAbs)
+			if abs == "" {
+				return "", nil
+			}
+			exists, isDir := owner.localChatPathInfo(abs)
+			if !exists {
+				return "", nil
+			}
+			iconPath := abs
+			if isDir && !strings.HasSuffix(iconPath, "/") {
+				iconPath += "/"
+			}
+			return iconPath, func() {
+				a.openDiscMarkdownPath(abs, line)
+			}
+		},
+		pathIsDir: func(target string) bool {
+			relOrAbs, _, ok := parseChatFileLinkTarget(target)
+			if !ok {
+				return false
+			}
+			abs := resolveDiscLocalPath(baseDir, relOrAbs)
+			if abs == "" {
+				return false
+			}
+			_, isDir := owner.localChatPathInfo(abs)
+			return isDir
+		},
+		webLink: func(rawURL string) {
+			safe := safeExternalCardURL(rawURL)
+			if safe == "" {
+				return
+			}
+			if c := a.uiContext(); c != nil {
+				c.OpenURL(safe)
+			} else {
+				_ = mygo.Shell.OpenExternal(safe)
+			}
+		},
+		taskLink: a.discMarkdownTaskLink(),
+	}
+	mv = a.withMDPreviewHooks(mv, "", nil)
+	mv.openImage = func(src ui.ImageSource, label string, info imageInfo, absPath string) {
+		var openTab func()
+		if absPath != "" {
+			p := absPath
+			openTab = func() { a.openDiscMarkdownPath(p, 0) }
+		}
+		a.openInlineImageLightbox(src, label, info, absPath, openTab)
+	}
+	return mv
+}
+
 // discMessageMDChunkRowLive 渲染超长 Markdown 回复的续行分块（idx >= 1）：
-// 与首行完全同缩进、同卡片边界、同 flashSel 同步高亮与同右键菜单，末块承接报告/附件/回复尾注或委派执行卡。
-func (a *app) discMessageMDChunkRowLive(d *discDetail, it discListItem, flashSel *ui.Selector[string]) {
+// 由 discBotChunkChrome 与首块保持完全同版心、同外框无缝拼合、同 flashSel 同步高亮、跨块 hoverMsgSel 点亮末块悬停图标栏与同右键菜单。
+func (a *app) discMessageMDChunkRowLive(d *discDetail, it discListItem, feed *discFeedState) {
 	t, p := curPalette()
 	b := &a.disc
 	msg := it.msg
 	archived := !d.writable()
 	isLast := it.mdChunkIdx == it.mdChunkCount-1
-
-	rowPadBottom := float32(0)
-	rowRadius := style.Radius(0)
+	isDirect1on1 := a.discIsDirect1on1(d)
+	pos := chunkMiddle
 	if isLast {
-		rowPadBottom = 4
-		rowRadius = style.Radius(0, 0, rControl, rControl)
+		pos = chunkLast
 	}
-	row := ui.Row().Key(discListItemKey(it)).Style(
-		style.Gap(12), style.Align(style.Start),
-		style.Padding(0, discMessagePadX, rowPadBottom, discMessagePadX),
-		rowRadius,
-	)
-	if flashSel != nil {
-		msgID := msg.ID
-		markColor := p.mark
-		row.Style(style.Background(func() style.Color {
-			if flashSel.Is(msgID) {
-				return markColor
-			}
-			return style.Transparent
-		}))
-	} else if b.flash == msg.ID {
-		row.Style(style.Background(p.mark))
-	}
-
-	mv := a.withMDPreviewHooks(mdView{size: a.mdSize(), thinRule: true, mentions: a.discMentionHighlight(d, t, p, true)}, "", nil)
+	chrome := discBotChunkChrome(isDirect1on1, pos)
+	availW := max(a.transcriptWidth()-2*chrome.cardPadX, 0)
+	mv := a.discMarkdownView(d, msg, a.mdSize(), availW, a.discMentionHighlight(d, t, p, true))
 	topGap := mv.chunkGap(it.mdTopGap)
-	cardPadBottom := float32(0)
-	cardRadius := style.Radius(0)
-	cardBorder := style.BorderWidth(0, hairline, 0, hairline)
-	if isLast {
-		cardPadBottom = 12
-		cardRadius = style.Radius(0, 0, rCard, rCard)
-		cardBorder = style.BorderWidth(0, hairline, hairline, hairline)
-	}
 
-	row.Children(func() {
-		// 左侧与首行头像等宽占位，保证卡片左缘像素级对齐。
-		ui.Box().Style(style.Width(tileMedium()), style.NoShrink(true))
-		ui.Box().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MaxWidth(style.Percent(82)), style.MinWidth(0)).Children(func() {
-			ui.Column().Style(style.MaxWidth(discLeftCardMaxW()), style.MinWidth(0), style.Gap(6)).Children(func() {
-				ui.Column().Style(
-					style.Gap(8), style.Padding(topGap, 16, cardPadBottom, 16), cardRadius,
-					style.Background(p.card), cardBorder, style.BorderColor(p.line),
-					style.MinWidth(0),
-				).Children(func() {
-					bodyEl := ui.Column().Key("body-md-" + discListItemKey(it)).Selectable()
-					bodyEl.Children(func() {
-						mv.page(it.mdBlocks)
-					})
-					a.discMessageContextMenu(bodyEl, d, msg, archived)
-					if isLast {
-						a.discMessageTailChips(d, msg)
-						if msg.Kind == "reply" {
-							a.discReplyFooter(d, msg)
-						}
-					}
+	a.transcriptColumn(func() {
+		row := ui.Column().Key(discListItemKey(it)).Style(
+			style.Width(style.Fill),
+			style.Padding(chrome.rowPadTop, 0, chrome.rowPadBottom, 0),
+			chrome.rowRadius,
+			style.MinWidth(0),
+		)
+		if feed != nil && feed.flashSel != nil {
+			msgID := msg.ID
+			markColor := p.mark
+			row.Style(style.Background(func() style.Color {
+				if feed.flashSel.Is(msgID) {
+					return markColor
+				}
+				return style.Transparent
+			}))
+		} else if b.flash == msg.ID {
+			row.Style(style.Background(p.mark))
+		}
+		feed.bindHover(row, msg.ID)
+
+		row.Children(func() {
+			ui.Column().Style(
+				style.Width(style.Fill),
+				style.Gap(8),
+				style.Padding(topGap, chrome.cardPadX, chrome.cardPadBot, chrome.cardPadX),
+				chrome.cardRadius,
+				style.Background(chrome.cardBg),
+				chrome.cardBorder,
+				style.BorderColor(chrome.cardBorderC),
+				style.MinWidth(0),
+			).Children(func() {
+				bodyEl := ui.Column().Key("body-md-"+discListItemKey(it)).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable()
+				bodyEl.Children(func() {
+					mv.page(it.mdBlocks)
 				})
-				if isLast && msg.Kind == "delegate" {
+				a.discMessageContextMenu(bodyEl, d, msg, archived)
+				if isLast {
+					a.discReplyDeliverables(d, msg)
+					a.discMessageTailChips(d, msg)
+				}
+			})
+			if isLast {
+				a.discBotTailOutsideCard(row, d, msg, isDirect1on1, archived, feed)
+				if msg.Kind == "delegate" {
 					if xs := d.execsFor(msg.ID, msg.targetList()); len(xs) > 0 {
-						ui.Column().Style(style.Gap(6)).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Margin(6, 0, 0, 0)).Children(func() {
 							for _, x := range xs {
 								a.execCard(d, x, len(xs) > 1)
 							}
 						})
 					}
 				}
-			})
+			}
 		})
+		a.discMessageContextMenu(row, d, msg, archived)
 	})
-	a.discMessageContextMenu(row, d, msg, archived)
 }
 
 // discFeedBodySeed 为非流式 reply/delegate 正文全量零分配哈希提供进程内稳定种子，

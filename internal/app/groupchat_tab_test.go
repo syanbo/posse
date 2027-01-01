@@ -2102,7 +2102,16 @@ func TestDiscussionPendingPermsExternalIndicatorsAndSingleMemberExecCard(t *test
 	if tt.HasText("进行中") {
 		t.Fatalf("exec card header should not show 进行中 while waiting for permission; texts=%v", tt.Texts())
 	}
-	// 单成员执行卡：成员名在卡片外上方只出现 1 次且位于审批卡之上（卡片内不再重复小头像与成员名）
+	// 尚未产出步骤/trace 且挂起权限审批卡时，行内「正在处理」条自动隐藏，避免与底部审批卡重复占位。
+	if tt.HasText(L().ChatStatusProcessing()) {
+		t.Fatalf("inline working strip should hide while pending perm exists; texts=%v", tt.Texts())
+	}
+	// 首个步骤出现后平稳交棒给单成员执行卡：成员名在卡片外上方只出现 1 次且位于审批卡之上（卡片内不再重复小头像与成员名）。
+	a.disc.d.progress = map[string]discProgress{
+		"x_coffee": {Tool: "run_command"},
+	}
+	a.markDirty()
+	settle(tt)
 	if n := countText(tt, "咖啡助手"); n != 1 {
 		t.Fatalf("single-member exec card should render member name once above card, got %d copies; texts=%v", n, tt.Texts())
 	}

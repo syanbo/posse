@@ -352,14 +352,15 @@ func TestDiscOwnMessageShowsFeishuSenderName(t *testing.T) {
 	tt.Resize(1200, 800)
 	settle(tt)
 
-	for _, want := range []string{"张三", "邓博", "李四"} {
+	// 方案 A：外部同事左对齐柔蓝气泡顶行展示姓名，自己（房主）右对齐中性气泡省略头像与姓名头行，且全程去掉冗余「飞书群」标签。
+	for _, want := range []string{"张三", "李四", "帮我看下目录结构"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q rendered in Feishu group discussion; texts=%v", want, tt.Texts())
 		}
 	}
-	for _, redundant := range []string{"飞书群", "@猎荒者·马克"} {
-		if tt.HasText(redundant) {
-			t.Fatalf("expected redundant badge %q omitted in single-member Feishu group; texts=%v", redundant, tt.Texts())
+	for _, omitted := range []string{"邓博", "飞书群", "@猎荒者·马克"} {
+		if tt.HasText(omitted) {
+			t.Fatalf("expected %q omitted in single-member Scheme A Feishu group; texts=%v", omitted, tt.Texts())
 		}
 	}
 

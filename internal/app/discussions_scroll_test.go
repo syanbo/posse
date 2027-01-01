@@ -272,7 +272,7 @@ func TestDiscussionHoverActionsNoLayoutJitter(t *testing.T) {
 	}
 	scrollYBefore, maxYBefore := s.Y(), s.MaxY()
 
-	// 1. 悬停在他人/Agent 消息（包含底边附近），不弹悬浮条且布局零跳动
+	// 1. 悬停在他人/Agent 消息（包含底边附近）：在固定高度预留位原位显示悬停图标栏且布局零跳动
 	for _, pt := range [][2]float32{
 		{replyBefore.X + 20, replyBefore.Y + replyBefore.H/2},
 		{replyBefore.X + 20, replyBefore.Y + replyBefore.H - 1},
@@ -281,8 +281,8 @@ func TestDiscussionHoverActionsNoLayoutJitter(t *testing.T) {
 		for range 4 {
 			tt.Frame()
 		}
-		if tt.HasText("引用") {
-			t.Fatalf("unexpected floating hover actions for agent reply at %v", pt)
+		if !tt.HasText("引用") {
+			t.Fatalf("expected fixed-height hover action bar for agent reply at %v", pt)
 		}
 		replyAfter, _ := tt.Find("agent reply body anchor")
 		ownAfter, _ := tt.Find(longOwn)
@@ -292,18 +292,33 @@ func TestDiscussionHoverActionsNoLayoutJitter(t *testing.T) {
 		}
 	}
 
-	// 2. 悬停在自己发的超长气泡消息上，不弹悬浮条且气泡宽度/高度与滚动位置零变化
+	// 2. 悬停在自己发的超长气泡消息上：原位显示悬停图标栏且气泡宽度/高度与滚动位置零变化
 	tt.MoveTo(ownBefore.Center())
 	for range 4 {
 		tt.Frame()
 	}
-	if tt.HasText("引用") {
-		t.Fatal("unexpected floating hover actions for own message")
+	if !tt.HasText("引用") {
+		t.Fatal("expected fixed-height hover action bar for own message")
 	}
 	ownAfter, _ := tt.Find(longOwn)
 	replyAfter, _ := tt.Find("agent reply body anchor")
 	if ownAfter != ownBefore || replyAfter != replyBefore || s.Y() != scrollYBefore || s.MaxY() != maxYBefore {
 		t.Fatalf("layout shifted on own long message hover: own %+v->%+v reply %+v->%+v scroll (%v,%v)->(%v,%v)",
+			ownBefore, ownAfter, replyBefore, replyAfter, scrollYBefore, maxYBefore, s.Y(), s.MaxY())
+	}
+
+	// 3. 移出消息区域后悬停图标栏收起且布局依然零跳动
+	tt.MoveTo(ui.Point{X: 10, Y: 10})
+	for range 4 {
+		tt.Frame()
+	}
+	if tt.HasText("引用") {
+		t.Fatal("expected hover action bar hidden after pointer leaves")
+	}
+	ownAfter, _ = tt.Find(longOwn)
+	replyAfter, _ = tt.Find("agent reply body anchor")
+	if ownAfter != ownBefore || replyAfter != replyBefore || s.Y() != scrollYBefore || s.MaxY() != maxYBefore {
+		t.Fatalf("layout shifted after leaving hover: own %+v->%+v reply %+v->%+v scroll (%v,%v)->(%v,%v)",
 			ownBefore, ownAfter, replyBefore, replyAfter, scrollYBefore, maxYBefore, s.Y(), s.MaxY())
 	}
 }

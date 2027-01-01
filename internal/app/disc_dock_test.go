@@ -1135,8 +1135,13 @@ func TestDiscussionPermKeyGatingLightboxContextAndFocus(t *testing.T) {
 	a.closeDiscTermPeek(ds)
 	settle(tt)
 
-	// 4. 焦点位于面板内可聚焦的子按钮（如 execCard 内的「打开终端」ui.Button，非 col 自身且非 disc-input）时，
+	// 4. 焦点位于面板内可聚焦的子按钮（产生首个步骤后 execCard 交棒露出「打开终端」ui.Button，非 col 自身且非 disc-input）时，
 	// 冒泡到 col.OnKey 的 1–4 / 方向键绝不得触发快捷审批（验证 permFocusAllowed 焦点白名单）。
+	a.disc.d.progress = map[string]discProgress{
+		"x_run": {Tool: "Bash"},
+	}
+	a.markDiscDirty()
+	settle(tt)
 	if err := tt.Focus(L().DiscOpenTerminal()); err == nil {
 		tt.Frame()
 		if !tt.Focused(L().DiscOpenTerminal()) {

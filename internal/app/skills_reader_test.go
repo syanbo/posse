@@ -66,8 +66,10 @@ func TestSkillReaderLinksImagesAndSource(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	bounds, ok := tt.Find("go to guide")
-	if !ok || bounds.W < guideLabelWidth-1 || bounds.W > guideLabelWidth+1 {
-		t.Fatalf("file link bounds %+v, want bold inline code width %.1f", bounds, guideLabelWidth)
+	// 文件链接以统一芯片渲染（左右 Padding 6+6 + 图标 0.95*mdSize + Gap 4 + 粗体行内代码文本）
+	guideChipWidth := guideLabelWidth + 12 + 4 + a.mdSize()*0.95
+	if !ok || bounds.W < guideChipWidth-1.5 || bounds.W > guideChipWidth+1.5 {
+		t.Fatalf("file link bounds %+v, want file chip width %.1f (label %.1f)", bounds, guideChipWidth, guideLabelWidth)
 	}
 	tt.ClickAt(ui.Point{X: bounds.X + 4, Y: bounds.Y + bounds.H/2})
 	until(t, tt, "linked guide", func() bool { return r.path == guide && tt.HasText("Guide") })

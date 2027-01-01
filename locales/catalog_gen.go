@@ -32355,22 +32355,6 @@ func (msgs Messages) DiscKeyMessages() string {
 	return Catalog.Format(msgs.locale, "discKeyMessages", nil)
 }
 
-// DiscLoadOlder says "Load earlier messages"
-// in the language the app shows.
-//
-// Discussion: button at the top of the loaded messages.
-func DiscLoadOlder() string {
-	return Catalog.Say("discLoadOlder", nil)
-}
-
-// DiscLoadOlder says "Load earlier messages"
-// in the language of msgs.
-//
-// Discussion: button at the top of the loaded messages.
-func (msgs Messages) DiscLoadOlder() string {
-	return Catalog.Format(msgs.locale, "discLoadOlder", nil)
-}
-
 // DiscMarkKey says "Mark as Key"
 // in the language the app shows.
 //
@@ -54453,40 +54437,6 @@ func SnippetsDefaultSummaryText() string {
 // verification.
 func (msgs Messages) SnippetsDefaultSummaryText() string {
 	return Catalog.Format(msgs.locale, "snippetsDefaultSummaryText", nil)
-}
-
-// DiscReplyPrefix says "Reply: {summary}"
-// in the language the app shows.
-//
-// Compact inline quote preview when no author name is available.
-func DiscReplyPrefix(summary string) string {
-	return Catalog.Say("discReplyPrefix", map[string]any{"summary": summary})
-}
-
-// DiscReplyPrefix says "Reply: {summary}"
-// in the language of msgs.
-//
-// Compact inline quote preview when no author name is available.
-func (msgs Messages) DiscReplyPrefix(summary string) string {
-	return Catalog.Format(msgs.locale, "discReplyPrefix", map[string]any{"summary": summary})
-}
-
-// DiscReplyTo says "Reply to {author}: {summary}"
-// in the language the app shows.
-//
-// Compact inline quote preview with author name, clickable to jump to the
-// quoted message.
-func DiscReplyTo(author string, summary string) string {
-	return Catalog.Say("discReplyTo", map[string]any{"author": author, "summary": summary})
-}
-
-// DiscReplyTo says "Reply to {author}: {summary}"
-// in the language of msgs.
-//
-// Compact inline quote preview with author name, clickable to jump to the
-// quoted message.
-func (msgs Messages) DiscReplyTo(author string, summary string) string {
-	return Catalog.Format(msgs.locale, "discReplyTo", map[string]any{"author": author, "summary": summary})
 }
 
 // PluginsOfficialTitle says "Official Plugins"

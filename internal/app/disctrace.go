@@ -164,7 +164,7 @@ func (a *app) discProgressLine(p discProgress) {
 
 // discLiveDraftBlock 在进行中的原生机器人执行卡内以 Markdown 原位渲染实时流式回复草稿，
 // 超长草稿按自然换行/段落边界折叠前段，避免突兀截断和定稿后的版式跳动。
-func (a *app) discLiveDraftBlock(execID, draft string) {
+func (a *app) discLiveDraftBlock(d *discDetail, execID, draft string) {
 	c := ui.Current()
 	text := strings.TrimSpace(draft)
 	if text == "" {
@@ -190,7 +190,7 @@ func (a *app) discLiveDraftBlock(execID, draft string) {
 			ui.Text(m.DiscDraftTruncated()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 		}
 		ui.Column().Key("draft-md-" + execID).Selectable().Children(func() {
-			mdView{size: a.mdSize()}.page(blocks)
+			a.discMarkdownView(d, discMessage{Execution: execID}, a.mdSize(), max(a.transcriptWidth()-32, 0), nil).page(blocks)
 		})
 	})
 }
@@ -483,83 +483,76 @@ func (a *app) discLiveWaitingCard(d *discDetail, x discExec, waitingMsg string) 
 	})
 }
 
-// discReplyFooter 在回复正文下方以克制轻灰尾注展示模型、工作区、耗时与可原地展开的过程时间线。
-func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
-	c := ui.Current()
-	if msg.Execution == "" {
+// discReplyTraceSection 在回复正文上方以克制折叠行展示过程时间线（步骤/trace），
+// 去掉旧版每条重复的模型 · 工作区 · 耗时 · 打开终端尾注，悬停图标操作栏与耗时分割线由外层统一承接。
+func (a *app) discReplyTraceSection(d *discDetail, msg discMessage) {
+	if msg.Kind != "reply" || msg.Execution == "" {
 		return
 	}
 	x, ok := d.execs[msg.Execution]
 	if !ok {
 		return
 	}
-	t, m := currentTheme(c), L()
-	p := colors(t)
 	b := &a.disc
 	var cached *discExecTrace
 	if tr, has := b.traceData[x.ID]; has {
 		cached = &tr
 	}
-	traceable := canShowTrace(x, cached)
-	openKey := "reply-" + x.ID
-	traceOpen := traceable && b.traceOpen[openKey]
-	modelLabel := discExecModelLabel(x)
-	wsLabel := ""
-	if x.WorkspaceLabel != "" {
-		wsLabel = a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)
-	}
-	dur := execDurationText(x)
-	canOpenTerm := d.alive(x)
-	hasDeliv := x.Deliverable != nil && (len(x.Deliverable.Files) > 0 || len(x.Deliverable.Tests) > 0)
-	if modelLabel == "" && wsLabel == "" && dur == "" && !traceable && !canOpenTerm && !hasDeliv {
+	// 回复正文上方仅在真实产生过过程事件时展示折叠入口，避免纯文本流式回复在完成瞬间因空「过程」钮消失而产生高度跳动。
+	if x.TraceCount <= 0 && (cached == nil || cached.EventCount <= 0) {
 		return
 	}
-	ui.Column().Key("reply-meta-"+msg.ID).Style(
-		s.Gap(4), s.MinWidth(0), s.Padding(8, 0, 0, 0),
-		s.BorderWidth(hairline, 0, 0, 0), s.BorderColor(p.line),
-	).Children(func() {
-		a.discDeliverableBar(d, x)
-		if modelLabel != "" || wsLabel != "" || dur != "" || traceable || canOpenTerm {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
-				wrote := false
-				sep := func() {
-					if wrote {
-						ui.Text("·").Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
-					}
-					wrote = true
-				}
-				if modelLabel != "" {
-					sep()
-					ui.Text(modelLabel).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
-				}
-				if wsLabel != "" {
-					sep()
-					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(1), s.MinWidth(0)).Children(func() {
-						ui.Icon(iconBranch).Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
-						ui.Text(wsLabel).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Shrink(1), s.MinWidth(0))
-					})
-				}
-				if dur != "" {
-					sep()
-					execDurationView(x, s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-				}
-				if traceable {
-					a.discTraceToggleAt(x, openKey, traceOpen)
-				}
-				if canOpenTerm {
-					label := m.DiscOpenTerminal()
-					l := ui.Row().Key("open-reply-"+x.ID).Style(
-						s.Padding(2, 6), s.Radius(rSmall), s.Align(s.Center), s.NoShrink(true),
-						s.Background(s.Transparent), s.Hover(s.Background(p.wash)), hoverColorTransition,
-					).Role(ui.RoleButton).Label(label)
-					pressable(l)
-					l.Children(func() { smallText(label, s.Palette.Accent, s.SingleLine(true)) })
-					l.OnClick(func() { a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker); a.markDirty() })
-				}
-			})
-		}
+	openKey := "reply-" + x.ID
+	traceOpen := b.traceOpen[openKey]
+	ui.Column().Key("reply-trace-"+msg.ID).Style(s.Gap(4), s.MinWidth(0)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			a.discTraceToggleAt(x, openKey, traceOpen)
+		})
 		if traceOpen {
 			a.discTracePanel(d, x)
 		}
+	})
+}
+
+// discReplyDeliverables 渲染回复关联轮次的真实文件改动与测试结果交付条（仅在存在交付物时占位）。
+func (a *app) discReplyDeliverables(d *discDetail, msg discMessage) {
+	if msg.Kind != "reply" || msg.Execution == "" {
+		return
+	}
+	x, ok := d.execs[msg.Execution]
+	if !ok {
+		return
+	}
+	a.discDeliverableBar(d, x)
+}
+
+// discWorkedDuration 返回已完成回复轮次的耗时；不足 10 秒返回 0（对齐 renderChatTurnFooter）。
+func discWorkedDuration(d *discDetail, msg discMessage) time.Duration {
+	if d == nil || msg.Kind != "reply" || msg.Execution == "" {
+		return 0
+	}
+	x, ok := d.execs[msg.Execution]
+	if !ok || x.StartedAt == nil || x.EndedAt == nil {
+		return 0
+	}
+	dur := x.EndedAt.Sub(*x.StartedAt)
+	if dur < 10*time.Second {
+		return 0
+	}
+	return dur
+}
+
+// discWorkedDivider 在末块卡片外下方渲染居中极淡耗时分割线（仅 Worked >= 10s，对齐 renderChatTurnFooter）。
+func (a *app) discWorkedDivider(d *discDetail, msg discMessage) {
+	worked := discWorkedDuration(d, msg)
+	if worked <= 0 {
+		return
+	}
+	_, p := curPalette()
+	m := L()
+	ui.Row().Key("disc-worked-"+msg.ID).Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Margin(2, 0, 0, 0)).Children(func() {
+		ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() { hline() })
+		smallText(m.ChatWorkedFor(formatChatElapsed(worked)), p.faint, s.FontFeatures("tnum"), s.NoShrink(true))
+		ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() { hline() })
 	})
 }

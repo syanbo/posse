@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -417,7 +418,7 @@ func (a *app) discInspectorSummarySection(d *discDetail, primary *discMember, ar
 				d.summaryMD, d.summarySrc = parseMarkdown(d.info.Summary), d.info.Summary
 			}
 			ui.Column().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.wash)).Selectable().Children(func() {
-				mdView{size: fsSmall}.page(d.summaryMD)
+				a.discMarkdownView(d, discMessage{}, fsSmall, 0, nil).page(d.summaryMD)
 			})
 		} else {
 			mutedText(m.DiscSummaryEmpty(), style.LineHeight(1.45))
@@ -1096,22 +1097,188 @@ func (a *app) discDeliverableBar(d *discDetail, x discExec) {
 
 // --- 目标 7：第三方飞书卡片 2.0 结构化只读展示 ---
 
-func discExternalCardAccent(t *ui.Theme, p palette, colorName string) (style.Color, style.Color) {
-	switch colorName {
-	case "red":
-		return style.Palette.Danger, soft(t, style.Palette.Danger)
-	case "orange", "yellow":
-		return p.honey, soft(t, p.honey)
-	case "green":
-		return p.sage, soft(t, p.sage)
-	case "purple":
-		c := dataColor(t, 3)
-		return c, soft(t, c)
-	case "grey":
-		return style.Palette.TextMuted, p.wash
-	default:
-		return p.sky, soft(t, p.sky)
+// discCachedCardTable 按外部卡片实例指针缓存 cardTableToMDBlock 转换结果（连带 mdTableSize 测宽缓存）。
+type discCachedCardTable struct {
+	card   *store.ExternalCard
+	blocks []mdBlock
+}
+
+func (d *discDetail) cachedCardTables(msgID string, card *store.ExternalCard) []mdBlock {
+	if card == nil || len(card.Tables) == 0 {
+		return nil
 	}
+	if d == nil || msgID == "" {
+		out := make([]mdBlock, len(card.Tables))
+		for i, tbl := range card.Tables {
+			out[i] = cardTableToMDBlock(tbl)
+		}
+		return out
+	}
+	if d.cardTables != nil {
+		if c, ok := d.cardTables[msgID]; ok && c.card == card && len(c.blocks) == len(card.Tables) {
+			return c.blocks
+		}
+	}
+	out := make([]mdBlock, len(card.Tables))
+	for i, tbl := range card.Tables {
+		out[i] = cardTableToMDBlock(tbl)
+	}
+	if d.cardTables == nil {
+		d.cardTables = map[string]discCachedCardTable{}
+	}
+	d.cardTables[msgID] = discCachedCardTable{card: card, blocks: out}
+	return out
+}
+
+// cardTableToMDBlock 将飞书卡片 2.0 结构化表格转换为标准 mdTable 块，
+// 支持无表头兜底、单元格内联 Markdown 解析与数值列右对齐，复用 mdView.table 横滑与 openMDTablePreview 近全屏放大。
+func cardTableToMDBlock(tbl store.CardTable) mdBlock {
+	cols := len(tbl.Columns)
+	for _, r := range tbl.Rows {
+		if len(r) > cols {
+			cols = len(r)
+		}
+	}
+	if cols == 0 {
+		return mdBlock{kind: mdTable, size: &mdTableSize{}}
+	}
+	parseRow := func(rawRow []string) [][]mdInline {
+		out := make([][]mdInline, cols)
+		for ci := range cols {
+			if ci < len(rawRow) {
+				out[ci] = parseCardTableCellInlines(rawRow[ci])
+			}
+		}
+		return out
+	}
+
+	var rows [][][]mdInline
+	var alignSample [][]string
+	if len(tbl.Columns) > 0 {
+		rows = make([][][]mdInline, 0, 1+len(tbl.Rows))
+		rows = append(rows, parseRow(tbl.Columns))
+		for _, r := range tbl.Rows {
+			rows = append(rows, parseRow(r))
+		}
+		alignSample = tbl.Rows
+	} else if len(tbl.Rows) > 0 {
+		// 无表头兜底：保留首行作为表头槽位，避免丢失数据或伪造占位列名。
+		rows = make([][][]mdInline, 0, len(tbl.Rows))
+		for _, r := range tbl.Rows {
+			rows = append(rows, parseRow(r))
+		}
+		if len(tbl.Rows) > 1 {
+			alignSample = tbl.Rows[1:]
+		} else {
+			alignSample = tbl.Rows
+		}
+	}
+
+	align := make([]style.Alignment, cols)
+	for ci := range cols {
+		align[ci] = style.Start
+		seen, allNum := 0, true
+		for _, r := range alignSample {
+			if ci >= len(r) {
+				continue
+			}
+			cell := strings.TrimSpace(r[ci])
+			if cell == "" || cell == "-" || cell == "—" {
+				continue
+			}
+			seen++
+			if !cardTableCellIsNumeric(cell) {
+				allNum = false
+				break
+			}
+		}
+		if seen > 0 && allNum {
+			align[ci] = style.End
+		}
+	}
+	return mdBlock{
+		kind:  mdTable,
+		rows:  rows,
+		align: align,
+		size:  &mdTableSize{},
+	}
+}
+
+func parseCardTableCellInlines(raw string) []mdInline {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	if s == "" {
+		return nil
+	}
+	blocks := parseMarkdown(s)
+	if len(blocks) == 0 {
+		return []mdInline{{text: s}}
+	}
+	var out []mdInline
+	var collect func(bs []mdBlock)
+	collect = func(bs []mdBlock) {
+		for _, b := range bs {
+			if len(out) > 0 {
+				out = append(out, mdInline{text: "\n"})
+			}
+			switch b.kind {
+			case mdPara, mdHeading:
+				out = append(out, b.inlines...)
+			case mdCode:
+				if code := strings.TrimSpace(b.code); code != "" {
+					out = append(out, mdInline{text: code, style: mdMono})
+				}
+			case mdQuote:
+				collect(b.blocks)
+			case mdList:
+				for idx, it := range b.items {
+					if idx > 0 {
+						out = append(out, mdInline{text: "\n"})
+					}
+					collect(it.blocks)
+				}
+			default:
+				if len(b.inlines) > 0 {
+					out = append(out, b.inlines...)
+				} else if len(b.blocks) > 0 {
+					collect(b.blocks)
+				}
+			}
+		}
+	}
+	collect(blocks)
+	if len(out) == 0 {
+		return []mdInline{{text: s}}
+	}
+	return out
+}
+
+func cardTableCellIsNumeric(s string) bool {
+	// 剥离简单行内 Markdown 记号后再判数值，确保 `41.6%` / **3,012 ms** 等指标列正常右对齐。
+	s = strings.TrimSpace(strings.Trim(s, "`*_~"))
+	if s == "" {
+		return false
+	}
+	// 剥离常见延迟、容量或倍率后缀
+	for _, suf := range []string{"ms", "us", "µs", "ns", "GB", "MB", "KB", "TB", "B", "s", "%", "x", "×"} {
+		if strings.HasSuffix(s, suf) {
+			s = strings.TrimSpace(strings.TrimSuffix(s, suf))
+			break
+		}
+	}
+	if s == "" {
+		return false
+	}
+	hasDigit := false
+	for _, r := range s {
+		switch {
+		case unicode.IsDigit(r):
+			hasDigit = true
+		case r == '.' || r == ',' || r == '+' || r == '-' || r == ' ' || r == '/' || r == '<' || r == '>' || r == '~' || r == '≈':
+		default:
+			return false
+		}
+	}
+	return hasDigit
 }
 
 func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.ExternalCard) {
@@ -1122,44 +1289,80 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 	m := L()
 	b := &a.disc
 	showFallback := b.extCardFallback[msg.ID]
-	hdrAccent, hdrBg := discExternalCardAccent(t, p, card.HeaderColor)
+	tone := discExternalCardTone(t, p, card.HeaderColor)
+	cardAvailW := max(a.transcriptWidth()-32, 0)
+	cardMV := a.discMarkdownView(d, msg, fsSmall, cardAvailW, nil)
 
-	ui.Column().Key("extcard-"+msg.ID).Style(
-		style.Radius(rCard), style.Background(p.card),
-		style.BorderWidth(hairline), style.BorderColor(p.line),
-		style.Overflow(style.Clip), style.MinWidth(0),
-	).Children(func() {
-		// 顶色带：反映 Card 2.0 header.template 语义色，展示标题、标签、只读标识、来源与时间
-		ui.Column().Style(
-			style.Gap(4), style.Padding(8, 12), style.Background(hdrBg),
-			style.BorderWidth(0, 0, hairline, 0), style.BorderColor(p.line),
-		).Children(func() {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-				larkIcon(smallIcon()-2, m.DiscExtCardBadge())
-				discTag(m.DiscExtCardBadge(), p.card, hdrAccent, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
-				for i, tg := range card.HeaderTags {
-					discTag(tg, p.card, hdrAccent, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true)).Key(fmt.Sprint("exttag-", msg.ID, "-", i))
-				}
-				if card.Source != "" {
-					smallText(card.Source, style.Palette.TextMuted, style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-				}
-				ui.Spacer()
-				if card.SentAt != nil {
-					mutedText(m.AppTime(card.SentAt.Local()), style.FontFeatures("tnum"), style.NoShrink(true))
-				}
-			})
+	cardBox := discExtCardSurface(ui.Column().Key("extcard-"+msg.ID), t, p).Style(style.Width(style.Fill), style.MinWidth(0))
+	cardSize := cardBox.Size()
+
+	cardBox.Children(func() {
+		// 柔和语义淡渐变顶带：去掉重色闷块、黑底挖孔标签与重复来源/时间行
+		hdr := paintExtCardHeaderBand(ui.Column().Style(
+			style.Width(style.Fill),
+			style.Gap(6),
+			style.Padding(12, 16),
+			style.BorderWidth(0, 0, hairline, 0),
+			style.BorderColor(p.line),
+		), tone.hdrTop)
+		hdr.Children(func() {
+			distinctSource := strings.TrimSpace(card.Source)
+			if distinctSource != "" && strings.EqualFold(distinctSource, strings.TrimSpace(msg.AuthorName)) {
+				distinctSource = ""
+			}
+			showTopRow := distinctSource != "" || len(card.HeaderTags) > 0
+			if showTopRow {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Box().Style(
+						style.Width(discCardDotSize()),
+						style.Height(discCardDotSize()),
+						style.Radius(full(discCardDotSize())),
+						style.Background(tone.dot),
+						style.NoShrink(true),
+					)
+					if distinctSource != "" {
+						smallText(distinctSource, style.Palette.TextMuted, style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+					}
+					for i, tg := range card.HeaderTags {
+						ui.Row().Key(fmt.Sprint("exttag-", msg.ID, "-", i)).Style(
+							style.Padding(2, 6),
+							style.Radius(rSmall),
+							style.Background(tone.tagBg),
+							style.BorderWidth(hairline),
+							style.BorderColor(tone.tagBorder),
+							style.Align(style.Center),
+							style.NoShrink(true),
+						).Children(func() {
+							smallText(tg, tone.fg, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+						})
+					}
+				})
+			}
 			if card.Title != "" {
-				bodyText(card.Title, style.FontWeight(style.Weight(fwMedium)), style.TextColor(hdrAccent), style.LineHeight(1.4)).Selectable()
+				if !showTopRow {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Box().Style(
+							style.Width(discCardDotSize()),
+							style.Height(discCardDotSize()),
+							style.Radius(full(discCardDotSize())),
+							style.Background(tone.dot),
+							style.NoShrink(true),
+						)
+						bodyText(card.Title, style.FontWeight(style.Weight(fwBold)), style.TextColor(style.Palette.Text), style.LineHeight(1.45), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Selectable()
+					})
+				} else {
+					bodyText(card.Title, style.FontWeight(style.Weight(fwBold)), style.TextColor(style.Palette.Text), style.LineHeight(1.45)).Selectable()
+				}
 			}
 			if card.Subtitle != "" {
-				mutedText(card.Subtitle, style.LineHeight(1.4)).Selectable()
+				mutedText(card.Subtitle, style.LineHeight(1.45)).Selectable()
 			}
 		})
 
-		ui.Column().Style(style.Gap(8), style.Padding(8, 12), style.MinWidth(0)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(12, 16), style.MinWidth(0)).Children(func() {
 			if blocks := d.cachedMarkdown(msg.ID, card.Body); len(blocks) > 0 {
-				ui.Column().Key("extcard-body-" + msg.ID).Selectable().Children(func() {
-					mdView{size: fsSmall}.page(blocks)
+				ui.Column().Key("extcard-body-"+msg.ID).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable().Children(func() {
+					cardMV.page(blocks)
 				})
 			}
 			if len(card.Persons) > 0 {
@@ -1170,43 +1373,55 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 				})
 			}
 			if len(card.Fields) > 0 {
-				ui.Column().Style(style.Gap(4), style.Padding(6, 8), style.Radius(rSmall), style.Background(p.wash)).Children(func() {
-					for i, f := range card.Fields {
-						ui.Row().Key(fmt.Sprint("extf-", msg.ID, "-", i)).Style(style.Gap(8), style.Align(style.Start)).Children(func() {
-							if f.Label != "" {
-								mutedText(f.Label, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
-							}
-							smallText(f.Value, style.Palette.Text, style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Selectable()
-						})
+				renderField := func(i int, f store.CardField, twoCol bool) {
+					r := ui.Row().Key(fmt.Sprint("extf-", msg.ID, "-", i)).Style(style.Gap(8), style.Align(style.Start), style.MinWidth(0))
+					if twoCol {
+						r.Style(style.Grow(1), style.Basis(0))
+					} else {
+						r.Style(style.Width(style.Fill))
 					}
+					r.Children(func() {
+						if f.Label != "" {
+							mutedText(f.Label, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
+						}
+						smallText(f.Value, style.Palette.Text, style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Selectable()
+					})
+				}
+				ui.Column().Style(style.Width(style.Fill), style.Padding(8, 12), style.Radius(rRow), style.Background(p.wash), style.MinWidth(0)).Children(func() {
+					ui.DynamicOn(func() bool {
+						w := cardSize.Get().Width
+						return w > 0 && w < discCardNarrowBreak()
+					}, func(narrow bool) {
+						if narrow || len(card.Fields) == 1 {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.MinWidth(0)).Children(func() {
+								for i, f := range card.Fields {
+									renderField(i, f, false)
+								}
+							})
+							return
+						}
+						ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.MinWidth(0)).Children(func() {
+							for i := 0; i < len(card.Fields); i += 2 {
+								ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start), style.MinWidth(0)).Children(func() {
+									renderField(i, card.Fields[i], true)
+									if i+1 < len(card.Fields) {
+										renderField(i+1, card.Fields[i+1], true)
+									} else {
+										ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
+									}
+								})
+							}
+						})
+					})
 				})
 			}
-			// Card 2.0 结构化表格
-			for ti, tbl := range card.Tables {
-				if len(tbl.Rows) == 0 {
+			// Card 2.0 宽表格：经 cardTableToMDBlock 复用 mdView.table 横滑与 openMDTablePreview 近全屏放大
+			for ti, blk := range d.cachedCardTables(msg.ID, card) {
+				if len(blk.rows) == 0 {
 					continue
 				}
-				ui.Column().Key(fmt.Sprint("exttbl-", msg.ID, "-", ti)).Style(
-					style.Radius(rSmall), style.BorderWidth(hairline), style.BorderColor(p.line), style.Overflow(style.Clip),
-				).Children(func() {
-					if len(tbl.Columns) > 0 {
-						ui.Row().Style(style.Padding(6, 8), style.Gap(8), style.Background(p.wash), style.BorderWidth(0, 0, hairline, 0), style.BorderColor(p.line)).Children(func() {
-							for ci, col := range tbl.Columns {
-								mutedText(col, style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(1)).Key(fmt.Sprint("th-", ci))
-							}
-						})
-					}
-					for ri, row := range tbl.Rows {
-						bw := float32(hairline)
-						if ri == len(tbl.Rows)-1 {
-							bw = 0
-						}
-						ui.Row().Key(fmt.Sprint("tr-", ri)).Style(style.Padding(6, 8), style.Gap(8), style.BorderWidth(0, 0, bw, 0), style.BorderColor(p.line)).Children(func() {
-							for ci, cell := range row {
-								smallText(cell, style.Palette.Text, style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(2)).Key(fmt.Sprint("td-", ci)).Selectable()
-							}
-						})
-					}
+				ui.Column().Key(fmt.Sprint("exttbl-", msg.ID, "-", ti)).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable().Children(func() {
+					cardMV.table(blk)
 				})
 			}
 			// Card 2.0 可折叠面板（默认收起）
@@ -1215,10 +1430,10 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 				open := b.cardPanelOpen[pKey]
 				pTitle := cmp.Or(panel.Title, m.DiscExtCardPanelDefault())
 				ui.Column().Key("extpnl-"+pKey).Style(
-					style.Radius(rSmall), style.BorderWidth(hairline), style.BorderColor(p.line), style.Overflow(style.Clip),
+					style.Width(style.Fill), style.Radius(rRow), style.BorderWidth(hairline), style.BorderColor(p.line), style.Overflow(style.Clip),
 				).Children(func() {
 					head := ui.Row().Style(
-						style.Gap(6), style.Padding(6, 8), style.Background(p.wash),
+						style.Gap(6), style.Padding(8, 12), style.Background(p.wash),
 						style.Hover(style.Background(p.fill)), hoverColorTransition, style.Align(style.Center),
 					).Role(ui.RoleButton).Label(pTitle)
 					pressable(head)
@@ -1239,13 +1454,13 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 						a.markDiscDirty()
 					})
 					if open && strings.TrimSpace(panel.Body) != "" {
-						ui.Box().Style(style.Padding(6, 8), style.Background(p.code)).Children(func() {
+						ui.Box().Style(style.Padding(8, 12), style.Background(p.code), style.BorderWidth(hairline, 0, 0, 0), style.BorderColor(p.line)).Children(func() {
 							smallText(panel.Body, style.Palette.TextMuted, style.Font(monoFont), style.LineHeight(1.45)).Selectable()
 						})
 					}
 				})
 			}
-			// 仅展示安全校验通过的 http/https 外链与可靠的原消息链接；被剥离的回调按钮以灰态只读胶囊诚实提示。
+			// 仅展示安全校验通过的 http/https 外链与原消息链接；统一单色线性图标与 26px 胶囊，只读回调加虚线框。
 			var safeLinks []store.CardLink
 			for _, lk := range card.Links {
 				if u := safeExternalCardURL(lk.URL); u != "" {
@@ -1254,17 +1469,19 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 			}
 			safeMsgURL := safeExternalCardURL(card.MessageURL)
 			if len(safeLinks) > 0 || safeMsgURL != "" || len(card.DisabledActions) > 0 {
+				chipH := discCardChipHeight()
 				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 					for i, lk := range safeLinks {
 						urlStr := lk.URL
 						chip := ui.Row().Key(fmt.Sprint("extlk-", msg.ID, "-", i)).Style(
-							style.Gap(4), style.Padding(4, 8), style.Radius(rRow), style.Align(style.Center),
-							style.Background(p.wash), style.Hover(style.Background(p.fill)), hoverColorTransition,
+							style.Height(chipH), style.Gap(6), style.Padding(0, 8), style.Radius(rRow), style.Align(style.Center),
+							style.Background(p.wash), style.BorderWidth(hairline), style.BorderColor(p.line),
+							style.Hover(style.Background(p.fill)), hoverColorTransition,
 						).Role(ui.RoleButton).Tooltip(urlStr)
 						pressable(chip)
 						chip.Children(func() {
-							styledIcon(iconLink, fsSmall, style.Palette.Accent)
-							smallText(cmp.Or(lk.Label, urlStr), style.Palette.Accent, style.MaxLines(1))
+							styledIcon(iconOpen, fsSmall, style.Palette.TextMuted)
+							smallText(cmp.Or(lk.Label, urlStr), style.Palette.Text, style.MaxLines(1))
 						})
 						chip.OnClick(func() {
 							if safe := safeExternalCardURL(urlStr); safe != "" {
@@ -1275,13 +1492,14 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 					if safeMsgURL != "" {
 						msgURL := safeMsgURL
 						orig := ui.Row().Key("extorig-"+msg.ID).Style(
-							style.Gap(4), style.Padding(4, 8), style.Radius(rRow), style.Align(style.Center),
-							style.Background(p.tint), style.Hover(style.Background(p.fill)), hoverColorTransition,
+							style.Height(chipH), style.Gap(6), style.Padding(0, 8), style.Radius(rRow), style.Align(style.Center),
+							style.Background(p.fill), style.BorderWidth(hairline), style.BorderColor(p.line),
+							style.Hover(style.Background(p.fillHi)), hoverColorTransition,
 						).Role(ui.RoleButton).Tooltip(msgURL)
 						pressable(orig)
 						orig.Children(func() {
-							styledIcon(iconLink, fsSmall, style.Palette.Accent)
-							smallText(m.DiscExtCardOpenOriginal(), style.Palette.Accent, style.NoShrink(true))
+							styledIcon(iconOpen, fsSmall, p.sky)
+							smallText(m.DiscExtCardOpenOriginal(), style.Palette.Text, style.NoShrink(true))
 						})
 						orig.OnClick(func() {
 							if safe := safeExternalCardURL(msgURL); safe != "" {
@@ -1290,65 +1508,83 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 						})
 					}
 					for i, act := range card.DisabledActions {
-						ui.Row().Key(fmt.Sprint("extdis-", msg.ID, "-", i)).Style(
-							style.Gap(4), style.Padding(2, 8), style.Radius(rRow), style.Align(style.Center),
-							style.Background(p.wash), style.BorderWidth(hairline), style.BorderColor(p.line),
-						).Children(func() {
-							styledIcon(iconLock, fsSmall-1, p.faint)
+						dis := paintDashedChipBorder(ui.Row().Key(fmt.Sprint("extdis-", msg.ID, "-", i)).Style(
+							style.Height(chipH), style.Gap(6), style.Padding(0, 8), style.Radius(rRow), style.Align(style.Center),
+							style.Background(style.Transparent),
+						), t, p)
+						dis.Children(func() {
+							styledIcon(iconLock, fsSmall, p.faint)
 							smallText(m.DiscExtCardDisabledHint(act), p.faint, style.SingleLine(true))
 						})
 					}
 				})
 			}
-			if card.TemplateID != "" {
-				mutedText(m.DiscExtCardTemplateRef(card.TemplateID), style.Font(monoFont))
-			}
-			if card.CardID != "" {
-				mutedText(m.DiscExtCardEntityRef(card.CardID), style.Font(monoFont))
-			}
 			if note := discExternalCardDegradeNote(card.DegradeNote); note != "" {
-				smallText(note, p.honey, style.LineHeight(1.35))
+				warnTone := discExternalCardTone(t, p, "orange")
+				ui.Row().Style(
+					style.Width(style.Fill), style.Gap(6), style.Padding(8, 12), style.Radius(rRow),
+					style.Background(warnTone.hdrTop), style.BorderWidth(hairline), style.BorderColor(warnTone.tagBorder),
+					style.Align(style.Start),
+				).Children(func() {
+					styledIcon(iconInfo, fsSmall, warnTone.fg, style.Margin(2, 0, 0, 0))
+					smallText(note, warnTone.fg, style.LineHeight(1.45), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				})
+			}
+			if card.TemplateID != "" || card.CardID != "" {
+				var refs []string
+				if card.TemplateID != "" {
+					refs = append(refs, m.DiscExtCardTemplateRef(card.TemplateID))
+				}
+				if card.CardID != "" {
+					refs = append(refs, m.DiscExtCardEntityRef(card.CardID))
+				}
+				smallText(strings.Join(refs, " · "), p.faint, style.Font(monoFont))
 			}
 			if showFallback && strings.TrimSpace(card.Fallback) != "" {
-				ui.Box().Style(style.Padding(6, 8), style.Radius(rSmall), style.Background(p.code)).Children(func() {
-					ui.Text(card.Fallback).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.4)).Selectable()
+				ui.Box().Style(style.Width(style.Fill), style.Padding(8, 12), style.Radius(rRow), style.Background(p.code)).Children(func() {
+					ui.Text(card.Fallback).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45)).Selectable()
 				})
 			}
-			if strings.TrimSpace(card.Fallback) != "" || d.writable() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					if d.writable() {
-						qbtn := ui.Row().Key("extq-"+msg.ID).Style(
-							style.Gap(4), style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Transparent),
-							style.Hover(style.Background(p.wash)), hoverColorTransition, style.Align(style.Center),
-						).Role(ui.RoleButton).Label(m.DiscExtCardQuoteInspect())
-						pressable(qbtn)
-						qbtn.Children(func() {
-							styledIcon(iconReply, fsSmall, style.Palette.Accent)
-							smallText(m.DiscExtCardQuoteInspect(), style.Palette.Accent, style.SingleLine(true))
-						})
-						qbtn.OnClick(func() { a.quoteDiscMessage(d, msg) })
+			ui.Row().Style(
+				style.Width(style.Fill), style.Gap(8), style.Padding(8, 0, 0, 0),
+				style.BorderWidth(hairline, 0, 0, 0), style.BorderColor(p.line),
+				style.Align(style.Center),
+			).Children(func() {
+				if d.writable() {
+					qbtn := ui.Row().Key("extq-"+msg.ID).Style(
+						style.Gap(6), style.Padding(4, 8), style.Radius(rRow), style.Background(style.Transparent),
+						style.Hover(style.Background(p.wash)), hoverColorTransition, style.Align(style.Center),
+					).Role(ui.RoleButton).Label(m.DiscExtCardQuoteInspect())
+					pressable(qbtn)
+					qbtn.Children(func() {
+						styledIcon(iconReply, fsSmall, style.Palette.TextMuted)
+						smallText(m.DiscExtCardQuoteInspect(), style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+					})
+					qbtn.OnClick(func() { a.quoteDiscMessage(d, msg) })
+				}
+				ui.Spacer()
+				smallText(m.DiscExtCardBadge(), p.faint, style.SingleLine(true), style.NoShrink(true))
+				if strings.TrimSpace(card.Fallback) != "" {
+					lbl := m.DiscExtCardShowFallback()
+					if showFallback {
+						lbl = m.DiscExtCardHideFallback()
 					}
-					ui.Spacer()
-					if strings.TrimSpace(card.Fallback) != "" {
-						lbl := m.DiscExtCardShowFallback()
-						if showFallback {
-							lbl = m.DiscExtCardHideFallback()
+					btn := ui.Row().Key("extfb-"+msg.ID).Style(
+						style.Padding(4, 8), style.Radius(rRow), style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition,
+					).Role(ui.RoleButton).Label(lbl)
+					pressable(btn)
+					btn.Children(func() {
+						smallText(lbl, style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+					})
+					btn.OnClick(func() {
+						if b.extCardFallback == nil {
+							b.extCardFallback = map[string]bool{}
 						}
-						btn := ui.Row().Key("extfb-"+msg.ID).Style(
-							style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition,
-						).Role(ui.RoleButton).Label(lbl)
-						pressable(btn)
-						btn.Children(func() { smallText(lbl, style.Palette.Accent, style.SingleLine(true)) })
-						btn.OnClick(func() {
-							if b.extCardFallback == nil {
-								b.extCardFallback = map[string]bool{}
-							}
-							b.extCardFallback[msg.ID] = !showFallback
-							a.markDirty()
-						})
-					}
-				})
-			}
+						b.extCardFallback[msg.ID] = !showFallback
+						a.markDirty()
+					})
+				}
+			})
 		})
 	})
 }

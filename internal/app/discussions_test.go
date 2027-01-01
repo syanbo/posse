@@ -635,16 +635,23 @@ func TestDiscussionSearchJumpsToOlder(t *testing.T) {
 	}
 }
 
-// 「加载更早的消息」：取前一页插到前面，停在原来最上面那条（不跳到底）。
+// 顶部静默历史加载：无常驻「加载更早的消息」悬浮按钮，触发 loadOlder 取前一页插到前面，停在原来最上面那条（不跳到底）。
 func TestDiscussionLoadOlderKeepsPlace(t *testing.T) {
 	a, tt, f := discTester(t, map[string]rpc.Handler{"discussion.show": msgPages(100)})
 	shiftSeqs(a)
 	a.markDirty()
 	tt.Frame()
-	first := a.disc.d.msgs[0].ID
-	if err := tt.Click("加载更早的消息"); err != nil {
-		t.Fatal(err)
+	if tt.HasText("加载更早的消息") {
+		t.Fatal("expected no persistent floating load-older button")
 	}
+	first := a.disc.d.msgs[0].ID
+	a.disc.d.holdPlace()
+	if a.disc.d.listEl != nil && a.disc.d.listEl.Valid() {
+		a.disc.d.listEl.HoldPlace()
+	}
+	a.loadOlder(a.disc.d.key)
+	a.markDiscDirty()
+	tt.Frame()
 	p := waitCall(t, tt, f, "discussion.show")
 	if p["before"] != float64(101) || p["limit"] != float64(discPage) {
 		t.Fatalf("page request %+v", p)
@@ -854,17 +861,24 @@ func TestDiscussionWindowBounded(t *testing.T) {
 	}
 }
 
-// 执行卡的「打开终端」按 worker 终端的实时状态：终端不在了就不给。
+// 执行卡与回复悬停操作栏的「打开终端」按 worker 终端的实时状态：终端不在了就不给。
 func TestDiscussionLiveTerminal(t *testing.T) {
 	a, tt, _ := discTester(t)
+	// t5（进行中，执行卡上）常驻 1 个「打开终端」；悬停 t9 对应的已完成回复后在悬停图标栏再多 1 个。
+	rReply, ok := tt.Find("LoginViewModel：登录成功后按开关决定是否写钥匙串。")
+	if !ok {
+		t.Fatal("completed reply text for t9 not found")
+	}
+	tt.MoveTo(rReply.Center())
+	settle(tt)
 	n := countText(tt, "打开终端")
-	if n == 0 {
-		t.Fatal("no open-terminal button")
+	if n < 2 {
+		t.Fatalf("expected >=2 open-terminal buttons while hovering t9 reply, got %d", n)
 	}
 	a.disc.d.live = map[string]string{"t9": "gone", "t5": "working"}
 	a.markDirty()
-	tt.Frame()
-	// t9（已完成，一行里的链接）和 t5（进行中，卡片上的按钮）各有一个；关掉 t9 后只剩 t5 那张的
+	settle(tt)
+	// 关掉 t9 后只剩 t5 执行卡上那一个
 	if m := countText(tt, "打开终端"); m == 0 || m >= n {
 		t.Fatalf("open-terminal buttons %d → %d after t9 closed", n, m)
 	}

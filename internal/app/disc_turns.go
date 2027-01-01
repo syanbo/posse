@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/agent"
 	"posse/internal/errtext"
 	"posse/locales"
 )
@@ -696,7 +697,7 @@ func isDiscChatterCandidate(d *discDetail, msg discMessage) bool {
 
 // execNeedsLeftRow 判断关联到某条用户指令的执行是否应独立投影为左侧全宽 Agent 执行行：
 // 未定稿（进行中/待审批/冲突/阻塞/排队）或失败/可重试的轮次全归左侧，不再挤压在用户右侧气泡下方；
-// 已落到后续可见回复上的已完成轮次由回复底部的 discReplyFooter 承接，避免上下双尾巴。
+// 已落到后续可见回复上的已完成轮次由回复顶部的 discReplyTraceSection 承接，避免上下双入口。
 func execNeedsLeftRow(d *discDetail, x discExec) bool {
 	if x.State == "done" && d.hasVisibleReply(x.ID) {
 		return false
@@ -1356,28 +1357,33 @@ func (a *app) discTurnFilterBarState(d *discDetail, st discFilterBarKey) {
 		})
 		btn.OnClick(onClick)
 	}
-	ui.Row().Key("disc-filter-bar-"+d.key).Style(
-		style.Padding(6, discContentInset), style.Gap(6), style.Align(style.Center),
+	ui.Box().Key("disc-filter-bar-"+d.key).Style(
+		style.Width(style.Fill),
+		style.Padding(6, 0),
 		style.BorderWidth(0, 0, hairline, 0), style.BorderColor(p.line), style.NoShrink(true),
 	).Children(func() {
-		pill("all", m.DiscFilterAll(visibleCount), cur == "", func() { setFilter("") })
-		if attentionCount > 0 || cur == "attention" {
-			pill("attention", m.DiscFilterAttention(attentionCount), cur == "attention", func() { setFilter("attention") })
-		}
-		if starredCount > 0 || cur == "starred" {
-			pill("starred", m.DiscFilterStarred(starredCount), cur == "starred", func() { setFilter("starred") })
-		}
-		ui.Spacer()
-		if st.larkGroup {
-			larkPill := m.DiscLarkSource()
-			if st.larkChatName != "" {
-				larkPill = st.larkChatName
-			}
-			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				larkIcon(smallIcon()-2, larkPill)
-				mutedText(larkPill, style.SingleLine(true))
+		a.transcriptColumn(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				pill("all", m.DiscFilterAll(visibleCount), cur == "", func() { setFilter("") })
+				if attentionCount > 0 || cur == "attention" {
+					pill("attention", m.DiscFilterAttention(attentionCount), cur == "attention", func() { setFilter("attention") })
+				}
+				if starredCount > 0 || cur == "starred" {
+					pill("starred", m.DiscFilterStarred(starredCount), cur == "starred", func() { setFilter("starred") })
+				}
+				ui.Spacer()
+				if st.larkGroup {
+					larkPill := m.DiscLarkSource()
+					if st.larkChatName != "" {
+						larkPill = st.larkChatName
+					}
+					ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						larkIcon(smallIcon()-2, larkPill)
+						mutedText(larkPill, style.SingleLine(true))
+					})
+				}
 			})
-		}
+		})
 	})
 }
 
@@ -1412,7 +1418,8 @@ func (a *app) discTurnDividerRowLive(d *discDetail, t discTurnSummary, turnIndex
 		lineColor = softBorder(th, style.Palette.Danger)
 	}
 	ui.Row().Key("tdiv-"+t.Key).Style(
-		style.Padding(4, discMessagePadX, 4, discMessagePadX),
+		style.Width(style.Fill),
+		style.Padding(4, 0),
 		style.Gap(8), style.Align(style.Center),
 	).Children(func() {
 		ui.Box().Style(style.Width(14), style.Height(hairline), style.Background(lineColor), style.NoShrink(true))
@@ -1472,104 +1479,170 @@ func (a *app) discTurnDividerRowLive(d *discDetail, t discTurnSummary, turnIndex
 	})
 }
 
-// discChatterGroupRow 渲染飞书群旁听同步折叠胶囊（默认靠右收起，点击展开/收起连续同事讨论）。
+// discChatterGroupRow 渲染飞书群旁听同步折叠胶囊（对齐 760pt 版心，默认靠右收起，点击展开/收起连续同事讨论）。
 func (a *app) discChatterGroupRow(grp discChatterGroup) {
 	th, p := curPalette()
 	m := L()
 	b := &a.disc
 	open := b.chatterExpanded[grp.ID]
-	ui.Row().Key(grp.ID).Style(style.Padding(2, discMessagePadX), style.Justify(style.End)).Children(func() {
-		pill := ui.Row().Style(
-			style.Gap(6), style.Padding(4, 12), style.Radius(full(sz(24))),
-			style.Background(p.card), style.BorderWidth(hairline), style.BorderColor(softBorder(th, p.sky)),
-			style.Hover(style.Background(soft(th, p.sky))), hoverColorTransition, style.Align(style.Center),
-		).Role(ui.RoleButton).Label(m.DiscChatterSynced(len(grp.Msgs)))
-		pressable(pill)
-		pill.Children(func() {
-			larkIcon(smallIcon()-2, m.DiscLarkSource())
-			smallText(m.DiscChatterSynced(len(grp.Msgs)), p.sky, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.NoShrink(true))
-			toggleLbl := m.DiscChatterExpand()
-			if open {
-				toggleLbl = m.DiscChatterCollapse()
-			}
-			mutedText(toggleLbl, style.NoShrink(true))
-			ic := iconChevron
-			if open {
-				ic = iconDown
-			}
-			styledIcon(ic, fsSmall, style.Palette.TextMuted)
-		})
-		pill.OnClick(func() {
-			if b.d != nil {
-				b.d.holdPlace()
-			}
-			if b.chatterExpanded[grp.ID] {
-				delete(b.chatterExpanded, grp.ID)
-			} else {
-				if b.chatterExpanded == nil {
-					b.chatterExpanded = map[string]bool{}
+	a.transcriptColumn(func() {
+		ui.Row().Key(grp.ID).Style(style.Width(style.Fill), style.Padding(2, 0), style.Justify(style.End)).Children(func() {
+			pill := ui.Row().Style(
+				style.Gap(6), style.Padding(4, 12), style.Radius(full(sz(24))),
+				style.Background(p.card), style.BorderWidth(hairline), style.BorderColor(softBorder(th, p.sky)),
+				style.Hover(style.Background(soft(th, p.sky))), hoverColorTransition, style.Align(style.Center),
+			).Role(ui.RoleButton).Label(m.DiscChatterSynced(len(grp.Msgs)))
+			pressable(pill)
+			pill.Children(func() {
+				larkIcon(smallIcon()-2, m.DiscLarkSource())
+				smallText(m.DiscChatterSynced(len(grp.Msgs)), p.sky, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.NoShrink(true))
+				toggleLbl := m.DiscChatterExpand()
+				if open {
+					toggleLbl = m.DiscChatterCollapse()
 				}
-				b.chatterExpanded[grp.ID] = true
-			}
-			b.uiRev++
-			a.markDiscDirty()
+				mutedText(toggleLbl, style.NoShrink(true))
+				ic := iconChevron
+				if open {
+					ic = iconDown
+				}
+				styledIcon(ic, fsSmall, style.Palette.TextMuted)
+			})
+			pill.OnClick(func() {
+				if b.d != nil {
+					b.d.holdPlace()
+				}
+				if b.chatterExpanded[grp.ID] {
+					delete(b.chatterExpanded, grp.ID)
+				} else {
+					if b.chatterExpanded == nil {
+						b.chatterExpanded = map[string]bool{}
+					}
+					b.chatterExpanded[grp.ID] = true
+				}
+				b.uiRev++
+				a.markDiscDirty()
+			})
 		})
 	})
 }
 
-// discSilentGroupRow 渲染以 NO_REPLY 静默跳过的飞书回合折叠胶囊（默认靠右收起，点击展开/收起原消息）。
+// discSilentGroupRow 渲染以 NO_REPLY 静默跳过的飞书回合折叠胶囊（对齐 760pt 版心，默认靠右收起，点击展开/收起原消息）。
 func (a *app) discSilentGroupRow(grp discSilentGroup) {
 	_, p := curPalette()
 	m := L()
 	b := &a.disc
 	open := b.chatterExpanded[grp.ID]
-	ui.Row().Key(grp.ID).Style(style.Padding(2, discMessagePadX), style.Justify(style.End)).Children(func() {
-		pill := ui.Row().Style(
-			style.Gap(6), style.Padding(4, 12), style.Radius(full(sz(24))),
-			style.Background(p.card), style.BorderWidth(hairline), style.BorderColor(p.line),
-			style.Hover(style.Background(p.wash)), hoverColorTransition, style.Align(style.Center),
-		).Role(ui.RoleButton).Label(m.DiscSilentSkipped(len(grp.Turns)))
-		pressable(pill)
-		pill.Children(func() {
-			larkIcon(smallIcon()-2, m.DiscLarkSource())
-			smallText(m.DiscSilentSkipped(len(grp.Turns)), style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.NoShrink(true))
-			toggleLbl := m.DiscChatterExpand()
-			if open {
-				toggleLbl = m.DiscChatterCollapse()
-			}
-			mutedText(toggleLbl, style.NoShrink(true))
-			ic := iconChevron
-			if open {
-				ic = iconDown
-			}
-			styledIcon(ic, fsSmall, style.Palette.TextMuted)
-		})
-		pill.OnClick(func() {
-			if b.d != nil {
-				b.d.holdPlace()
-			}
-			if b.chatterExpanded[grp.ID] {
-				delete(b.chatterExpanded, grp.ID)
-			} else {
-				if b.chatterExpanded == nil {
-					b.chatterExpanded = map[string]bool{}
+	a.transcriptColumn(func() {
+		ui.Row().Key(grp.ID).Style(style.Width(style.Fill), style.Padding(2, 0), style.Justify(style.End)).Children(func() {
+			pill := ui.Row().Style(
+				style.Gap(6), style.Padding(4, 12), style.Radius(full(sz(24))),
+				style.Background(p.card), style.BorderWidth(hairline), style.BorderColor(p.line),
+				style.Hover(style.Background(p.wash)), hoverColorTransition, style.Align(style.Center),
+			).Role(ui.RoleButton).Label(m.DiscSilentSkipped(len(grp.Turns)))
+			pressable(pill)
+			pill.Children(func() {
+				larkIcon(smallIcon()-2, m.DiscLarkSource())
+				smallText(m.DiscSilentSkipped(len(grp.Turns)), style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.NoShrink(true))
+				toggleLbl := m.DiscChatterExpand()
+				if open {
+					toggleLbl = m.DiscChatterCollapse()
 				}
-				b.chatterExpanded[grp.ID] = true
-			}
-			b.uiRev++
-			a.markDiscDirty()
+				mutedText(toggleLbl, style.NoShrink(true))
+				ic := iconChevron
+				if open {
+					ic = iconDown
+				}
+				styledIcon(ic, fsSmall, style.Palette.TextMuted)
+			})
+			pill.OnClick(func() {
+				if b.d != nil {
+					b.d.holdPlace()
+				}
+				if b.chatterExpanded[grp.ID] {
+					delete(b.chatterExpanded, grp.ID)
+				} else {
+					if b.chatterExpanded == nil {
+						b.chatterExpanded = map[string]bool{}
+					}
+					b.chatterExpanded[grp.ID] = true
+				}
+				b.uiRev++
+				a.markDiscDirty()
+			})
 		})
 	})
 }
 
-// discAgentExecRow 将用户指令触发的未定稿/异常执行归位到左侧 Agent 全宽泳道（92% 宽幅），
-// 彻底解决旧版执行卡被挤压在右侧用户气泡下方的布局割裂与套娃问题。
-// 单成员执行对齐普通 Agent 回复行：左侧只画一次大头像，成员名置于卡片上方，卡片内不再重复小头像与名字；
-// 多成员并行执行时在各自卡片内保留小头像与名字以区分成员。
+// discExecHasStepOrTrace 报告进行中执行是否已有首个工具调用、子代理、过程事件、流式草稿、已决审批或终端等待提示：
+// 尚未产出步骤前展示无边框共享原语 chatInlineWorkingStrip，首个步骤/trace 出现后平稳交棒给结构化执行卡。
+func discExecHasStepOrTrace(d *discDetail, x discExec, b *discBoard) bool {
+	if x.TraceCount > 0 || d.isExecLiveWaiting(x) {
+		return true
+	}
+	if pr, ok := d.progress[x.ID]; ok {
+		if pr.Tool != "" || pr.Subagents > 0 || strings.TrimSpace(pr.Draft) != "" {
+			return true
+		}
+	}
+	if b != nil {
+		if tr, ok := b.traceData[x.ID]; ok && tr.EventCount > 0 {
+			return true
+		}
+	}
+	if len(discExecResolvedPerms(d.resolvedPerms, x)) > 0 {
+		return true
+	}
+	return false
+}
+
+// discAgentExecRow 在 760pt 居中版心内渲染未定稿/异常执行：
+//   - 单条纯运行态（尚未产出首个步骤/trace）：挂起权限审批卡时自动隐藏，否则复用共享原语 chatInlineWorkingStrip；
+//   - 首个步骤/trace 出现、多成员并行或进入 held/blocked/queued/failed/stopped/liveWaiting 态时平稳交棒给 execCard。
 func (a *app) discAgentExecRow(d *discDetail, msg discMessage, xs []discExec) {
 	if len(xs) == 0 {
 		return
 	}
+	c := ui.Current()
+	t := currentTheme(c)
+	rm := reduceMotion(c)
+	m := L()
+	isDirect1on1 := a.discIsDirect1on1(d)
+
+	if len(xs) == 1 {
+		x := xs[0]
+		if (x.State == "starting" || x.State == "running") && !discExecHasStepOrTrace(d, x, &a.disc) {
+			// 挂起权限审批卡时自动隐藏行内「正在处理」条（对齐 session_chat_overlays.go）。
+			if len(d.permsForExec(x.ID)) > 0 || (d.writable() && len(d.perms) > 0) {
+				return
+			}
+			ds := a.discDockFor(d.key)
+			execID := x.ID
+			a.transcriptColumn(func() {
+				chatInlineWorkingStrip(chatInlineWorkingConfig{
+					Key:          "disc-inline-working-" + execID,
+					Status:       agent.StatusWorking,
+					Stopping:     ds != nil && ds.stopping,
+					Theme:        t,
+					ReduceMotion: rm,
+					Msg:          &m,
+					StatusLine: func() string {
+						a.sigs.discSig().Get()
+						pr, ok := d.progress[execID]
+						if !ok {
+							return ""
+						}
+						ph := strings.TrimSpace(pr.Phase)
+						if ph == "" || strings.EqualFold(ph, "running") || strings.EqualFold(ph, "starting") {
+							return ""
+						}
+						return ph
+					},
+				})
+			})
+			return
+		}
+	}
+
 	first := xs[0]
 	mem := d.member(first.Member)
 	roleID, agName, memName := "", first.Agent, ""
@@ -1579,44 +1652,21 @@ func (a *app) discAgentExecRow(d *discDetail, msg discMessage, xs []discExec) {
 		memName = strings.TrimSpace(mem.Name)
 	}
 	multi := len(xs) > 1
-	ui.Row().Key("execleft-"+msg.ID).Style(
-		style.Gap(12), style.Align(style.Start), style.Padding(4, discMessagePadX),
-	).Children(func() {
-		a.ensureRolesLoaded()
-		a.memberRoleAvatar(roleID, agName, tileMedium())
-		ui.Box().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MaxWidth(style.Percent(82)), style.MinWidth(0)).Children(func() {
-			ui.Column().Style(style.MaxWidth(discLeftCardMaxW()), style.Gap(4), style.MinWidth(0)).Children(func() {
-				if !multi && memName != "" {
+	a.transcriptColumn(func() {
+		ui.Column().Key("execleft-"+msg.ID).Style(
+			style.Width(style.Fill), style.Gap(6), style.Padding(4, 0), style.MinWidth(0),
+		).Children(func() {
+			if !isDirect1on1 && !multi && memName != "" {
+				a.ensureRolesLoaded()
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					a.memberRoleAvatar(roleID, agName, discMsgAvatarSize())
 					smallText(memName, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
-				}
-				for _, x := range xs {
-					a.execCard(d, x, multi)
-				}
-			})
-		})
-	})
-}
-
-// discHoverActionBar 渲染固定高度的常驻「更多」操作入口（引用 / 标关键 / 复制 / 记入长期记忆统一收进菜单与右键），
-// 不在悬停时动态挂载浮动按钮，确保吸底与窄窗下零布局抖动；仅在指针移到按钮本身或菜单展开时显示底色反馈。
-func (a *app) discHoverActionBar(rowEl ui.Element, d *discDetail, msg discMessage, archived bool) {
-	_, p := curPalette()
-	m := L()
-	menuOpen := ui.NewSignal(false)
-	ui.Row().Style(style.Gap(2), style.Align(style.Center), style.MinHeight(miniBox()), style.NoShrink(true)).Children(func() {
-		btn := iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall).Key("msg-more-" + msg.ID)
-		btn.Style(style.Background(func() style.Color {
-			if menuOpen.Get() {
-				return p.wash
+				})
 			}
-			return style.Transparent
-		}))
-		menuButton(btn, func(pm *popMenu) {
-			a.populateDiscMessageMenu(pm, rowEl, d, msg, archived)
+			for _, x := range xs {
+				a.execCard(d, x, multi)
+			}
 		})
-		st := menuStateOf(btn)
-		ui.Watch(func() bool { return st.openGenSig.Get() != 0 }, func(v, _ bool) { menuOpen.Set(v) })
-		ui.OnCleanup(func() { menuOpen.Set(false) })
 	})
 }
 
@@ -1888,7 +1938,7 @@ func (a *app) discInspectorMemoryTab(d *discDetail, primary *discMember, archive
 				mutedText(m.DiscMemoryEmpty(), style.LineHeight(1.45))
 			} else {
 				ui.Column().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.wash), style.Gap(4)).Selectable().Children(func() {
-					mdView{size: fsSmall}.page(parseMarkdown(strings.TrimSpace(st.memory)))
+					a.discMarkdownView(d, discMessage{}, fsSmall, 0, nil).page(parseMarkdown(strings.TrimSpace(st.memory)))
 				})
 			}
 			ui.Row().Style(style.Justify(style.End)).Children(func() {

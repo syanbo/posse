@@ -66,7 +66,10 @@ func sidebarDefault() float32              { return sz(248) }
 func sidebarMin() float32                  { return sz(224) }
 func sidebarMax() float32                  { return sz(420) }
 func discHeaderMetaMin() float32           { return sz(160) }
-func discLeftCardMaxW() float32            { return sz(720) }
+func discMsgAvatarSize() float32           { return sz(20) }
+func discCardChipHeight() float32          { return sz(26) }
+func discCardNarrowBreak() float32         { return sz(460) }
+func discCardDotSize() float32             { return sz(6) }
 func sshAuthWidth() float32                { return sz(420) }
 func hostDialogWidth() float32             { return sz(460) }
 func hostStatusCardMinWidth() float32      { return sz(216) }
@@ -496,11 +499,6 @@ const (
 const hostLandingPad = 24
 
 const (
-	discContentInset = 12
-	discMessagePadX  = 8
-)
-
-const (
 	launchPanelPad          = 6
 	launchModelGap          = 6
 	launchModelPadX         = 6
@@ -546,6 +544,7 @@ type palette struct {
 	side         style.Color   // 侧栏、窗口底
 	canvas       style.Color   // 主区域的底，卡片放在上面
 	card         style.Color   // 卡片，和主题的 Background、终端底色一致
+	botCard      style.Color   // 飞书群方案 A 机器人回复极轻中性表面卡片
 	band         style.Color   // 窗口主区域的顶栏、状态栏及内容区工具条
 	raised       style.Color   // 浮层：比卡片再高一层
 	code         style.Color   // 代码块的底
@@ -591,17 +590,120 @@ func (p palette) derive(t *ui.Theme) palette {
 	p.mark = p.honey.Alpha(0.28)
 	p.markOn = p.honey.Alpha(0.65)
 	if t != nil && t.Dark {
+		if !p.botCard.IsSet() {
+			p.botCard = p.card.Mix(p.raised, 0.50)
+		}
 		p.tableHead = p.card.Mix(t.Text, 0.035)
 		p.inlineCodeFg = p.sky.Mix(t.Text, 0.30)
 		p.inlineCodeBg = t.Text.Alpha(0.08)
 		p.inlineFileBg = p.sky.Alpha(0.14)
 	} else {
+		if !p.botCard.IsSet() {
+			p.botCard = p.card.Mix(p.band, 0.72)
+		}
 		p.tableHead = p.card.Mix(t.Text, 0.045)
 		p.inlineCodeFg = p.sky.Mix(t.Text, 0.15)
 		p.inlineCodeBg = t.Text.Alpha(0.06)
 		p.inlineFileBg = p.sky.Alpha(0.10)
 	}
 	return p
+}
+
+// discExtCardTone 是飞书卡片 2.0 顶部柔和淡色渐变带与半透明描边语义标签的 6 组命名配色。
+type discExtCardTone struct {
+	dot       style.Color
+	fg        style.Color
+	hdrTop    style.Color
+	tagBg     style.Color
+	tagBorder style.Color
+}
+
+// discExternalCardTone 按飞书卡片 2.0 模板语义色（red/orange/yellow/green/blue/purple/grey）返回高对比度轻色板。
+func discExternalCardTone(t *ui.Theme, p palette, colorName string) discExtCardTone {
+	var base style.Color
+	switch strings.ToLower(strings.TrimSpace(colorName)) {
+	case "red", "carmine":
+		base = t.Danger
+	case "orange", "yellow":
+		base = p.honey
+	case "green", "turquoise":
+		base = p.sage
+	case "purple", "violet":
+		base = dataColor(t, 3)
+	case "grey", "gray":
+		return discExtCardTone{
+			dot:       p.faint,
+			fg:        t.TextMuted,
+			hdrTop:    p.wash,
+			tagBg:     p.wash,
+			tagBorder: p.line,
+		}
+	default:
+		base = p.sky
+	}
+	if t != nil && t.Dark {
+		return discExtCardTone{
+			dot:       base,
+			fg:        base.Mix(t.Text, 0.22),
+			hdrTop:    base.Alpha(0.10),
+			tagBg:     base.Alpha(0.15),
+			tagBorder: base.Alpha(0.28),
+		}
+	}
+	return discExtCardTone{
+		dot:       base,
+		fg:        base.Mix(t.Text, 0.12),
+		hdrTop:    base.Alpha(0.08),
+		tagBg:     base.Alpha(0.10),
+		tagBorder: base.Alpha(0.22),
+	}
+}
+
+// paintExtCardHeaderBand 为飞书卡片 2.0 顶部绘制从低透明度语义色到透明的柔和垂直渐变，避免重色闷块。
+func paintExtCardHeaderBand(el ui.Element, topColor style.Color) ui.Element {
+	return el.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if r.W <= 0 || r.H <= 0 {
+			return
+		}
+		c := pt.Theme().Resolve(topColor)
+		if c.A == 0 {
+			return
+		}
+		pt.FillGradient(r, ui.LinearGradient{From: c, To: c.Alpha(0), Angle: 180}, 0)
+	})
+}
+
+// paintDashedChipBorder 为飞书卡片 2.0 只读回调胶囊绘制柔和虚线外框。
+func paintDashedChipBorder(el ui.Element, t *ui.Theme, p palette) ui.Element {
+	col := p.line.Mix(t.TextMuted, 0.28)
+	return el.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+		if r.W <= 0 || r.H <= 0 {
+			return
+		}
+		pt.StrokeDashed(r, col, rRow, 1)
+	})
+}
+
+// discExtCardSurface 为飞书卡片 2.0 提供带极淡投影的独立容器外观。
+func discExtCardSurface(el ui.Element, t *ui.Theme, p palette) ui.Element {
+	if t != nil && t.Dark {
+		return el.Style(
+			style.Radius(rCard),
+			style.Background(p.card),
+			style.BorderWidth(hairline),
+			style.BorderColor(p.line),
+			style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: p.shadow.Alpha(0.6)}),
+			style.Overflow(style.Clip),
+		)
+	}
+	return el.Style(
+		style.Radius(rCard),
+		style.Background(p.card),
+		style.BorderWidth(hairline),
+		style.BorderColor(p.line),
+		style.Shadow(style.BoxShadow{Y: 1, Blur: 4, Color: p.shadow.Alpha(0.65)}),
+		style.Overflow(style.Clip),
+	)
 }
 
 // soft 是某个语义色的淡底（选中、命中、提醒、出错的底），深色下浓一点才看得出。
@@ -779,7 +881,7 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 			t.Selection, t.Focus = style.RGBA(217, 119, 87, 0.35), style.RGBA(217, 119, 87, 0.6)
 			p = palette{
 				honey: style.Hex("#F2AA2E"), sage: style.Hex("#8DBB92"), gitUntracked: style.Hex("#E88F89"),
-				side: style.Hex("#1C1C1B"), canvas: style.Hex("#171716"), card: t.Background, band: style.Hex("#1C1C1B"), raised: style.Hex("#2A2A27"),
+				side: style.Hex("#1C1C1B"), canvas: style.Hex("#171716"), card: t.Background, botCard: style.Hex("#252522"), band: style.Hex("#1C1C1B"), raised: style.Hex("#2A2A27"),
 				code: style.Hex("#141413"),
 				line: style.RGBA(255, 255, 255, 0.08), wash: style.RGBA(255, 255, 255, 0.05),
 				fill: style.RGBA(255, 255, 255, 0.09), fillHi: style.RGBA(255, 255, 255, 0.14), faint: style.Hex("#7D7B76"),
@@ -802,7 +904,7 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 			t.Selection, t.Focus = style.RGBA(193, 95, 60, 0.22), style.RGBA(193, 95, 60, 0.5)
 			p = palette{
 				honey: style.Hex("#B5700E"), sage: style.Hex("#3E8A4C"), gitUntracked: style.Hex("#B23247"),
-				side: style.Hex("#F8F7F5"), canvas: style.Hex("#F4F3F0"), card: t.Background, band: style.Hex("#F8F7F5"), raised: style.Hex("#FFFFFF"),
+				side: style.Hex("#F8F7F5"), canvas: style.Hex("#F4F3F0"), card: t.Background, botCard: style.Hex("#FAF9F7"), band: style.Hex("#F8F7F5"), raised: style.Hex("#FFFFFF"),
 				code: style.Hex("#F5F4F1"),
 				line: style.RGBA(0, 0, 0, 0.08), wash: style.RGBA(0, 0, 0, 0.04),
 				fill: style.RGBA(0, 0, 0, 0.06), fillHi: style.RGBA(0, 0, 0, 0.1), faint: style.Hex("#999793"),

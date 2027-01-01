@@ -396,7 +396,7 @@ func (a *app) skillDocumentView(sk skills.Skill) {
 			scope := ui.Box().Key("skill-file-preview").Style(style.Grow(1), style.MinHeight(0), style.Direction(style.Vertical))
 			scope.Children(func() {
 				msg := locales.In(k.locale)
-				view := mdView{
+				view := a.withMDPreviewHooks(mdView{
 					theme: k.theme,
 					msg:   &msg,
 					fileLink: func(target string) func() {
@@ -409,7 +409,8 @@ func (a *app) skillDocumentView(sk skills.Skill) {
 							a.markDirty()
 						}
 					},
-				}
+					taskLink: a.chatMarkdownTaskLinkFor("", nil),
+				}, "", nil)
 				a.markdownFileViewWith(d, scope, view, nil, func() *mdImages {
 					if d.mdImgs == nil {
 						d.mdImgs = newMDImages(filepath.Dir(d.path), k.skillDir)
