@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.2.11
+
+- 升级机器人对话停靠栈、预发送队列与托管子任务联动：统一桌面端机器人停靠栈、预发送草稿排队与任务清单自动退场归档，原生机器人托管子任务自动挂载并与终端双向同步；支持正文任务号点击跳转、飞书卡片 2.0 展示与时间线导轨，并修复 Grok 双 hook 队列裁剪、排队托盘重复展示与审批快捷键冲突。
+- 补齐只读会话热切换、托管目录配置与全局 CLI：支持一键脱离只读会话并原地热重启为可写模式，启动期自动识别信任弹窗等待态，合入分支后可按需安全清理工作区与分支；统一默认草稿箱与 worktree 托管目录至 `~/Posse/{drafts,worktrees}` 并在设置页可配置；默认会话/终端视图开关迁至设置「Agent」页，补齐设置搜索条目与 `posse config`、`session`、`snippets` 等全局 CLI 入口。
+- 新增桌面端覆盖式滚动条淡入淡出动画并修复界面细节：通用滚动容器、多行输入框、代码编辑器/并排 Diff、终端与 Markdown 实时编辑宽表格统一接入引擎 VSync 驱动的 macOS 风格滚动条（悬停内容区隐藏，滚动或移至边缘热区平滑淡入淡出，支持减少动态效果）；对齐 Markdown 实时编辑表格样式至预览模式，修复 SVG 灯箱、冷启动设备红点、浮层互斥及历史与媒体内存上限。
+- 升级 `posse.ios` 插件至 `0.2.12` 并加固安全与稳定性（配合手机端 `0.2.11`）：`posse.ios` 修复截屏 TCC 挂死与超时进程组清理、Runner 定时器竞态及密码脱敏；收口派单命令逃逸、沙箱自检毒化与多仓嵌套 Git 状态过滤，修复 cron 星期步长、CRLF 文件搜索高亮、游离 HEAD worktree 合并与 16 KiB 记忆边界问题；同步配合手机端 `0.2.11` 的活跃会话停靠栈、多级任务树与附件队列修复。
+
+### English
+
+- Upgraded Bot Chat dock stacks, pre-send queuing, and managed subtask sync: unified the desktop bot dock stack, pre-send draft queue, and auto-archiving task list, with automatic mounting and two-way terminal sync for native managed subtasks; added clickable task IDs in message bodies, refined Feishu Card 2.0 output, and timeline rail alignment, while fixing Grok dual-hook queue trimming, duplicate tray items, and approval shortcut conflicts.
+- Added one-click read-only exit, unified managed directories, and global CLI coverage: users can now detach a read-only session and hot-restart it in writable mode, startup detects trust-prompt waiting states, and branch merges offer optional safe cleanup; unified default drafts and worktree paths under `~/Posse/{drafts,worktrees}` with Settings controls; moved the default Session/Terminal view toggle to the Agent settings page and completed settings search plus `posse config`, `session`, and `snippets` CLI commands.
+- Added VSync-driven overlay scrollbar fade animations and UI fixes: unified `ScrollView`, `TextArea`, code editor / split Diff, terminal, and Live Markdown wide tables onto macOS-style overlay scrollbars (hidden on interior hover, smooth fade-in/out on scroll or edge-strip hover, respecting Reduce Motion); aligned Live Markdown table styling with Preview mode, and fixed SVG lightboxes, cold-start device badges, popover mutual exclusion, and history/media memory caps.
+- Upgraded the `posse.ios` plugin to `0.2.12` and hardened security and reliability (paired with mobile `0.2.11`): `posse.ios` fixes screenshot TCC hangs with timeout process-group cleanup, Runner timer races, and password redaction; closed dispatch command escapes, sandbox self-test poisoning, and nested multi-repo Git status leaks, and fixed cron weekday steps, CRLF search highlights, detached-HEAD worktree merges, and 16 KiB memory boundary handling; paired with mobile `0.2.11` for unified active-session dock stacks, task trees, and attachment queue fixes.
+
 ## 0.2.10
 
 - 升级桌面端对话交互与媒体内容预览：新增常驻消息队列、运行中排队发送与行内处理态，补齐活跃会话底栏控件、五家 Agent 上下文构成与后台任务列表，并重构会话右侧波浪时间线导轨与锚定预览浮卡；支持内嵌会话图片按需加载，并统一推出 `92% × 90%` 近全屏预览浮层（支持图片 / 动图 / SVG 缩放平移与像素、格式、体积显示，原生视频浮层播放，Mermaid 图表矢量缩放与源码切换，以及表格和超宽代码块大窗查看），同时根治开关图片预览时的整窗闪烁并消除队列多图浮层切换抖动。

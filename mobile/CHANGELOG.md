@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.2.11
+
+- 统一移动端活跃会话、机器人停靠栈与预发送队列（配合桌面端 `0.2.11`）：接入预发送草稿排队、多级任务树与任务跳转，统一机器人主对话与飞书群对话界面，收口排队托盘仅显示待发草稿并避免与正文重复，修复任务清单帧键名、旧版服务端降级与界面溢出问题。
+- 优化斜杠常用片段面板与会话交互：斜杠面板默认置首「片段」页签并支持长按拖动排序，Agent 终端工具栏隐藏重复的独立片段键，会话详情悬浮小蜜蜂新增亮起前段翅膀扑翼动画。
+- 修复会话附件、上下文与历史分页稳定性：补齐 Grok/Codex 转录路径互认与在途附件配额保护，修复附件入队与生命周期管理、上下文明细、历史分页拉穿、卡片表格排版及画中画恢复，并将终端存活态收口至订阅流以即时同步新建会话标签。
+
+### English
+
+- Unified active sessions, bot dock stacks, and pre-send queuing (paired with desktop `0.2.11`): added pre-send draft queuing, nested task trees, and task jump links, unified Bot Main Chat and Feishu group chat views, scoped the queue tray to unsent drafts without duplicating message bodies, and fixed task-list frame keys, older-daemon fallbacks, and layout overflows.
+- Polished the slash snippets panel and chat interactions: put the Snippets tab first in the slash panel with long-press drag reordering, hid the duplicate standalone snippet button in the Agent terminal toolbar, and added a wing-flap animation on the floating bee button when lighting up in chat details.
+- Fixed attachment, context, and history paging reliability: added Grok/Codex transcript path recognition and in-flight attachment quota guards, fixed attachment enqueueing and lifecycle handling, context breakdowns, history pagination overshoot, card table layout, and PiP restoration, and moved terminal liveness onto the event stream for instant new-tab sync.
+
 ## 0.2.10
 
 - 接入传输层高优分片调度与历史列表游标分页（配合桌面端 `0.2.10`）：优先调度高频交互分片，减少大消息阻塞界面，并优化长历史列表的翻页加载速度。
