@@ -158,7 +158,7 @@ void main() {
           'worktreeId': 'p1::w2',
           'repo': 'posse',
           'displayName': 'login',
-          'path': '/Users/x/.posse/worktrees/posse/login',
+          'path': '/Users/x/posse-worktrees/posse/login',
           'branch': 'feat/login',
           'isWorktree': true,
         },
@@ -232,7 +232,7 @@ void main() {
         'worktreeId': 'p1::w2',
         'repo': 'posse',
         'displayName': 'login',
-        'path': '/Users/x/.posse/worktrees/posse/login',
+        'path': '/Users/x/posse-worktrees/posse/login',
         'isWorktree': true,
       },
     ]);
@@ -312,7 +312,7 @@ void main() {
         'worktreeId': 'p1::w2',
         'repo': 'posse',
         'displayName': 'login',
-        'path': '/Users/x/.posse/worktrees/posse/login',
+        'path': '/Users/x/posse-worktrees/posse/login',
         'isWorktree': true,
       },
       {

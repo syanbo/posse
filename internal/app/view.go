@@ -1986,7 +1986,7 @@ func (a *app) sidebarItem(w workspace, label string, nested, collapsed bool, ext
 			}
 		}
 	}
-	// worktree 都在 $POSSE_HOME/worktrees 下，路径截断后看不出什么，改显示分支；
+	// 受管 worktree 都在独立根目录（默认 ~/posse-worktrees）下，路径截断后看不出什么，改显示分支；
 	// 分支默认和工作区同名，同名时只留一行
 	sub := shortPath(w.Path)
 	if nested {

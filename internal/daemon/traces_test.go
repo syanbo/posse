@@ -5,7 +5,17 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"posse/internal/host"
+	"posse/internal/store"
 )
+
+type traceStubTerm struct {
+	host.Terminal
+	state host.AgentState
+}
+
+func (t traceStubTerm) Agent() host.AgentState { return t.state }
 
 func TestClassifyTrace(t *testing.T) {
 	old := traceSlack
@@ -80,5 +90,62 @@ func TestExpandHome(t *testing.T) {
 		if got := expandHome(in, "/h", "/cwd"); got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestTraceGitIgnoresWorktreeRootAndRecordsExternalWorktree(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dailyHome := filepath.Join(home, ".posse")
+	if err := os.MkdirAll(dailyHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dailyHome, "posse.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	projDir := filepath.Join(home, "proj")
+	managedWT := filepath.Join(home, "posse-worktrees", "proj", "feat-managed")
+	agentWT := filepath.Join(projDir, ".claude", "worktrees", "wt-agent")
+	for _, dir := range []string{projDir, managedWT, agentWT} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := store.Project{ID: "p_trace", Name: "proj", Path: projDir, Kind: "git", CreatedAt: time.Now()}
+	if err := st.AddProject(p); err != nil {
+		t.Fatal(err)
+	}
+	w := store.Workspace{ID: "w_trace", ProjectID: p.ID, Name: "main", Path: projDir, Kind: "main", CreatedAt: time.Now()}
+	if err := st.AddWorkspace(w); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &session{
+		Terminal:    traceStubTerm{state: host.AgentState{SessionID: "s_trace"}},
+		ID:          "t_trace",
+		WorkspaceID: w.ID,
+		Dir:         projDir,
+		agent:       "claude",
+	}
+	d := &Daemon{
+		cfg:   Config{Home: dailyHome},
+		store: st,
+		terms: map[string]*session{s.ID: s},
+	}
+
+	// Posse 受管根目录 ~/posse-worktrees 下的 worktree 不记入外部痕迹
+	d.traceGit(gitTraceRecord{Terminal: s.ID, Dir: projDir, Args: []string{"worktree", "add", managedWT, "-b", "feat-managed"}, Code: 0})
+	// agent 在工作区内部自建的 .claude/worktrees 必须记入痕迹
+	d.traceGit(gitTraceRecord{Terminal: s.ID, Dir: projDir, Args: []string{"worktree", "add", agentWT, "-b", "wt-agent"}, Code: 0})
+
+	traces, err := st.Traces("", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != 1 || traces[0].Path != resolvePath(agentWT) || traces[0].Kind != "worktree" {
+		t.Fatalf("traces = %+v, want only external agent worktree %s", traces, resolvePath(agentWT))
 	}
 }

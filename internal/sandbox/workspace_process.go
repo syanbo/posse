@@ -179,6 +179,8 @@ func ProfileSeatbeltWorkspaceProcess(s WorkspaceProcessSpec) (string, []string, 
 		return "", nil, fmt.Errorf("refuse workspace sandbox on broad root %q", wsDir)
 	}
 
+	defaultPosseHome := filepath.Join(home, ".posse")
+	devPosseHome := filepath.Join(home, ".posse-dev")
 	var posseHome string
 	if strings.TrimSpace(s.PosseHome) != "" {
 		posseHome, err = ResolveRealPath(s.PosseHome)
@@ -186,10 +188,16 @@ func ProfileSeatbeltWorkspaceProcess(s WorkspaceProcessSpec) (string, []string, 
 			return "", nil, fmt.Errorf("resolve posse home: %w", err)
 		}
 	} else {
-		posseHome = filepath.Join(home, ".posse")
+		posseHome = defaultPosseHome
 	}
-	inManagedWorktree := isManagedPosseWorktree(wsDir, posseHome)
-	if !inManagedWorktree && (wsDir == posseHome || strings.HasPrefix(wsDir, posseHome+string(filepath.Separator))) {
+	isDefaultPosseHome := posseHome == defaultPosseHome || posseHome == devPosseHome
+	inCustomManagedWorktree := !isDefaultPosseHome && isCustomPosseWorktree(wsDir, posseHome)
+	for _, protectedPosseHome := range []string{defaultPosseHome, devPosseHome} {
+		if wsDir == protectedPosseHome || strings.HasPrefix(wsDir, protectedPosseHome+string(filepath.Separator)) {
+			return "", nil, fmt.Errorf("refuse workspace sandbox inside posse home %q", protectedPosseHome)
+		}
+	}
+	if !inCustomManagedWorktree && (wsDir == posseHome || strings.HasPrefix(wsDir, posseHome+string(filepath.Separator))) {
 		return "", nil, fmt.Errorf("refuse workspace sandbox inside posse home %q", posseHome)
 	}
 
@@ -263,10 +271,12 @@ func ProfileSeatbeltWorkspaceProcess(s WorkspaceProcessSpec) (string, []string, 
 		return "", nil, fmt.Errorf("resolve workspace write literals: %w", err)
 	}
 
-	// 二次覆盖禁写清单（SBPL 后写规则优先）：纵深保护 PosseHome、agent 配置/hooks/skills/plugins、shell 启动脚本与 LaunchAgents。
-	// 若当前工作区位于历史/自定义 POSSE_HOME/worktrees/<proj>/<wt> 下，顶层 (deny file-write*) 已天然锁死 PosseHome 其余全部路径，
-	// 仅不对包含当前工作区的那个 posseHome 加二次整目录 deny，避免误杀合法 worktree 写入。
+	// 二次覆盖禁写清单（SBPL 后写规则优先）：纵深保护默认 ~/.posse、~/.posse-dev、agent 配置/hooks/skills/plugins、shell 启动脚本与 LaunchAgents。
+	// 仅在显式使用非默认自定义 POSSE_HOME 且工作区位于其 $POSSE_HOME/worktrees/<proj>/<wt> 下时，
+	// 不对该自定义 posseHome 加二次整目录 deny（顶层 deny file-write* 已天然锁死其非工作区路径）。
 	denyWrite := []string{
+		defaultPosseHome,
+		devPosseHome,
 		filepath.Join(home, ".ssh"),
 		filepath.Join(home, ".agents"),
 		filepath.Join(home, "Library", "LaunchAgents"),
@@ -297,12 +307,8 @@ func ProfileSeatbeltWorkspaceProcess(s WorkspaceProcessSpec) (string, []string, 
 		filepath.Join(home, ".bash_profile"),
 		filepath.Join(home, ".profile"),
 	}
-	if !inManagedWorktree {
+	if !inCustomManagedWorktree {
 		denyWrite = append(denyWrite, posseHome)
-	}
-	defaultPosseHome := filepath.Join(home, ".posse")
-	if !isManagedPosseWorktree(wsDir, defaultPosseHome) {
-		denyWrite = append(denyWrite, defaultPosseHome)
 	}
 	var denyWriteLiterals []string
 	// 裸仓派生的 worktree 元数据路径（如 myproj.git/worktrees/<wt>）不含 /.git/，需按参数化路径显式锁死其敏感入口。
@@ -376,8 +382,9 @@ func ProfileSeatbeltWorkspaceProcess(s WorkspaceProcessSpec) (string, []string, 
 	return b.String(), slices.Clip(params), nil
 }
 
-// isManagedPosseWorktree 报告 wsDir 是否严格位于 posseHome/worktrees 下的具体 worktree 目录（而非 worktrees 根或 posseHome 其余敏感路径）。
-func isManagedPosseWorktree(wsDir, posseHome string) bool {
+// isCustomPosseWorktree 报告 wsDir 是否严格位于非默认自定义 posseHome/worktrees 下的具体 worktree 目录
+// （不含 worktrees 根或 posseHome 其余敏感路径）。默认 ~/.posse 与 ~/.posse-dev 已拆出独立根，不适用此豁免。
+func isCustomPosseWorktree(wsDir, posseHome string) bool {
 	if wsDir == "" || posseHome == "" {
 		return false
 	}

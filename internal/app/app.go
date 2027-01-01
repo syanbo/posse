@@ -2795,7 +2795,7 @@ func (a *app) repoGone(w workspace) bool {
 }
 
 // askRemoveOrphan 删仓库已经不在的 worktree 工作区：两个动作，默认只移除记录、留着目录（可能只是磁盘没挂载），
-// 另一个连同 $POSSE_HOME/worktrees 里的目录一起删。
+// 另一个连同受管 worktree 根目录里的目录一起删。
 func (a *app) askRemoveOrphan(m locales.Messages, w workspace) {
 	r := a.request()
 	remove := func(discard bool) func() {

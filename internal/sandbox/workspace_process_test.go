@@ -76,8 +76,19 @@ func TestProfileSeatbeltWorkspaceProcessParameterizedAndStrict(t *testing.T) {
 		}
 	}
 
-	// 拒绝宽泛根目录或 PosseHome 自身/非 worktrees 子目录作为工作区；允许 PosseHome/worktrees/<proj>/<wt>
-	for _, badWS := range []string{"/", fakeHome, posseHome, filepath.Join(posseHome, "sub"), filepath.Join(posseHome, "worktrees")} {
+	// 拒绝宽泛根目录、默认 ~/.posse / ~/.posse-dev 自身及其历史 worktrees 子目录作为工作区
+	devPosseHome := filepath.Join(fakeHome, ".posse-dev")
+	legacyDailyWT := filepath.Join(posseHome, "worktrees", "proj", "feat")
+	legacyDevWT := filepath.Join(devPosseHome, "worktrees", "proj", "feat")
+	for _, d := range []string{legacyDailyWT, legacyDevWT} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, badWS := range []string{
+		"/", fakeHome, posseHome, filepath.Join(posseHome, "sub"), filepath.Join(posseHome, "worktrees"),
+		legacyDailyWT, devPosseHome, legacyDevWT,
+	} {
 		if _, _, err := ProfileSeatbeltWorkspaceProcess(WorkspaceProcessSpec{
 			Agent:        "claude",
 			Home:         fakeHome,
@@ -87,17 +98,39 @@ func TestProfileSeatbeltWorkspaceProcessParameterizedAndStrict(t *testing.T) {
 			t.Errorf("expected error for broad/posse workspace %q", badWS)
 		}
 	}
-	managedWT := filepath.Join(posseHome, "worktrees", "proj", "feat")
-	if err := os.MkdirAll(managedWT, 0o700); err != nil {
-		t.Fatal(err)
+
+	// 新受管根目录 ~/posse-worktrees 与自定义非默认 POSSE_HOME/worktrees/<proj>/<wt> 正常放行，且默认 ~/.posse 仍严格禁写
+	managedWT := filepath.Join(fakeHome, "posse-worktrees", "proj", "feat")
+	customPosseHome := filepath.Join(root, "custom-posse")
+	customWT := filepath.Join(customPosseHome, "worktrees", "proj", "feat")
+	for _, d := range []string{managedWT, customWT} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, _, err := ProfileSeatbeltWorkspaceProcess(WorkspaceProcessSpec{
-		Agent:        "antigravity",
-		Home:         fakeHome,
-		PosseHome:    posseHome,
-		WorkspaceDir: managedWT,
-	}); err != nil {
-		t.Fatalf("expected managed PosseHome worktree %q to succeed: %v", managedWT, err)
+	realHome, _ := ResolveRealPath(fakeHome)
+	for _, tc := range []struct {
+		posseHome string
+		ws        string
+	}{
+		{posseHome, managedWT},
+		{customPosseHome, customWT},
+	} {
+		_, params, err := ProfileSeatbeltWorkspaceProcess(WorkspaceProcessSpec{
+			Agent:        "antigravity",
+			Home:         fakeHome,
+			PosseHome:    tc.posseHome,
+			WorkspaceDir: tc.ws,
+		})
+		if err != nil {
+			t.Fatalf("expected managed worktree %q (posseHome=%q) to succeed: %v", tc.ws, tc.posseHome, err)
+		}
+		paramText := strings.Join(params, "\n")
+		for _, mustDeny := range []string{filepath.Join(realHome, ".posse"), filepath.Join(realHome, ".posse-dev")} {
+			if !strings.Contains(paramText, "="+mustDeny) {
+				t.Errorf("managed worktree %q missing default deny path %s", tc.ws, mustDeny)
+			}
+		}
 	}
 }
 

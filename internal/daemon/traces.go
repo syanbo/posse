@@ -222,7 +222,7 @@ func (d *Daemon) recordTrace(s *session, w store.Workspace, sc traceScope, path,
 	}
 }
 
-// traceGit 记下终端里 git 建出来的 worktree 和 clone。Posse 自己管的 worktree（在 POSSE_HOME 里）和
+// traceGit 记下终端里 git 建出来的 worktree 和 clone。Posse 自己管的 worktree（在 worktreeRoot() 里）和
 // 登记成工作区的不记；工作区里面的也记（比如 .claude/worktrees），它们同样是 agent 自己建的副本。
 func (d *Daemon) traceGit(r gitTraceRecord) {
 	if r.Code != 0 || len(r.Args) < 2 {
@@ -270,7 +270,7 @@ func (d *Daemon) traceGit(r gitTraceRecord) {
 			d.recordTrace(s, w, sc, p, "git", s.agentName(), s.Agent().SessionID)
 			return
 		}
-		if under(p, resolvePath(d.cfg.Home)) || d.isWorkspacePath(p) {
+		if under(p, resolvePath(d.worktreeRoot())) || under(p, resolvePath(d.cfg.Home)) || d.isWorkspacePath(p) {
 			return
 		}
 		repo := ""

@@ -78,7 +78,7 @@ func exists(path string) bool {
 }
 
 // 项目目录不在了（被删、挪走，或磁盘没挂载）：worktree 工作区带 force 只删记录、留下目录并告诉调用方，
-// 再带 discardFiles 才连目录一起删；目录本来就不在或是空的直接算清理掉了；$POSSE_HOME/worktrees 外面的不碰。
+// 再带 discardFiles 才连目录一起删；目录本来就不在或是空的直接算清理掉了；受管 worktree 根目录（d.worktreeRoot()）外面的不碰。
 func TestRemoveWhenProjectDirGone(t *testing.T) {
 	d, _ := newTestDaemon(t)
 	_, ws := orphanProject(t, d, "repo", "keep", "discard", "empty", "other")

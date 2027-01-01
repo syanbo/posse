@@ -15,8 +15,8 @@ Commands:
   stop                     Quit PosseDev window and stop ~/.posse-dev daemon (closes dev terminals)
   clean [--reset-home] [--force-reset-worktrees]
                            Stop dev processes and prune idle PosseDev runtime copies;
-                           --reset-home also deletes ~/.posse-dev (refuses if worktrees exist
-                           unless --force-reset-worktrees is passed)
+                           --reset-home also deletes ~/.posse-dev and ~/posse-worktrees-dev
+                           (refuses if worktrees exist unless --force-reset-worktrees is passed)
 EOF
 }
 
@@ -41,6 +41,7 @@ dev_dir=$main/build/dev
 dev_app=$dev_dir/PosseDev.app
 dev_bin=$dev_app/Contents/MacOS/Posse
 dev_home=$HOME/.posse-dev
+dev_worktrees=$HOME/posse-worktrees-dev
 export POSSE_HOME="$dev_home"
 
 acquire_dev_lock() {
@@ -126,9 +127,9 @@ clean_dev() {
 	fi
 
 	if [ "$reset_home" -eq 1 ]; then
-		if [ -d "$dev_home/worktrees" ] && [ "$force_worktrees" -eq 0 ]; then
-			if ! existing=$(find "$dev_home/worktrees" -mindepth 1 -maxdepth 2 -type d); then
-				echo "无法枚举 ${dev_home}/worktrees，已中止重置" >&2
+		if [ -d "$dev_worktrees" ] && [ "$force_worktrees" -eq 0 ]; then
+			if ! existing=$(find "$dev_worktrees" -mindepth 1 -maxdepth 2 -type d); then
+				echo "无法枚举 ${dev_worktrees}，已中止重置" >&2
 				exit 1
 			fi
 			if [ -n "$existing" ]; then
@@ -138,8 +139,8 @@ clean_dev() {
 				exit 1
 			fi
 		fi
-		rm -rf "$dev_home"
-		echo "已重置 ${dev_home}"
+		rm -rf "$dev_home" "$dev_worktrees"
+		echo "已重置 ${dev_home} 与 ${dev_worktrees}"
 	fi
 }
 
