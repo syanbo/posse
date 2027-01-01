@@ -869,3 +869,51 @@ func TestChatExtrasRPCGatesBulkAndStrictTaskValidation(t *testing.T) {
 		t.Fatalf("expected SignChatMessages to be called when posse.chatExtras.v1 is active")
 	}
 }
+
+// R2-P1-1 回归：未落盘本人规范路径经 ResolveChatTranscriptPath 返回 ("", true) 时，
+// nativeChat.readSession 返回 not_found（非 permission_denied），nativeChat.subscribe 返回 pending: true。
+func TestNativeChatUncreatedCanonicalPathReturnsNotFoundAndPending(t *testing.T) {
+	fakeHome := t.TempDir()
+	ownPath := filepath.Join(fakeHome, ".claude", "projects", "p1", "sid-uncreated-r2p11.jsonl")
+	h := &chatExtrasFakeHost{
+		resolveFn: func(_ context.Context, agentName, sessionID, hintPath string) (string, bool) {
+			if agent.NormalizeName(agentName) == "claude" && sessionID == "sid-uncreated-r2p11" && hintPath == ownPath {
+				return "", true
+			}
+			return "", false
+		},
+	}
+	_, _, p := newExtrasPhone(t, h)
+	p.next(p.call("runtime.clientCapabilities.update", map[string]any{
+		"client": "posse-flutter", "version": 1,
+		"capabilities": []string{capChatExtras},
+	}))
+
+	readRes := p.next(p.call("nativeChat.readSession", map[string]any{
+		"agent": "claude", "sessionId": "sid-uncreated-r2p11", "transcriptPath": ownPath, "limit": 10,
+	}))
+	if readRes["ok"] != false || readRes["error"].(map[string]any)["code"] != "not_found" {
+		t.Fatalf("readSession for uncreated canonical path = %+v, want not_found", readRes)
+	}
+
+	subID := p.call("nativeChat.subscribe", map[string]any{
+		"agent": "claude", "sessionId": "sid-uncreated-r2p11", "transcriptPath": ownPath,
+		"capabilities": map[string]any{"transcriptPending": 1},
+	})
+	first := p.next(subID)
+	if first["streaming"] != true {
+		t.Fatalf("subscribe for uncreated canonical path = %+v, want pending stream frame", first)
+	}
+	data := result(t, first)
+	if data["type"] != "snapshot" || data["pending"] != true {
+		t.Fatalf("expected snapshot pending=true, got %+v", data)
+	}
+
+	// 跨会话/越界路径仍返回 permission_denied。
+	badSub := p.next(p.call("nativeChat.subscribe", map[string]any{
+		"agent": "claude", "sessionId": "sid-uncreated-r2p11", "transcriptPath": "/etc/passwd",
+	}))
+	if badSub["ok"] != false || badSub["error"].(map[string]any)["code"] != "permission_denied" {
+		t.Fatalf("subscribe for foreign path = %+v, want permission_denied", badSub)
+	}
+}

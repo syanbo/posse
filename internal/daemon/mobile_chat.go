@@ -28,14 +28,14 @@ import (
 )
 
 const (
-	mobileTaskReportMaxBytes     = 2 << 20 // 手机端任务报告 UTF-8 正文体积上限（2 MiB）
-	mobileChatQueueRecallTTL     = 24 * time.Hour
-	mobileChatQueueOrphanGrace   = 5 * time.Minute
-	mobileChatQueueMaxDirs       = 64
-	mobileChatQueueMaxTotalBytes = 256 << 20 // 手机排队附件专用目录总占用上限（256 MiB）
+	mobileTaskReportMaxBytes          = 2 << 20 // 手机端任务报告 UTF-8 正文体积上限（2 MiB）
+	mobileChatQueueRecallTTL          = 24 * time.Hour
+	mobileChatQueueDeliveredRetention = 24 * time.Hour // 已投递排队附件保留期（对齐即时上传 ~/.posse/t）
+	mobileChatQueueMaxDirs            = 64
+	mobileChatQueueMaxTotalBytes      = 256 << 20 // 手机排队附件专用目录总占用上限（256 MiB）
 )
 
-// mobileChatQueueNow 供单测稳定推进时间，验证召回租约 24h 过期与孤儿回收。
+// mobileChatQueueNow 供单测稳定推进时间，验证召回租约 24h 过期与已投递附件保留/清理。
 var mobileChatQueueNow = time.Now
 
 type mobileQueueRecallLease struct {
@@ -45,10 +45,39 @@ type mobileQueueRecallLease struct {
 }
 
 // mobileQueueRecallState 追踪手机端 remove(skipCleanup: true) 召回后的短期复用租约，
-// 配合专用目录引用计数回收，阻断已删句柄重放与 24h 后孤儿残留。
+// 以及正在落盘尚未写入队列的临时目录，配合引用计数与配额驱逐阻断并发误删。
 type mobileQueueRecallState struct {
-	mu     sync.Mutex
-	leases map[string]mobileQueueRecallLease // filepath.Clean(path) -> lease
+	mu          sync.Mutex
+	leases      map[string]mobileQueueRecallLease // filepath.Clean(path) -> lease
+	pendingDirs map[string]int                    // subDir base name -> in-progress enqueue refcount
+}
+
+func (d *Daemon) retainPendingMobileQueueDir(dirName string) {
+	if dirName == "" {
+		return
+	}
+	d.mobileQueueRecalls.mu.Lock()
+	if d.mobileQueueRecalls.pendingDirs == nil {
+		d.mobileQueueRecalls.pendingDirs = map[string]int{}
+	}
+	d.mobileQueueRecalls.pendingDirs[dirName]++
+	d.mobileQueueRecalls.mu.Unlock()
+}
+
+func (d *Daemon) releasePendingMobileQueueDirs(dirs []string) {
+	if len(dirs) == 0 {
+		return
+	}
+	d.mobileQueueRecalls.mu.Lock()
+	for _, dir := range dirs {
+		name := filepath.Base(dir)
+		if n := d.mobileQueueRecalls.pendingDirs[name]; n <= 1 {
+			delete(d.mobileQueueRecalls.pendingDirs, name)
+		} else {
+			d.mobileQueueRecalls.pendingDirs[name] = n - 1
+		}
+	}
+	d.mobileQueueRecalls.mu.Unlock()
 }
 
 // 编译期断言 mobileHost 完整实现手机端活跃会话队列、扩展与权威转录路径校验接口。
@@ -156,14 +185,12 @@ func (d *Daemon) collectActiveMobileQueueUploadDirs() map[string]struct{} {
 	return active
 }
 
-// cleanMobileChatQueueUploads 回收已过期召回租约与无人引用的孤儿排队上传目录，绝不删除仍在任意终端队列中的文件。
-func (d *Daemon) cleanMobileChatQueueUploads() {
-	if strings.TrimSpace(d.cfg.Home) == "" {
-		return
-	}
-	now := mobileChatQueueNow()
+// collectActiveAndLeasedMobileQueueUploadDirs 返回所有受保护目录名集合（在队 + inFlight + 有效召回租约 + 落盘中），
+// 并顺带剔除已过期召回租约返回待清理路径；锁序与 d.mu / s.chatQueue.mu 互不嵌套。
+func (d *Daemon) collectActiveAndLeasedMobileQueueUploadDirs(now time.Time) (map[string]struct{}, []string) {
 	activeDirs := d.collectActiveMobileQueueUploadDirs()
 	var expiredPaths []string
+	var activeLeasePaths []string
 	d.mobileQueueRecalls.mu.Lock()
 	for p, lease := range d.mobileQueueRecalls.leases {
 		if !now.Before(lease.expiresAt) {
@@ -171,11 +198,29 @@ func (d *Daemon) cleanMobileChatQueueUploads() {
 			delete(d.mobileQueueRecalls.leases, p)
 			continue
 		}
+		activeLeasePaths = append(activeLeasePaths, p)
+	}
+	for dirName := range d.mobileQueueRecalls.pendingDirs {
+		activeDirs[dirName] = struct{}{}
+	}
+	d.mobileQueueRecalls.mu.Unlock()
+
+	for _, p := range activeLeasePaths {
 		if subDir, ok := isSafeOwnedMobileQueueUpload(d.cfg.Home, p); ok {
 			activeDirs[filepath.Base(subDir)] = struct{}{}
 		}
 	}
-	d.mobileQueueRecalls.mu.Unlock()
+	return activeDirs, expiredPaths
+}
+
+// cleanMobileChatQueueUploads 回收已过期召回租约与超过 24h 保留期的已投递/孤儿排队上传目录，
+// 绝不删除仍在任意终端队列、inFlight 投递在途或有效召回租约内的文件。
+func (d *Daemon) cleanMobileChatQueueUploads() {
+	if strings.TrimSpace(d.cfg.Home) == "" {
+		return
+	}
+	now := mobileChatQueueNow()
+	activeDirs, expiredPaths := d.collectActiveAndLeasedMobileQueueUploadDirs(now)
 
 	for _, p := range expiredPaths {
 		if subDir, ok := isSafeOwnedMobileQueueUpload(d.cfg.Home, p); ok {
@@ -205,7 +250,7 @@ func (d *Daemon) cleanMobileChatQueueUploads() {
 		if ierr != nil {
 			continue
 		}
-		if now.Sub(info.ModTime()) <= mobileChatQueueOrphanGrace {
+		if now.Sub(info.ModTime()) <= mobileChatQueueDeliveredRetention {
 			continue
 		}
 		_ = os.RemoveAll(filepath.Join(root, ent.Name()))
@@ -319,6 +364,24 @@ func (h mobileHost) SessionChatTasksWatch(ctx context.Context, terminalID, agent
 	return sanitizeMobileChatTasksState(raw), ch, true
 }
 
+func sameDir(a, b string) bool {
+	a, b = filepath.Clean(strings.TrimSpace(a)), filepath.Clean(strings.TrimSpace(b))
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	if filepath.IsAbs(a) && filepath.IsAbs(b) {
+		ra, e1 := filepath.EvalSymlinks(a)
+		rb, e2 := filepath.EvalSymlinks(b)
+		if e1 == nil && e2 == nil && ra == rb {
+			return true
+		}
+	}
+	return false
+}
+
 func sameTranscriptPath(a, b string) bool {
 	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
 	if a == "" || b == "" {
@@ -337,6 +400,166 @@ func sameTranscriptPath(a, b string) bool {
 	return false
 }
 
+func relUnderDataHome(home, candidate string) (string, bool) {
+	home = strings.TrimSpace(home)
+	candidate = strings.TrimSpace(candidate)
+	if home == "" || candidate == "" || !filepath.IsAbs(candidate) {
+		return "", false
+	}
+	cleanCand := filepath.Clean(candidate)
+	homes := []string{filepath.Clean(home)}
+	if realHome, err := filepath.EvalSymlinks(home); err == nil && realHome != "" {
+		if cleanRH := filepath.Clean(realHome); cleanRH != homes[0] {
+			homes = append(homes, cleanRH)
+		}
+	}
+	extractRel := func(target string) (string, bool) {
+		for _, h := range homes {
+			rel, err := filepath.Rel(h, target)
+			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			return filepath.ToSlash(rel), true
+		}
+		return "", false
+	}
+	rel, ok := extractRel(cleanCand)
+	if !ok {
+		return "", false
+	}
+	// 若路径链中已存在的目录或文件本身包含符号链接，必须保证解析后的真实目标仍严格位于 home 内。
+	probe := cleanCand
+	var tail []string
+	for {
+		if realProbe, err := filepath.EvalSymlinks(probe); err == nil {
+			check := realProbe
+			for i := len(tail) - 1; i >= 0; i-- {
+				check = filepath.Join(check, tail[i])
+			}
+			realRel, rok := extractRel(filepath.Clean(check))
+			if !rok {
+				return "", false
+			}
+			return realRel, true
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		tail = append(tail, filepath.Base(probe))
+		probe = parent
+	}
+	return rel, true
+}
+
+func canonicalOpenCodeDB(home string) string {
+	if p := strings.TrimSpace(os.Getenv("OPENCODE_DB")); p != "" {
+		return filepath.Clean(p)
+	}
+	userHome, _ := os.UserHomeDir()
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" && (home == "" || sameDir(home, userHome)) {
+		return filepath.Join(xdg, "opencode", "opencode.db")
+	}
+	return filepath.Join(home, ".local", "share", "opencode", "opencode.db")
+}
+
+// canonicalTranscriptPathForSession 校验 candidate 是否严格匹配 (ag, sid) 在 agentDataHome 下的本人规范路径模式。
+func canonicalTranscriptPathForSession(home, ag, sid, candidate string) bool {
+	sid = strings.TrimSpace(sid)
+	candidate = strings.TrimSpace(candidate)
+	if sid == "" || candidate == "" || sid == "." || sid == ".." || strings.ContainsAny(sid, `/\*?[`) {
+		return false
+	}
+	if ag == "opencode" {
+		db, id, ok := history.OpenCodeSource(candidate)
+		if !ok || id != sid {
+			return false
+		}
+		wantDB := canonicalOpenCodeDB(home)
+		return filepath.Base(db) == filepath.Base(wantDB) && sameDir(filepath.Dir(db), filepath.Dir(wantDB))
+	}
+	rel, ok := relUnderDataHome(home, candidate)
+	if !ok {
+		return false
+	}
+	segs := strings.Split(rel, "/")
+	isSafeSeg := func(s string) bool {
+		return s != "" && s != "." && s != ".."
+	}
+	switch ag {
+	case "claude":
+		return len(segs) == 4 && segs[0] == ".claude" && segs[1] == "projects" && isSafeSeg(segs[2]) && segs[3] == sid+".jsonl"
+	case "codex":
+		if len(segs) != 6 || segs[0] != ".codex" || segs[1] != "sessions" ||
+			!isSafeSeg(segs[2]) || !isSafeSeg(segs[3]) || !isSafeSeg(segs[4]) {
+			return false
+		}
+		base := segs[5]
+		return strings.HasPrefix(base, "rollout-") &&
+			(strings.HasSuffix(base, "-"+sid+".jsonl") || strings.HasSuffix(base, "-"+sid+".jsonl.zst"))
+	case "grok":
+		if len(segs) == 5 && segs[0] == ".grok" && segs[1] == "sessions" && isSafeSeg(segs[2]) && segs[3] == sid {
+			return segs[4] == "updates.jsonl" || segs[4] == "chat_history.jsonl"
+		}
+		if len(segs) == 7 && segs[0] == ".grok" && segs[1] == "agent-host" && segs[2] == "projects" &&
+			isSafeSeg(segs[3]) && segs[4] == "agent-transcripts" && segs[5] == sid && segs[6] == sid+".jsonl" {
+			return true
+		}
+		if len(segs) == 6 && segs[0] == ".cursor" && segs[1] == "projects" &&
+			isSafeSeg(segs[2]) && segs[3] == "agent-transcripts" && segs[4] == sid && segs[5] == sid+".jsonl" {
+			return true
+		}
+		return false
+	case "antigravity":
+		return len(segs) == 7 && segs[0] == ".gemini" && segs[1] == "antigravity-cli" &&
+			segs[2] == "brain" && segs[3] == sid && segs[4] == ".system_generated" && segs[5] == "logs" &&
+			(segs[6] == "transcript.jsonl" || segs[6] == "transcript_full.jsonl")
+	default:
+		return false
+	}
+}
+
+func codexTranscriptStem(p string) (dir, stem string, ok bool) {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	base := filepath.Base(clean)
+	switch {
+	case strings.HasSuffix(base, ".jsonl.zst"):
+		return filepath.Dir(clean), strings.TrimSuffix(base, ".zst"), true
+	case strings.HasSuffix(base, ".jsonl"):
+		return filepath.Dir(clean), base, true
+	default:
+		return "", "", false
+	}
+}
+
+// sameSessionTranscriptPath 判定客户端传入的 hint 与宿主机权威路径 auth 是否属于同一 (ag, sid) 会话，
+// 兼容 Codex .jsonl/.jsonl.zst 压缩切换与 Grok 同目录双文件及 agent-transcripts/sessions 跨布局互认。
+func sameSessionTranscriptPath(home, ag, sid, hint, auth string) bool {
+	if sameTranscriptPath(hint, auth) {
+		return true
+	}
+	hint, auth = strings.TrimSpace(hint), strings.TrimSpace(auth)
+	if hint == "" || auth == "" {
+		return false
+	}
+	switch ag {
+	case "codex":
+		d1, s1, ok1 := codexTranscriptStem(hint)
+		d2, s2, ok2 := codexTranscriptStem(auth)
+		return ok1 && ok2 && s1 == s2 && sameDir(d1, d2)
+	case "grok":
+		b1, b2 := filepath.Base(filepath.Clean(hint)), filepath.Base(filepath.Clean(auth))
+		isTwin := func(b string) bool { return b == "updates.jsonl" || b == "chat_history.jsonl" }
+		if isTwin(b1) && isTwin(b2) && sameDir(filepath.Dir(hint), filepath.Dir(auth)) {
+			return true
+		}
+		return canonicalTranscriptPathForSession(home, "grok", sid, hint) &&
+			canonicalTranscriptPathForSession(home, "grok", sid, auth)
+	default:
+		return false
+	}
+}
+
 func (h mobileHost) authoritativeTranscriptPath(ctx context.Context, ag, sid string) string {
 	d := h.d
 	if live := h.SessionTerminal(ag, sid); live != nil {
@@ -350,8 +573,21 @@ func (h mobileHost) authoritativeTranscriptPath(ctx context.Context, ag, sid str
 			}
 		}
 	}
-	if p := history.TranscriptPathIn(d.agentDataHome(), ag, sid, ""); p != "" {
+	home := d.agentDataHome()
+	if p := history.TranscriptPathIn(home, ag, sid, ""); p != "" {
 		return p
+	}
+	if ag == "grok" && sid != "" && !strings.ContainsAny(sid, `/\*?[`) && home != "" {
+		if matches, _ := filepath.Glob(filepath.Join(home, ".grok", "sessions", "*", sid, "updates.jsonl")); len(matches) > 0 {
+			best := matches[0]
+			var bestMod time.Time
+			for _, m := range matches {
+				if fi, err := os.Stat(m); err == nil && !fi.IsDir() && fi.ModTime().After(bestMod) {
+					best, bestMod = m, fi.ModTime()
+				}
+			}
+			return best
+		}
 	}
 	if idx, err := d.historyIndex(); err == nil && idx != nil {
 		qctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
@@ -365,7 +601,8 @@ func (h mobileHost) authoritativeTranscriptPath(ctx context.Context, ag, sid str
 }
 
 // ResolveChatTranscriptPath 校验并反查 (agent, sessionId) 对应的权威会话文件路径，
-// 防止客户端跨会话指定他人 transcriptPath 或利用非白名单 agent 冒签图片句柄。
+// 防止客户端跨会话指定他人 transcriptPath 或利用非白名单 agent 冒签图片句柄，
+// 同时兼容 Grok 同会话双文件、Codex .jsonl.zst 与未落盘本人规范路径。
 func (h mobileHost) ResolveChatTranscriptPath(ctx context.Context, agentName, sessionID, hintPath string) (string, bool) {
 	ag := agent.NormalizeName(agentName)
 	sid := strings.TrimSpace(sessionID)
@@ -379,14 +616,31 @@ func (h mobileHost) ResolveChatTranscriptPath(ctx context.Context, agentName, se
 		}
 		return "", true
 	}
+	home := h.d.agentDataHome()
 	authPath := h.authoritativeTranscriptPath(ctx, ag, sid)
 	if authPath != "" {
-		if hint != "" && !sameTranscriptPath(hint, authPath) {
+		if hint == "" {
+			return authPath, true
+		}
+		if !sameSessionTranscriptPath(home, ag, sid, hint, authPath) {
 			return "", false
+		}
+		// Grok 同会话可能同时存在 updates.jsonl / chat_history.jsonl / agent-transcripts，
+		// 若客户端指向的本人文件实际存在且非符号链接，保留该精确文件路径以保持翻页偏移一致。
+		if ag == "grok" && filepath.IsAbs(hint) {
+			cleanHint := filepath.Clean(hint)
+			if lst, err := os.Lstat(cleanHint); err == nil && lst.Mode()&os.ModeSymlink == 0 && lst.Mode().IsRegular() {
+				return cleanHint, true
+			}
 		}
 		return authPath, true
 	}
 	if hint != "" {
+		// 文件尚未落盘或已被清理：仅当 hint 严格命中本人规范路径模式时放行返回空路径，
+		// 交由下游返回 not_found 或进入 transcriptPending；跨会话或越界路径直接拒绝。
+		if canonicalTranscriptPathForSession(home, ag, sid, hint) {
+			return "", true
+		}
 		return "", false
 	}
 	return "", true
@@ -742,6 +996,9 @@ func (d *Daemon) mobileSessionChatQueueEnqueue(ctx context.Context, device strin
 
 		runEnqueue := func(stagedFiles []discAttachIn) (any, error) {
 			var createdDirs []string
+			defer func() {
+				d.releasePendingMobileQueueDirs(createdDirs)
+			}()
 			var consumedLeases []string
 			usedPaths := map[string]bool{}
 			cleanupCreated := func() {
@@ -931,35 +1188,85 @@ func (d *Daemon) mobileChatQueueUploadRoot() (string, error) {
 	return root, nil
 }
 
+// checkMobileChatQueueUploadQuota 仅对 activeDirs（在队 + inFlight + 有效召回租约 + 落盘中）硬性限制配额；
+// 当磁盘总目录数或总字节触及上限时，按 ModTime 从旧到新优先驱逐非 activeDirs 的已投递目录，避免空队列误报配额已满。
 func (d *Daemon) checkMobileChatQueueUploadQuota(root string, incomingBytes int64) error {
-	measure := func() (int, int64) {
+	type dirStat struct {
+		name    string
+		path    string
+		modTime time.Time
+		size    int64
+	}
+	scan := func() (activeCount int, activeBytes int64, totalCount int, totalBytes int64, evictable []dirStat) {
+		now := mobileChatQueueNow()
+		activeDirs, expiredPaths := d.collectActiveAndLeasedMobileQueueUploadDirs(now)
+		for _, p := range expiredPaths {
+			if subDir, ok := isSafeOwnedMobileQueueUpload(d.cfg.Home, p); ok {
+				if _, busy := activeDirs[filepath.Base(subDir)]; !busy {
+					_ = os.RemoveAll(subDir)
+				}
+			}
+		}
 		entries, err := os.ReadDir(root)
 		if err != nil {
-			return 0, 0
+			return 0, 0, 0, 0, nil
 		}
-		var dirs int
-		var total int64
 		for _, ent := range entries {
 			if !ent.IsDir() || ent.Type()&os.ModeSymlink != 0 {
 				continue
 			}
-			dirs++
 			sub := filepath.Join(root, ent.Name())
+			var sz int64
 			subEnts, _ := os.ReadDir(sub)
 			for _, f := range subEnts {
 				if info, ierr := f.Info(); ierr == nil && info.Mode().IsRegular() {
-					total += info.Size()
+					sz += info.Size()
 				}
 			}
+			totalCount++
+			totalBytes += sz
+			if _, busy := activeDirs[ent.Name()]; busy {
+				activeCount++
+				activeBytes += sz
+				continue
+			}
+			var modTime time.Time
+			if info, ierr := ent.Info(); ierr == nil {
+				modTime = info.ModTime()
+			}
+			evictable = append(evictable, dirStat{
+				name:    ent.Name(),
+				path:    sub,
+				modTime: modTime,
+				size:    sz,
+			})
 		}
-		return dirs, total
+		return activeCount, activeBytes, totalCount, totalBytes, evictable
 	}
-	dirs, total := measure()
-	if dirs >= mobileChatQueueMaxDirs || total+incomingBytes > mobileChatQueueMaxTotalBytes {
-		// 触及配额前先做一次过期孤儿回收再复核。
-		d.cleanMobileChatQueueUploads()
-		dirs, total = measure()
-		if dirs >= mobileChatQueueMaxDirs || total+incomingBytes > mobileChatQueueMaxTotalBytes {
+
+	activeCount, activeBytes, totalCount, totalBytes, evictable := scan()
+	if activeCount >= mobileChatQueueMaxDirs || activeBytes+incomingBytes > mobileChatQueueMaxTotalBytes {
+		return rpc.Errorf(rpc.CodeConflict, "too many queued attachments; remove unused items first")
+	}
+	if totalCount >= mobileChatQueueMaxDirs || totalBytes+incomingBytes > mobileChatQueueMaxTotalBytes {
+		slices.SortFunc(evictable, func(a, b dirStat) int {
+			if !a.modTime.Equal(b.modTime) {
+				if a.modTime.Before(b.modTime) {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.name, b.name)
+		})
+		for _, ev := range evictable {
+			if totalCount < mobileChatQueueMaxDirs && totalBytes+incomingBytes <= mobileChatQueueMaxTotalBytes {
+				break
+			}
+			_ = os.RemoveAll(ev.path)
+			totalCount--
+			totalBytes -= ev.size
+		}
+		if totalCount >= mobileChatQueueMaxDirs || totalBytes+incomingBytes > mobileChatQueueMaxTotalBytes {
 			return rpc.Errorf(rpc.CodeConflict, "too many queued attachments; remove unused items first")
 		}
 	}
@@ -1032,12 +1339,17 @@ func (d *Daemon) materializeMobileChatAttachment(srcPath, displayName string, is
 		return "", "", false, err
 	}
 	for range 8 {
-		cand := filepath.Join(root, "q_"+randomShortHex(8))
+		dirName := "q_" + randomShortHex(8)
+		cand := filepath.Join(root, dirName)
+		d.retainPendingMobileQueueDir(dirName)
 		if mkErr := os.Mkdir(cand, 0o700); mkErr == nil {
 			subDir = cand
 			break
-		} else if !errors.Is(mkErr, os.ErrExist) {
-			return "", "", false, mkErr
+		} else {
+			d.releasePendingMobileQueueDirs([]string{dirName})
+			if !errors.Is(mkErr, os.ErrExist) {
+				return "", "", false, mkErr
+			}
 		}
 	}
 	if subDir == "" {
@@ -1058,15 +1370,18 @@ func (d *Daemon) materializeMobileChatAttachment(srcPath, displayName string, is
 	}
 	outFile, err := os.OpenFile(candPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
+		d.releasePendingMobileQueueDirs([]string{subDir})
 		_ = os.RemoveAll(subDir)
 		return "", "", false, err
 	}
 	if _, err := outFile.Write(data); err != nil {
 		outFile.Close()
+		d.releasePendingMobileQueueDirs([]string{subDir})
 		_ = os.RemoveAll(subDir)
 		return "", "", false, err
 	}
 	if err := outFile.Close(); err != nil {
+		d.releasePendingMobileQueueDirs([]string{subDir})
 		_ = os.RemoveAll(subDir)
 		return "", "", false, err
 	}

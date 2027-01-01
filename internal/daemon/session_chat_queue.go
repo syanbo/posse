@@ -55,10 +55,24 @@ type sessionChatQueue struct {
 	pauseReason    string
 	pauseError     string
 	inFlight       int
+	inFlightPaths  []string
 	awaitBusyAfter time.Time
 	gen            uint64
 	seq            uint64
 	changeCh       chan struct{}
+}
+
+func collectItemAttachmentPaths(item rpc.SessionChatQueueItem) []string {
+	if len(item.Attachments) == 0 {
+		return nil
+	}
+	var out []string
+	for _, att := range item.Attachments {
+		if p := strings.TrimSpace(att.Path); p != "" {
+			out = append(out, filepath.Clean(p))
+		}
+	}
+	return out
 }
 
 func (q *sessionChatQueue) setOwner(home string, onClear func()) {
@@ -86,24 +100,39 @@ func (q *sessionChatQueue) hasAttachmentPath(path string) bool {
 			}
 		}
 	}
+	for _, p := range q.inFlightPaths {
+		if p != "" && filepath.Clean(p) == want {
+			return true
+		}
+	}
 	return false
 }
 
 func (q *sessionChatQueue) ownedUploadDirs(home string) map[string]struct{} {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	if home == "" {
 		home = q.home
 	}
-	var out map[string]struct{}
+	var candidates []string
 	for _, it := range q.items {
 		for _, att := range it.Attachments {
-			if dir, ok := isSafeOwnedMobileQueueUpload(home, att.Path); ok {
-				if out == nil {
-					out = map[string]struct{}{}
-				}
-				out[filepath.Base(dir)] = struct{}{}
+			if att.Path != "" {
+				candidates = append(candidates, att.Path)
 			}
+		}
+	}
+	if len(q.inFlightPaths) > 0 {
+		candidates = append(candidates, q.inFlightPaths...)
+	}
+	q.mu.Unlock()
+
+	var out map[string]struct{}
+	for _, p := range candidates {
+		if dir, ok := isSafeOwnedMobileQueueUpload(home, p); ok {
+			if out == nil {
+				out = map[string]struct{}{}
+			}
+			out[filepath.Base(dir)] = struct{}{}
 		}
 	}
 	return out
@@ -180,6 +209,9 @@ func (q *sessionChatQueue) finishInFlight(submittedAt time.Time) {
 	if q.inFlight > 0 {
 		q.inFlight--
 	}
+	if q.inFlight == 0 {
+		q.inFlightPaths = nil
+	}
 	if !submittedAt.IsZero() && submittedAt.After(q.awaitBusyAfter) {
 		q.awaitBusyAfter = submittedAt
 		q.gen++
@@ -219,12 +251,12 @@ func collectOwnedTempPaths(items []rpc.SessionChatQueueItem) []string {
 	return out
 }
 
-// filterUnreferencedQueuePaths 过滤掉仍被队列余项引用的路径，避免同路径多条目共享时误删仍在队内的附件。
-func filterUnreferencedQueuePaths(candidates []string, remaining []rpc.SessionChatQueueItem) []string {
+// filterUnreferencedQueuePaths 过滤掉仍被队列余项或 inFlight 投递在途引用的路径，避免同路径多条目共享时误删仍在使用的附件。
+func filterUnreferencedQueuePaths(candidates []string, remaining []rpc.SessionChatQueueItem, extraInUse ...string) []string {
 	if len(candidates) == 0 {
 		return nil
 	}
-	if len(remaining) == 0 {
+	if len(remaining) == 0 && len(extraInUse) == 0 {
 		return candidates
 	}
 	inUse := make(map[string]struct{})
@@ -233,6 +265,11 @@ func filterUnreferencedQueuePaths(candidates []string, remaining []rpc.SessionCh
 			if att.Path != "" {
 				inUse[filepath.Clean(att.Path)] = struct{}{}
 			}
+		}
+	}
+	for _, p := range extraInUse {
+		if p != "" {
+			inUse[filepath.Clean(p)] = struct{}{}
 		}
 	}
 	out := make([]string, 0, len(candidates))
@@ -258,7 +295,7 @@ func (q *sessionChatQueue) clearAndCleanup() {
 		}
 		return
 	}
-	toDelete := collectOwnedTempPaths(q.items)
+	toDelete := filterUnreferencedQueuePaths(collectOwnedTempPaths(q.items), nil, q.inFlightPaths...)
 	q.items = nil
 	q.sessionID = ""
 	q.paused = false
@@ -281,7 +318,7 @@ func (q *sessionChatQueue) closeAndCleanup() {
 	home := q.home
 	onClear := q.onClear
 	q.closed = true
-	toDelete := collectOwnedTempPaths(q.items)
+	toDelete := filterUnreferencedQueuePaths(collectOwnedTempPaths(q.items), nil, q.inFlightPaths...)
 	hadData := len(q.items) > 0 || q.paused || q.pauseReason != "" || q.pauseError != ""
 	q.items = nil
 	q.sessionID = ""
@@ -312,7 +349,7 @@ func (q *sessionChatQueue) clearIfSessionChanged(newSID string) {
 	}
 	home := q.home
 	onClear := q.onClear
-	toDelete := collectOwnedTempPaths(q.items)
+	toDelete := filterUnreferencedQueuePaths(collectOwnedTempPaths(q.items), nil, q.inFlightPaths...)
 	q.items = nil
 	q.sessionID = newSID
 	q.paused = false
@@ -492,6 +529,23 @@ func cleanupOwnedQueueFiles(home string, paths []string) {
 		if subDir, ok := isSafeOwnedMobileQueueUpload(home, p); ok {
 			_ = os.RemoveAll(subDir)
 		}
+	}
+}
+
+// touchOwnedMobileQueueUploadDirs 在排队消息成功投递到 PTY 后刷新其专有上传目录 ModTime，
+// 保证已投递附件从投递时刻起保留 24 小时，供长回合工具读取与手机聊天页回看图片。
+func touchOwnedMobileQueueUploadDirs(home string, atts []rpc.SessionChatQueueAttachment, now time.Time) {
+	if strings.TrimSpace(home) == "" || len(atts) == 0 {
+		return
+	}
+	seen := map[string]bool{}
+	for _, att := range atts {
+		subDir, ok := isSafeOwnedMobileQueueUpload(home, att.Path)
+		if !ok || seen[subDir] {
+			continue
+		}
+		seen[subDir] = true
+		_ = os.Chtimes(subDir, now, now)
 	}
 }
 
@@ -709,6 +763,7 @@ func (d *Daemon) tryAutoDequeue(s *session, expectedGen uint64) {
 		expectedSID = curSID
 	}
 	s.chatQueue.inFlight++
+	s.chatQueue.inFlightPaths = collectItemAttachmentPaths(item)
 	s.chatQueue.gen++
 	s.chatQueue.notifyLocked()
 	s.chatQueue.mu.Unlock()
@@ -738,6 +793,9 @@ func (d *Daemon) tryAutoDequeue(s *session, expectedGen uint64) {
 		if s.chatQueue.inFlight > 0 {
 			s.chatQueue.inFlight--
 		}
+		if s.chatQueue.inFlight == 0 {
+			s.chatQueue.inFlightPaths = nil
+		}
 		if !s.chatQueue.closed && stillAlive && (expectedSID == "" || liveSID == "" || liveSID == expectedSID) {
 			s.chatQueue.items = append([]rpc.SessionChatQueueItem{item}, s.chatQueue.items...)
 			s.chatQueue.paused = true
@@ -746,7 +804,7 @@ func (d *Daemon) tryAutoDequeue(s *session, expectedGen uint64) {
 			s.chatQueue.gen++
 			s.chatQueue.notifyLocked()
 		} else {
-			dropFiles = filterUnreferencedQueuePaths(collectOwnedTempPaths([]rpc.SessionChatQueueItem{item}), s.chatQueue.items)
+			dropFiles = filterUnreferencedQueuePaths(collectOwnedTempPaths([]rpc.SessionChatQueueItem{item}), s.chatQueue.items, s.chatQueue.inFlightPaths...)
 		}
 		s.chatQueue.mu.Unlock()
 		cleanupOwnedQueueFiles(d.cfg.Home, dropFiles)
@@ -797,7 +855,11 @@ func (d *Daemon) deliverChatQueueItem(ctx context.Context, s *session, item rpc.
 	if text == "" {
 		return rpc.Errorf(rpc.CodeBadRequest, "queued message is empty")
 	}
-	return d.deliverChatPayload(ctx, s, text, nil, true, checkSession)
+	if err := d.deliverChatPayload(ctx, s, text, nil, true, checkSession); err != nil {
+		return err
+	}
+	touchOwnedMobileQueueUploadDirs(d.cfg.Home, item.Attachments, mobileChatQueueNow())
+	return nil
 }
 
 func (d *Daemon) sessionChatQueueEnqueue(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1031,7 +1093,7 @@ func (d *Daemon) sessionChatQueueRemove(ctx context.Context, raw json.RawMessage
 		removedItem = &rm
 		s.chatQueue.items = slices.Delete(s.chatQueue.items, idx, idx+1)
 		if !p.SkipCleanup {
-			toDelete = filterUnreferencedQueuePaths(collectOwnedTempPaths([]rpc.SessionChatQueueItem{rm}), s.chatQueue.items)
+			toDelete = filterUnreferencedQueuePaths(collectOwnedTempPaths([]rpc.SessionChatQueueItem{rm}), s.chatQueue.items, s.chatQueue.inFlightPaths...)
 		} else {
 			for _, att := range rm.Attachments {
 				if att.Path != "" {
@@ -1057,7 +1119,7 @@ func (d *Daemon) sessionChatQueueRemove(ctx context.Context, raw json.RawMessage
 			it.Text = buildChatQueuePayload(it.RawText, it.Cites, it.Attachments, bracketed)
 		}
 		if !p.SkipCleanup && rmAtt.OwnedLocal && rmAtt.Path != "" {
-			toDelete = filterUnreferencedQueuePaths([]string{rmAtt.Path}, s.chatQueue.items)
+			toDelete = filterUnreferencedQueuePaths([]string{rmAtt.Path}, s.chatQueue.items, s.chatQueue.inFlightPaths...)
 		} else if p.SkipCleanup && rmAtt.Path != "" {
 			recallPaths = append(recallPaths, rmAtt.Path)
 		}
@@ -1148,6 +1210,7 @@ func (d *Daemon) sessionChatQueueSendNow(ctx context.Context, raw json.RawMessag
 		s.chatQueue.pauseError = ""
 	}
 	s.chatQueue.inFlight++
+	s.chatQueue.inFlightPaths = collectItemAttachmentPaths(item)
 	s.chatQueue.gen++
 	s.chatQueue.notifyLocked()
 	s.chatQueue.mu.Unlock()
@@ -1163,6 +1226,9 @@ func (d *Daemon) sessionChatQueueSendNow(ctx context.Context, raw json.RawMessag
 		if s.chatQueue.inFlight > 0 {
 			s.chatQueue.inFlight--
 		}
+		if s.chatQueue.inFlight == 0 {
+			s.chatQueue.inFlightPaths = nil
+		}
 		if !s.chatQueue.closed && stillAlive && (expectedSID == "" || liveSID == "" || liveSID == expectedSID) {
 			pos := min(idx, len(s.chatQueue.items))
 			s.chatQueue.items = slices.Insert(s.chatQueue.items, pos, item)
@@ -1172,7 +1238,7 @@ func (d *Daemon) sessionChatQueueSendNow(ctx context.Context, raw json.RawMessag
 			s.chatQueue.gen++
 			s.chatQueue.notifyLocked()
 		} else {
-			dropFiles = filterUnreferencedQueuePaths(collectOwnedTempPaths([]rpc.SessionChatQueueItem{item}), s.chatQueue.items)
+			dropFiles = filterUnreferencedQueuePaths(collectOwnedTempPaths([]rpc.SessionChatQueueItem{item}), s.chatQueue.items, s.chatQueue.inFlightPaths...)
 		}
 		s.chatQueue.mu.Unlock()
 		cleanupOwnedQueueFiles(d.cfg.Home, dropFiles)

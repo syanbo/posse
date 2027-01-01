@@ -3,8 +3,10 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -16,7 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
+
 	"posse/internal/agent"
+	"posse/internal/chatfeed"
 	"posse/internal/history"
 	"posse/internal/mobile"
 	"posse/internal/rpc"
@@ -1320,5 +1325,356 @@ func TestMobileDiscussionShowQueueTasksAndAttachmentThumbEndToEnd(t *testing.T) 
 
 	if _, err := h.Discussions(ctx, "phone-1", "discussion.show", json.RawMessage(`{"discussion":"`+disc.Key+`","limit":5}`)); err != nil {
 		t.Fatalf("h.Discussions(discussion.show): %v", err)
+	}
+}
+
+// R2-P1-1 回归：验证 Grok 同目录双文件（updates.jsonl + chat_history.jsonl）与跨布局（agent-transcripts <-> sessions）互认、
+// Grok chatfeed 流图片签名、Codex .jsonl -> .jsonl.zst 压缩翻页，以及未落盘本人规范路径放行 vs 跨会话/越界/软链逃逸拦截。
+func TestMobileTranscriptPathResolutionGrokCodexAndPending(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+	h := mobileHost{d}
+
+	dataHome := t.TempDir()
+	t.Setenv("HOME", dataHome)
+	d.cfg.HistoryRoots = &history.Roots{Home: dataHome}
+
+	// 1. Grok 同目录双文件（updates.jsonl + chat_history.jsonl）与流式图片签名。
+	const grokSID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	grokDir := filepath.Join(dataHome, ".grok", "sessions", "%2Fwork", grokSID)
+	if err := os.MkdirAll(grokDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shotPath := filepath.Join(t.TempDir(), "grok-shot.png")
+	pngBytes := makeTestPNGBytes(t, 48, 32)
+	if err := os.WriteFile(shotPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chatHistoryPath := filepath.Join(grokDir, "chat_history.jsonl")
+	updatesPath := filepath.Join(grokDir, "updates.jsonl")
+	grokUserText := "<image_files>\n1. " + shotPath + "\n</image_files>\n<user_query>look at this</user_query>"
+	grokUserJSON, _ := json.Marshal(grokUserText)
+	if err := os.WriteFile(chatHistoryPath, []byte(`{"role":"user","content":`+string(grokUserJSON)+`}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	updatesBody := strings.Join([]string{
+		`{"timestamp":1790000100,"params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":` + string(grokUserJSON) + `},"_meta":{"promptIndex":1}}}}`,
+		`{"timestamp":1790000110,"params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"got it"}}}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(updatesPath, []byte(updatesBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resolvedGrok, ok := h.ResolveChatTranscriptPath(ctx, "grok", grokSID, updatesPath)
+	if !ok || resolvedGrok != filepath.Clean(updatesPath) {
+		t.Fatalf("ResolveChatTranscriptPath(grok updates.jsonl) = (%q, %v), want (%q, true)", resolvedGrok, ok, updatesPath)
+	}
+	pageGrok, err := history.ReadChatTailBudget("grok", grokSID, resolvedGrok, 20, 0, history.ChatPageBudget{})
+	if err != nil || len(pageGrok.Messages) != 2 {
+		t.Fatalf("ReadChatTailBudget(grok updates.jsonl) = (%d msgs, %v)", len(pageGrok.Messages), err)
+	}
+	h.SignChatMessages("grok", grokSID, resolvedGrok, pageGrok.Messages)
+	var grokImgRef string
+	for _, m := range pageGrok.Messages {
+		for _, b := range m.Blocks {
+			if b.Type == "image-ref" {
+				grokImgRef = b.ImageRef
+				if filepath.IsAbs(b.Path) {
+					t.Fatalf("SignChatMessages leaked host path in grok block: %+v", b)
+				}
+			}
+		}
+	}
+	if grokImgRef == "" {
+		t.Fatalf("expected non-empty ImageRef for grok updates.jsonl readSession, got %+v", pageGrok.Messages)
+	}
+	if imgRes, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+grokImgRef+`","agent":"grok","sessionId":"`+grokSID+`"}`)); err != nil || imgRes.Width != 48 || imgRes.Height != 32 {
+		t.Fatalf("SessionChatImage(grok) = (%+v, %v)", imgRes, err)
+	}
+
+	// 验证 chatfeed.Follower 切换到 updates.jsonl 后调用 SignChatMessages 同样成功签发 ImageRef。
+	follower := chatfeed.New(chatfeed.Config{Agent: "grok", SessionID: grokSID, Limit: 20})
+	tickRes := follower.Tick()
+	if tickRes.Kind != chatfeed.KindSnapshot || filepath.Base(follower.Path()) != "updates.jsonl" {
+		t.Fatalf("expected chatfeed follower to snapshot updates.jsonl, got kind=%v path=%q", tickRes.Kind, follower.Path())
+	}
+	h.SignChatMessages("grok", grokSID, follower.Path(), tickRes.Messages)
+	var streamImgRef string
+	for _, m := range tickRes.Messages {
+		for _, b := range m.Blocks {
+			if b.Type == "image-ref" {
+				streamImgRef = b.ImageRef
+			}
+		}
+	}
+	if streamImgRef == "" {
+		t.Fatalf("expected non-empty ImageRef in grok chatStream tick, got %+v", tickRes.Messages)
+	}
+
+	// 验证 Grok 跨布局互认：agent-transcripts/<sid>/<sid>.jsonl 与 sessions/*/<sid>/{updates,chat_history}.jsonl 互认，他会话拒绝。
+	grokAgentTr := filepath.Join(dataHome, ".grok", "agent-host", "projects", "p1", "agent-transcripts", grokSID, grokSID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(grokAgentTr), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(grokAgentTr, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := h.ResolveChatTranscriptPath(ctx, "grok", grokSID, updatesPath); !ok || got != filepath.Clean(updatesPath) {
+		t.Fatalf("cross-layout grok updates.jsonl = (%q, %v), want (%q, true)", got, ok, updatesPath)
+	}
+	if got, ok := h.ResolveChatTranscriptPath(ctx, "grok", grokSID, chatHistoryPath); !ok || got != filepath.Clean(chatHistoryPath) {
+		t.Fatalf("cross-layout grok chat_history.jsonl = (%q, %v), want (%q, true)", got, ok, chatHistoryPath)
+	}
+	if got, ok := h.ResolveChatTranscriptPath(ctx, "grok", grokSID, grokAgentTr); !ok || got != filepath.Clean(grokAgentTr) {
+		t.Fatalf("cross-layout grok agent-transcripts = (%q, %v), want (%q, true)", got, ok, grokAgentTr)
+	}
+	otherGrok := filepath.Join(dataHome, ".grok", "sessions", "%2Fwork", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "updates.jsonl")
+	if _, ok := h.ResolveChatTranscriptPath(ctx, "grok", grokSID, otherGrok); ok {
+		t.Fatal("ResolveChatTranscriptPath must reject another grok session's updates.jsonl")
+	}
+
+	// 2. Codex .jsonl -> .jsonl.zst 压缩切换互认与翻页读取。
+	const codexSID = "33333333-4444-4555-8666-777777777777"
+	codexDir := filepath.Join(dataHome, ".codex", "sessions", "2027", "01", "01")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleCodexJSONL := filepath.Join(codexDir, "rollout-2027-01-01T00-00-00-"+codexSID+".jsonl")
+	codexZstPath := staleCodexJSONL + ".zst"
+	codexRaw := strings.Join([]string{
+		`{"type":"session_meta","payload":{"id":"` + codexSID + `"}}`,
+		`{"timestamp":"2027-01-01T00:00:01Z","type":"response_item","payload":{"type":"message","id":"m1","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + base64.StdEncoding.EncodeToString(pngBytes) + `"},{"type":"input_text","text":"page one"}]}}`,
+		`{"timestamp":"2027-01-01T00:00:02Z","type":"response_item","payload":{"type":"message","id":"m2","role":"assistant","content":[{"type":"output_text","text":"reply one"}]}}`,
+	}, "\n") + "\n"
+	var zstBuf bytes.Buffer
+	enc, err := zstd.NewWriter(&zstBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enc.Write([]byte(codexRaw)); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codexZstPath, zstBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resolvedCodex, ok := h.ResolveChatTranscriptPath(ctx, "codex", codexSID, staleCodexJSONL)
+	if !ok || !sameTranscriptPath(resolvedCodex, codexZstPath) {
+		t.Fatalf("ResolveChatTranscriptPath(codex stale .jsonl -> .jsonl.zst) = (%q, %v), want (%q, true)", resolvedCodex, ok, codexZstPath)
+	}
+	codexPage, err := history.ReadChatTailBudget("codex", codexSID, resolvedCodex, 1, 0, history.ChatPageBudget{})
+	if err != nil || len(codexPage.Messages) != 1 || !codexPage.HasMore {
+		t.Fatalf("ReadChatTailBudget(codex .zst tail) = (%+v, %v)", codexPage, err)
+	}
+	codexOlder, err := history.ReadChatTailBudget("codex", codexSID, resolvedCodex, 10, codexPage.BeforeOffset, history.ChatPageBudget{})
+	if err != nil || len(codexOlder.Messages) != 1 {
+		t.Fatalf("ReadChatTailBudget(codex .zst older page) = (%+v, %v)", codexOlder, err)
+	}
+	h.SignChatMessages("codex", codexSID, resolvedCodex, codexOlder.Messages)
+	var codexImgRef string
+	for _, b := range codexOlder.Messages[0].Blocks {
+		if b.Type == "image-ref" {
+			codexImgRef = b.ImageRef
+		}
+	}
+	if codexImgRef == "" {
+		t.Fatalf("expected embedded ImageRef from codex .jsonl.zst page, got %+v", codexOlder.Messages[0].Blocks)
+	}
+	otherCodex := filepath.Join(codexDir, "rollout-2027-01-01T00-00-00-99999999-4444-4555-8666-777777777777.jsonl")
+	if _, ok := h.ResolveChatTranscriptPath(ctx, "codex", codexSID, otherCodex); ok {
+		t.Fatal("ResolveChatTranscriptPath must reject another codex session")
+	}
+
+	// 3. 文件未落盘（authPath == ""）：本人规范路径放行返回 ("", true)，他会话/越界/软链逃逸拒绝返回 ("", false)。
+	const pendingSID = "pending-sid-001"
+	ownPending := filepath.Join(dataHome, ".claude", "projects", "demo-proj", pendingSID+".jsonl")
+	if got, ok := h.ResolveChatTranscriptPath(ctx, "claude", pendingSID, ownPending); !ok || got != "" {
+		t.Fatalf("ResolveChatTranscriptPath(uncreated own canonical claude path) = (%q, %v), want (\"\", true)", got, ok)
+	}
+	otherPending := filepath.Join(dataHome, ".claude", "projects", "demo-proj", "other-sid-002.jsonl")
+	if _, ok := h.ResolveChatTranscriptPath(ctx, "claude", pendingSID, otherPending); ok {
+		t.Fatal("ResolveChatTranscriptPath must reject uncreated other session path")
+	}
+	if _, ok := h.ResolveChatTranscriptPath(ctx, "claude", pendingSID, "/etc/passwd"); ok {
+		t.Fatal("ResolveChatTranscriptPath must reject out-of-bounds path")
+	}
+	evilProj := filepath.Join(dataHome, ".claude", "projects", "evil-link")
+	if err := os.MkdirAll(filepath.Dir(evilProj), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, evilProj); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.ResolveChatTranscriptPath(ctx, "claude", pendingSID, filepath.Join(evilProj, pendingSID+".jsonl")); ok {
+		t.Fatal("ResolveChatTranscriptPath must reject symlink escaping agentDataHome")
+	}
+}
+
+// R2-P1-2 回归：验证排队超 6 分钟进入 inFlight 期间清理不误删、投递成功刷新 ModTime 保留 24h、
+// 已投递 64 目录后空队列继续入队按最旧优先驱逐不报配额满，以及 64 活跃目录仍触发硬配额拦截。
+func TestMobileChatQueueInFlightProtectionDeliveryRetentionAndQuotaEviction(t *testing.T) {
+	d, w := newTestDaemon(t)
+	ctx := context.Background()
+	h := mobileHost{d}
+
+	s, err := d.startTerminal(w, []string{"/bin/sh", "-c", `printf '\033[?2004hREADY\n'; cat`}, "claude", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitScreen(t, s, "READY")
+	s.SetAgent(term.AgentState{Status: agent.StatusWorking, SessionID: "sid-r2p12"})
+
+	baseNow := time.Now().Truncate(time.Second)
+	curNow := baseNow
+	origNow := mobileChatQueueNow
+	t.Cleanup(func() { mobileChatQueueNow = origNow })
+	mobileChatQueueNow = func() time.Time { return curNow }
+
+	uploadOne := func(name string, payload []byte) string {
+		bRes, err := h.SessionChatQueueRPC(ctx, "phone-r2", "session.chat.upload.begin", json.RawMessage(fmt.Sprintf(`{"name":%q,"size":%d}`, name, len(payload))))
+		if err != nil {
+			t.Fatalf("upload.begin(%s): %v", name, err)
+		}
+		staged := bRes.(map[string]any)["staged"].(string)
+		chunkRaw, _ := json.Marshal(map[string]any{"staged": staged, "offset": 0, "content": payload})
+		if _, err := h.SessionChatQueueRPC(ctx, "phone-r2", "session.chat.upload.chunk", chunkRaw); err != nil {
+			t.Fatalf("upload.chunk(%s): %v", name, err)
+		}
+		if _, err := h.SessionChatQueueRPC(ctx, "phone-r2", "session.chat.upload.commit", json.RawMessage(`{"staged":"`+staged+`"}`)); err != nil {
+			t.Fatalf("upload.commit(%s): %v", name, err)
+		}
+		return staged
+	}
+
+	// 1. 入队后模拟排队满 6 分钟并进入 inFlight 出队在途：触发清理绝不删除该目录。
+	staged1 := uploadOne("long-wait.txt", []byte("keep me alive while inFlight"))
+	enqRes, err := h.SessionChatQueueRPC(ctx, "phone-r2", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+s.ID+`","rawText":"deliver later","attachments":[{"staged":"`+staged1+`","name":"long-wait.txt","isImage":false}]}`,
+	))
+	if err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	itemID := enqRes.(mobile.ChatQueueResult).ItemID
+
+	s.chatQueue.mu.Lock()
+	popped := cloneQueueItem(s.chatQueue.items[0])
+	diskPath := popped.Attachments[0].Path
+	subDir := filepath.Dir(diskPath)
+	s.chatQueue.items = nil
+	s.chatQueue.inFlight = 1
+	s.chatQueue.inFlightPaths = collectItemAttachmentPaths(popped)
+	s.chatQueue.mu.Unlock()
+
+	oldMod := baseNow.Add(-10 * time.Minute)
+	if err := os.Chtimes(subDir, oldMod, oldMod); err != nil {
+		t.Fatal(err)
+	}
+	curNow = baseNow.Add(6 * time.Minute)
+	d.cleanMobileChatQueueUploads()
+	if _, err := os.Stat(diskPath); err != nil {
+		t.Fatalf("inFlight queued attachment was prematurely deleted after 6m: %v", err)
+	}
+	if !s.chatQueue.hasAttachmentPath(diskPath) {
+		t.Fatal("hasAttachmentPath must return true while attachment is inFlight")
+	}
+	if dirs := s.chatQueue.ownedUploadDirs(d.cfg.Home); len(dirs) != 1 {
+		t.Fatalf("ownedUploadDirs must include inFlight dir, got %+v", dirs)
+	}
+
+	// 2. 放回队列并切到 idle 后经 sendNow 投递：验证 deliverChatQueueItem 刷新 ModTime 为当前时间并保留满 24h。
+	s.chatQueue.mu.Lock()
+	s.chatQueue.items = []rpc.SessionChatQueueItem{popped}
+	s.chatQueue.inFlight = 0
+	s.chatQueue.inFlightPaths = nil
+	s.chatQueue.mu.Unlock()
+	s.SetAgent(term.AgentState{Status: agent.StatusIdle, SessionID: "sid-r2p12"})
+
+	backdated := baseNow.Add(-25 * time.Hour)
+	if err := os.Chtimes(subDir, backdated, backdated); err != nil {
+		t.Fatal(err)
+	}
+	deliverAt := baseNow.Add(30 * time.Hour)
+	curNow = deliverAt
+	if _, err := h.SessionChatQueueRPC(ctx, "phone-r2", "session.chat.queue.sendNow", json.RawMessage(`{"terminal":"`+s.ID+`","itemId":"`+itemID+`"}`)); err != nil {
+		t.Fatalf("sendNow: %v", err)
+	}
+	fi, err := os.Stat(subDir)
+	if err != nil {
+		t.Fatalf("delivered subDir missing right after sendNow: %v", err)
+	}
+	if diff := fi.ModTime().Sub(deliverAt); diff < -2*time.Second || diff > 2*time.Second {
+		t.Fatalf("expected delivered subDir ModTime refreshed to %v, got %v", deliverAt, fi.ModTime())
+	}
+	// 投递后 23 小时仍在 24h 保留期内，不得删除。
+	curNow = deliverAt.Add(23 * time.Hour)
+	d.cleanMobileChatQueueUploads()
+	if _, err := os.Stat(diskPath); err != nil {
+		t.Fatalf("delivered attachment deleted before 24h retention window: %v", err)
+	}
+	// 投递后超过 24 小时，自动清理。
+	curNow = deliverAt.Add(25 * time.Hour)
+	d.cleanMobileChatQueueUploads()
+	if _, err := os.Stat(subDir); !os.IsNotExist(err) {
+		t.Fatalf("delivered attachment should be cleaned after 24h retention, stat err=%v", err)
+	}
+
+	// 3. 已投递 64 个目录但队列为空：继续入队自动按 ModTime 最旧优先驱逐旧已投递目录，而非误报配额已满。
+	s.SetAgent(term.AgentState{Status: agent.StatusWorking, SessionID: "sid-r2p12"})
+	root := filepath.Join(d.cfg.Home, mobileChatQueueUploadDir)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	curNow = baseNow.Add(60 * time.Hour)
+	var deliveredDirs []string
+	for i := range mobileChatQueueMaxDirs {
+		dir := filepath.Join(root, fmt.Sprintf("q_%016x", i))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		fpath := filepath.Join(dir, "old.txt")
+		if err := os.WriteFile(fpath, []byte("delivered"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mt := curNow.Add(-time.Duration(mobileChatQueueMaxDirs-i) * time.Minute)
+		if err := os.Chtimes(dir, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+		deliveredDirs = append(deliveredDirs, dir)
+	}
+
+	staged2 := uploadOne("fresh.txt", []byte("new payload"))
+	if _, err := h.SessionChatQueueRPC(ctx, "phone-r2", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+s.ID+`","rawText":"after 64 delivered","attachments":[{"staged":"`+staged2+`","name":"fresh.txt","isImage":false}]}`,
+	)); err != nil {
+		t.Fatalf("enqueue with 64 delivered dirs should evict oldest delivered dir, got err: %v", err)
+	}
+	if _, err := os.Stat(deliveredDirs[0]); !os.IsNotExist(err) {
+		t.Fatalf("oldest delivered dir %s should have been evicted, stat err=%v", deliveredDirs[0], err)
+	}
+	if _, err := os.Stat(deliveredDirs[len(deliveredDirs)-1]); err != nil {
+		t.Fatalf("newest delivered dir should remain preserved, err=%v", err)
+	}
+
+	// 4. 若 64 个目录均为活跃受保护目录（例如有效召回租约 + 在队），则必须硬拦截返回 conflict 且不驱逐活跃目录。
+	var activePaths []string
+	for i := 1; i < len(deliveredDirs); i++ {
+		activePaths = append(activePaths, filepath.Join(deliveredDirs[i], "old.txt"))
+	}
+	d.registerMobileQueueRecallLeases(s.ID, "sid-r2p12", activePaths)
+	// 此时 63 个有效召回租约 + 1 个在队条目 = 64 个活跃目录，再次入队必须触发硬配额冲突。
+	staged3 := uploadOne("over-active.txt", []byte("over active quota"))
+	_, err = h.SessionChatQueueRPC(ctx, "phone-r2", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+s.ID+`","rawText":"should fail active quota","attachments":[{"staged":"`+staged3+`","name":"over-active.txt","isImage":false}]}`,
+	))
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != rpc.CodeConflict {
+		t.Fatalf("enqueue over 64 active dirs = %v, want conflict", err)
+	}
+	if _, statErr := os.Stat(deliveredDirs[1]); statErr != nil {
+		t.Fatalf("active recalled dir must not be evicted on quota rejection: %v", statErr)
 	}
 }

@@ -115,7 +115,7 @@ func (c *conn) subscribeNativeChat(id string, p json.RawMessage) error {
 		}
 		a.SessionID = strings.TrimSpace(a.SessionID)
 		a.Terminal = strings.TrimSpace(a.Terminal)
-		if resolver, ok := c.srv.host.(SessionChatTranscriptResolver); ok && a.SessionID != "" {
+		if resolver, ok := c.srv.host.(SessionChatTranscriptResolver); ok && (a.SessionID != "" || strings.TrimSpace(a.TranscriptPath) != "") {
 			ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 			resolved, valid := resolver.ResolveChatTranscriptPath(ctx, a.Agent, a.SessionID, strings.TrimSpace(a.TranscriptPath))
 			cancel()
