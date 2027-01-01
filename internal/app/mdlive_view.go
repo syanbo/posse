@@ -1602,23 +1602,44 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 			minW[ci] = max(minW[ci], cellPad)
 		}
 	}
-	var sumMin, sumMax float32 = 2, 2 // 外框余量，与 mdView.table 一致
+	var sumMin, sumMax float32
 	for ci := range cols {
 		sumMin += minW[ci]
 		sumMax += maxW[ci]
 	}
+	innerAvail := max(availW-2*hairline, 0)
 	colW := make([]float32, cols)
 	wide := false
 	switch {
-	case availW > 0 && sumMax <= availW:
-		copy(colW, maxW)
-	case availW > 0 && sumMin <= availW && sumMax > sumMin:
+	case innerAvail > 0 && sumMax <= innerAvail && sumMax > 0:
+		// 与 mdView.tableWith 保持一致：宽度富足时按自然宽等比铺满容器，末列吸收取整余差。
+		var used float32
 		for ci := range cols {
-			colW[ci] = minW[ci] + (availW-sumMin)*(maxW[ci]-minW[ci])/(sumMax-sumMin)
+			if ci == cols-1 {
+				colW[ci] = max(maxW[ci], innerAvail-used)
+			} else {
+				w := float32(math.Floor(float64(innerAvail * maxW[ci] / sumMax)))
+				w = max(w, maxW[ci])
+				colW[ci] = w
+				used += w
+			}
+		}
+	case innerAvail > 0 && sumMin <= innerAvail:
+		var used float32
+		span := max(sumMax-sumMin, 1)
+		for ci := range cols {
+			if ci == cols-1 {
+				colW[ci] = max(minW[ci], innerAvail-used)
+			} else {
+				w := float32(math.Floor(float64(minW[ci] + (innerAvail-sumMin)*(maxW[ci]-minW[ci])/span)))
+				w = max(w, minW[ci])
+				colW[ci] = w
+				used += w
+			}
 		}
 	default:
-		// 宽表格与 mdView.table 保持同一列宽策略（每列保底 minW、封顶 360），绝不压碎单词，溢出部分横向滚动。
-		wide = availW > 0
+		// 宽表格与 mdView.tableWith 保持同一列宽策略（每列保底 minW、封顶 360），绝不压碎单词，溢出部分横向滚动。
+		wide = innerAvail > 0
 		for ci := range cols {
 			colW[ci] = max(minW[ci], min(maxW[ci], 360))
 		}
@@ -1626,16 +1647,13 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 	totalW := float32(2 * hairline)
 	for ci := range cols {
 		totalW += colW[ci]
-		if ci+1 < cols {
-			totalW += hairline
-		}
 	}
 	if availW > 0 && !wide {
 		totalW = min(totalW, availW)
 	}
 	cells := make([][]*mdLiveText, len(b.rows))
 	rowH := make([]float32, len(b.rows))
-	totalH := float32(2 * hairline) // 上下外框边线，与 mdView.table 的 Grid.BorderWidth(hairline) 一致
+	totalH := float32(2 * hairline) // 上下外框边线，与 mdView.tableWith 的 wrap.BorderWidth(hairline) 一致
 	for ri, row := range b.rows {
 		cells[ri] = make([]*mdLiveText, cols)
 		maxH := mt.size * 1.5
@@ -1646,7 +1664,8 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 			}
 			spans := liveCellSpans(t, cell, ri == 0, mt)
 			cellPadX := min(padX, colW[ci]/4)
-			tl := shapeMDLiveRichText(spans, baseAttr, max(colW[ci]-2*cellPadX, 8))
+			rightEdge := cellEdge(ci < cols-1)
+			tl := shapeMDLiveRichText(spans, baseAttr, max(colW[ci]-2*cellPadX-rightEdge, 8))
 			cells[ri][ci] = tl
 			maxH = max(maxH, tl.h)
 		}
@@ -1682,7 +1701,7 @@ func liveCellSpans(t *ui.Theme, cell []mdInline, header bool, mt mdLiveMetrics) 
 	}
 	out := make([]ui.Span, 0, len(cell))
 	for _, in := range cell {
-		attrs := []s.Attr{s.FontSize(mt.size)}
+		attrs := []s.Attr{s.FontSize(mt.size), s.FontFeatures("tnum")}
 		if header || in.style&mdBold != 0 {
 			attrs = append(attrs, s.FontWeight(s.Weight(fwBold)))
 		}
@@ -1706,15 +1725,15 @@ func liveCellSpans(t *ui.Theme, cell []mdInline, header bool, mt mdLiveMetrics) 
 
 func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *mdBlock, scrollX *float32, t *ui.Theme, p palette) float32 {
 	viewW := min(tl.totalW, box.W)
-	tableH := tl.totalH - tl.scrollBarH
 	maxScroll := max(tl.totalW-viewW, 0)
 	sx := float32(0)
 	if scrollX != nil {
 		sx = min(max(*scrollX, 0), maxScroll)
 		*scrollX = sx
 	}
-	viewRect := ui.Rect{X: box.X, Y: box.Y, W: viewW, H: tableH}
-	painter.Clip(viewRect, 0, func() {
+	// 外框与 mdView.tableWith 一致：包含底部横向滚动条留白（tl.scrollBarH）并带 rControl 圆角。
+	viewRect := ui.Rect{X: box.X, Y: box.Y, W: viewW, H: tl.totalH}
+	painter.Clip(viewRect, rControl, func() {
 		y := viewRect.Y + hairline
 		for ri := range tl.cells {
 			h := tl.rowH[ri]
@@ -1722,12 +1741,15 @@ func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *m
 			if ri+1 < len(tl.cells) {
 				contentH -= hairline
 			}
-			if stripe(ri, true) {
-				painter.Fill(ui.Rect{X: viewRect.X, Y: y, W: viewRect.W, H: contentH}, codeBackground(t), 0)
+			// 与 mdView.cells 对齐：表头行铺独立柔和底色 p.tableHead，表体保持纯净无斑马纹。
+			if ri == 0 {
+				painter.Fill(ui.Rect{X: viewRect.X, Y: y, W: viewRect.W, H: contentH}, p.tableHead, 0)
 			}
 			x := viewRect.X + hairline - sx
 			for ci := 0; ci < tl.cols; ci++ {
 				w := tl.colW[ci]
+				rightEdge := cellEdge(ci < tl.cols-1)
+				innerW := w - rightEdge
 				cellLayout := tl.cells[ri][ci]
 				if cellLayout != nil {
 					sw := cellLayout.w
@@ -1736,34 +1758,32 @@ func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *m
 					if ci < len(b.align) {
 						switch b.align[ci] {
 						case s.Center:
-							tx = x + max((w-sw)/2, cellPad)
+							tx = x + max((innerW-sw)/2, cellPad)
 						case s.End:
-							tx = x + max(w-cellPad-sw, cellPad)
+							tx = x + max(innerW-cellPad-sw, cellPad)
 						}
 					}
 					cellLayout.paint(painter, tx, y+tl.padY, t.Text)
 				}
 				if ci+1 < tl.cols {
-					painter.Line(x+w, y, x+w, y+contentH, hairline, p.line)
-					x += w + hairline
-				} else {
-					x += w
+					painter.Line(x+innerW, y, x+innerW, y+contentH, hairline, p.line)
 				}
+				x += w
 			}
 			if ri+1 < len(tl.cells) {
 				painter.Line(viewRect.X, y+contentH, viewRect.X+viewRect.W, y+contentH, hairline, p.line)
 			}
 			y += h
 		}
+		if maxScroll > 0 && tl.scrollBarH > 0 {
+			const barH float32 = 4
+			barY := viewRect.Y + viewRect.H - hairline - tl.scrollBarH + (tl.scrollBarH-barH)/2
+			thumbW := max(viewW*viewW/tl.totalW, 24)
+			thumbX := viewRect.X + hairline + (viewW-2*hairline-thumbW)*(sx/maxScroll)
+			painter.Fill(ui.Rect{X: thumbX, Y: barY, W: thumbW, H: barH}, p.faint, barH/2)
+		}
 	})
-	painter.Border(viewRect, p.line, hairline, 0)
-	if maxScroll > 0 && tl.scrollBarH > 0 {
-		const barH float32 = 4
-		barY := viewRect.Y + viewRect.H + (tl.scrollBarH-barH)/2
-		thumbW := max(viewW*viewW/tl.totalW, 24)
-		thumbX := viewRect.X + (viewW-thumbW)*(sx/maxScroll)
-		painter.Fill(ui.Rect{X: thumbX, Y: barY, W: thumbW, H: barH}, p.faint, barH/2)
-	}
+	painter.Border(viewRect, p.line, hairline, rControl)
 	return maxScroll
 }
 
