@@ -34,6 +34,12 @@
 | [017](./017-mobile-late-rootstate-coldstart-splash-freeze.md) | 移动端 late 字段懒求值导致冷启动永久卡死在闪屏页 | P0 | 2026-12-26 | `mobile/lib` | `splash_assets_test.dart` |
 | [018](./018-readonly-cd-uniq-plugin-symlink-and-terminal-rpc-escapes.md) | 只读命令 uniq/cd 绕过、插件软链逃逸与终端越权门禁漏网 | P0 | 2026-12-26 | `internal/agent`, `internal/plugin`, `internal/daemon` | `readonly_test.go`, `plugin_test.go`, `permission_rpc_test.go` |
 | [019](./019-bracketed-paste-raw-0x9b-utf8-corruption.md) | 括号粘贴按裸字节剥离 0x9B 破坏合法 UTF-8 中文导致消息截断与卡死 | P0 | 2026-12-27 | `internal/agent`, `internal/nativechat`, `internal/daemon` | `send_test.go`, `reply_test.go`, `deliver_confirm_test.go` |
+| [020](./020-iosrunner-keepalive-rawconn-read-deadlock.md) | iOS Runner Keep-Alive 写前探活调 RawConn.Read 与 readLoop 竞争 readLock 死锁 | P0 | 2026-12-31 | `plugins/ios/internal/iosrunner` | `TestPeekableConnKeepAliveIdleWithConcurrentReadLoopDoesNotDeadlock` |
+| [021](./021-lark-task-agent-external-comment-escalation-and-hijack.md) | 飞书任务智能体外部评论提权、代答挂起提问与热 worker 复用逃逸 | P0 | 2026-12-30 | `internal/lark`, `internal/daemon`, `internal/store` | `lark_task_agent_test.go`, `task_agent_test.go` |
+| [022](./022-device-plugin-hold-spoofing-canvas-bypass-and-password-ocr-leak.md) | 设备插件人工接管 ID 伪造、终端画布越权与密码框残缺无障碍树 OCR 泄露 | P0 | 2026-12-30 | `internal/daemon`, `plugins/{android,ios}` | `plugins_test.go`, `cli_test.go` |
+| [023](./023-mygo-long-lived-window-memory-retention.md) | MyGo 编辑器历史副本、样式表、富文本节点与终端缓存长驻内存滞留 | P1 | 2026-12-29 | `third_party/mygo` | `posse_buffer_mem_test.go`, `posse_mem_reclaim_test.go`, `posse_mem_test.go` |
+| [024](./024-mobile-posselink-wake-completer-hang-and-resuming-lockout.md) | 移动端 PosseLink.wake 旧连接断开、替换或关闭时永久挂起与 resuming 锁死 | P1 | 2026-12-30 | `mobile/lib/protocol` | `link_wake_test.dart` |
+| [025](./025-idle-statusbar-memory-poll-metal-trim-oscillation.md) | 空闲态状态栏内存轮询触发 Metal trim 自激重绘导致 78MB 显存震荡 | P1 | 2026-12-25 | `internal/app` | `memory_test.go` |
 
 ## 新篇模板
 

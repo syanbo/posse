@@ -1,0 +1,3 @@
+# 已核实为误报的提交短 SHA，供 scripts/postmortem-candidates.sh 静音跳过。
+626001d7 # 命中 oom 实为 room 静态分析告警清理
+30906429 # 命中 安全 实为移动端底部安全区布局

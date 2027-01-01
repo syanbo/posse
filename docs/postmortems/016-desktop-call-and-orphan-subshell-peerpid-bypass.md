@@ -1,6 +1,6 @@
 # 016: 托管终端借 desktop.call 抹除 PeerPID 与后台孤儿进程脱离父链绕过门禁
 
-日期：2026-12-26 · 级别：P0 · 模块：`internal/daemon`, `internal/procmem` · 修复：`b2a67874`
+日期：2026-12-26 · 级别：P0 · 模块：`internal/daemon`, `internal/procmem` · 修复：`5a41bbb2`
 
 ## 现象
 
