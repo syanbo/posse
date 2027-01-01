@@ -68,9 +68,9 @@ func previewApp(t testing.TB) *app {
 			Terminals: []terminalInfo{{ID: "t4", Agent: "claude", Running: true, AgentState: state("idle")}}},
 		{ID: "w4", ProjectID: "p4", Name: "main", Kind: "main", Project: "Server", Label: "Server/main", Path: "/Users/x/Server"},
 		{ID: "w5", ProjectID: "p5", Name: "main", Kind: "main", Project: "Skill", Label: "Skill/main", Branch: "main", Path: "/Users/x/Skill"},
-		{ID: "w6", ProjectID: "p5", Name: "feat-login", Kind: "worktree", Project: "Skill", Label: "Skill/feat-login", Branch: "feat-login", Path: "/Users/x/.posse/worktrees/Skill/feat-login",
+		{ID: "w6", ProjectID: "p5", Name: "feat-login", Kind: "worktree", Project: "Skill", Label: "Skill/feat-login", Branch: "feat-login", Path: "/Users/x/posse-worktrees/Skill/feat-login",
 			Terminals: []terminalInfo{{ID: "t5", Agent: "codex", Running: true, AgentState: state("working")}}},
-		{ID: "w9", ProjectID: "p5", Name: "ios-crash", Kind: "worktree", Project: "Skill", Label: "Skill/ios-crash", Branch: "hotfix/ios-crash-212", Path: "/Users/x/.posse/worktrees/Skill/ios-crash"},
+		{ID: "w9", ProjectID: "p5", Name: "ios-crash", Kind: "worktree", Project: "Skill", Label: "Skill/ios-crash", Branch: "hotfix/ios-crash-212", Path: "/Users/x/posse-worktrees/Skill/ios-crash"},
 		{ID: "w7", ProjectID: "p6", Name: "app", Kind: "main", Project: "Works", Label: "Works/app", Path: "/Users/x/Works"},
 		{ID: "w8", ProjectID: "p6", Name: "web", Kind: "folder", Project: "Works", Label: "Works/web", Path: "/Users/x/Works"},
 	}
@@ -699,7 +699,7 @@ func TestPreview(t *testing.T) {
 		// 派到同一项目别的工作区的 worker 不画影子行，从派发方沿项目图标那一列直接连到它真正那一行；派到别的项目的照旧是影子行
 		a = previewApp(t)
 		a.workspaces = slices.Insert(a.workspaces, 1, workspace{ID: "w10", ProjectID: "p1", Name: "desk-password", Kind: "worktree", Project: "Apps",
-			Label: "Apps/desk-password", Branch: "desk-password", Path: "/Users/x/.posse/worktrees/Apps/desk-password",
+			Label: "Apps/desk-password", Branch: "desk-password", Path: "/Users/x/posse-worktrees/Apps/desk-password",
 			Terminals: []terminalInfo{{ID: "t12", Agent: "claude", Name: "看桌面解锁", Running: true, AgentState: state("working")}}})
 		a.tasks = append(a.tasks, taskInfo{ID: "k8", Title: "看桌面解锁", Worker: "t12", Status: "running", Coordinator: "t1"})
 		a.tasks[1].Coordinator = "t1"

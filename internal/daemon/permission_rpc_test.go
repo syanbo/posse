@@ -592,10 +592,14 @@ func TestPermissionParseUsesWorkspaceNotDaemonPosseCWD(t *testing.T) {
 		t.Fatal("non-dangerous go test pipeline should not be marked roundDangerous when daemon cwd is ~/.posse")
 	}
 
-	// Posse 托管 worktrees 目录下的普通代码文件写入不被误判为敏感点目录写入，但 .git/hooks 与软链逃逸仍拦截
-	wt := filepath.Join(posseHome, "worktrees", "proj", "feat")
-	if err := os.MkdirAll(wt, 0o755); err != nil {
-		t.Fatal(err)
+	// ~/posse-worktrees 目录下的普通代码文件写入不被误判为敏感点目录写入，
+	// 但 .git/hooks、软链逃逸以及历史 ~/.posse/worktrees 写入均必须拦截
+	wt := filepath.Join(home, "posse-worktrees", "proj", "feat")
+	legacyWT := filepath.Join(posseHome, "worktrees", "proj", "feat")
+	for _, dir := range []string{wt, legacyWT} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	zshrc := filepath.Join(home, ".zshrc")
 	if err := os.WriteFile(zshrc, []byte("# rc\n"), 0o600); err != nil {
@@ -606,16 +610,19 @@ func TestPermissionParseUsesWorkspaceNotDaemonPosseCWD(t *testing.T) {
 		t.Fatal(err)
 	}
 	if isSensitiveWriteTarget(filepath.Join(wt, "main.go"), wt, roots) {
-		t.Fatal("normal code file inside ~/.posse/worktrees should not be treated as sensitive write target")
+		t.Fatal("normal code file inside ~/posse-worktrees should not be treated as sensitive write target")
+	}
+	if !isSensitiveWriteTarget(filepath.Join(legacyWT, "main.go"), legacyWT, roots) {
+		t.Fatal("legacy ~/.posse/worktrees must be blocked as sensitive dot-directory write target")
 	}
 	if !isSensitiveWriteTarget(filepath.Join(wt, ".git", "hooks", "pre-commit"), wt, roots) {
-		t.Fatal(".git/hooks inside ~/.posse/worktrees must remain blocked")
+		t.Fatal(".git/hooks inside ~/posse-worktrees must remain blocked")
 	}
 	if !isSensitiveWriteTarget(filepath.Join(posseHome, "lark-bots.json"), wt, roots) {
 		t.Fatal("~/.posse/lark-bots.json must remain blocked")
 	}
 	if !isSensitiveWriteTarget(escapeLink, wt, roots) {
-		t.Fatal("symlink inside ~/.posse/worktrees pointing to ~/.zshrc must remain blocked")
+		t.Fatal("symlink inside ~/posse-worktrees pointing to ~/.zshrc must remain blocked")
 	}
 
 	// 规范 posse sandbox exec 在 ask 模式下无阻断段；非法 posse sandbox 参数禁止生成 allow_session 规则且视为 roundDangerous

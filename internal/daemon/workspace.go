@@ -1162,19 +1162,9 @@ func (d *Daemon) worktreeRoot() string {
 	return filepath.Join(d.cfg.Home, "worktrees")
 }
 
-// managedWorktreeRoots 返回允许自动清理残余目录的全部托管 worktree 根目录（新根 + 历史 $POSSE_HOME/worktrees）。
-func (d *Daemon) managedWorktreeRoots() []string {
-	cur := d.worktreeRoot()
-	legacy := filepath.Join(d.cfg.Home, "worktrees")
-	if filepath.Clean(cur) == filepath.Clean(legacy) {
-		return []string{cur}
-	}
-	return []string{cur, legacy}
-}
-
 // removeLeftover 处理仓库已经不在的 worktree 工作区留下的目录，返回删完还在的目录（没有就是空）。
 // 仓库不在可能只是磁盘没挂载，目录里没提交的改动又没法用 git 查，discard 为真才删；不存在或是空目录直接当清理掉了。
-// 只删受管 worktree 根目录（~/posse-worktrees 与历史 $POSSE_HOME/worktrees）里面的，记录里的路径指到别处（attach 进来的、被改过的）就不碰。
+// 只删受管 worktree 根目录（d.worktreeRoot()，日常默认 ~/posse-worktrees）里面的，记录里的路径指到别处（attach 进来的、被改过的）就不碰。
 func (d *Daemon) removeLeftover(path string, discard bool) string {
 	entries, err := os.ReadDir(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -1182,24 +1172,14 @@ func (d *Daemon) removeLeftover(path string, discard bool) string {
 	}
 	// 两边都解析符号链接再比：中间哪一级是指到外面的链接，字面上在里面、删的却是外面的目录。
 	// 最后一级不解析，它是链接时删掉的只是链接本身
+	root, rootErr := filepath.EvalSymlinks(d.worktreeRoot())
 	parent, parentErr := filepath.EvalSymlinks(filepath.Dir(filepath.Clean(path)))
-	if parentErr != nil {
+	if rootErr != nil || parentErr != nil {
 		return path
 	}
 	target := filepath.Join(parent, filepath.Base(path))
-	insideManaged := false
-	for _, rawRoot := range d.managedWorktreeRoots() {
-		root, rootErr := filepath.EvalSymlinks(rawRoot)
-		if rootErr != nil {
-			continue
-		}
-		rel, relErr := filepath.Rel(root, target)
-		if relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-			insideManaged = true
-			break
-		}
-	}
-	if !insideManaged {
+	rel, relErr := filepath.Rel(root, target)
+	if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return path
 	}
 	if err == nil && len(entries) == 0 {

@@ -151,7 +151,7 @@ func TestWorktreeRootSeparationAndLegacyCleanup(t *testing.T) {
 		t.Fatalf("custom worktreeRoot() = %q, want %q", got, want)
 	}
 
-	// removeLeftover 同时支持清理新根 ~/posse-worktrees 与历史根 ~/.posse/worktrees，且绝不删外部目录
+	// removeLeftover 只清理受管根目录 ~/posse-worktrees，不删历史 ~/.posse/worktrees 或外部目录
 	newWT := filepath.Join(home, "posse-worktrees", "proj", "feat-new")
 	legacyWT := filepath.Join(dailyHome, "worktrees", "proj", "feat-old")
 	outside := filepath.Join(home, "other-dir", "keep")
@@ -166,11 +166,14 @@ func TestWorktreeRootSeparationAndLegacyCleanup(t *testing.T) {
 	if left := dDaily.removeLeftover(newWT, true); left != "" {
 		t.Fatalf("removeLeftover(newWT) left %q", left)
 	}
-	if left := dDaily.removeLeftover(legacyWT, true); left != "" {
-		t.Fatalf("removeLeftover(legacyWT) left %q", left)
+	if left := dDaily.removeLeftover(legacyWT, true); left == "" {
+		t.Fatal("removeLeftover must not delete directory inside legacy ~/.posse/worktrees")
+	}
+	if _, err := os.Stat(legacyWT); err != nil {
+		t.Fatalf("legacy directory unexpectedly removed: %v", err)
 	}
 	if left := dDaily.removeLeftover(outside, true); left == "" {
-		t.Fatal("removeLeftover must not delete directory outside managed worktree roots")
+		t.Fatal("removeLeftover must not delete directory outside managed worktree root")
 	}
 	if _, err := os.Stat(outside); err != nil {
 		t.Fatalf("outside directory unexpectedly removed: %v", err)

@@ -3218,12 +3218,6 @@ var allowedAgentSkillSubdirs = []string{
 	".codex/skills",
 }
 
-// allowedPosseWorktreeSubdirs 是 Posse 自身托管的 git worktree 根目录（存放用户代码工作区，不含凭据/配置库）。
-var allowedPosseWorktreeSubdirs = []string{
-	".posse/worktrees",
-	".posse-dev/worktrees",
-}
-
 // isAllowedPosseBundleAssetRel 判断 home 相对路径是否严格落在 Posse 随包技能/脚本只读资产目录内
 // （.posse/{bots,schedules}/<id>/{skills,scripts}[/...] 及 .posse-dev 同等目录）。
 // 同目录下的 SOUL.md、MEMORY.md、posse.db、lark-bots.json、bot-policies.json 等仍保持敏感拦截。
@@ -3257,47 +3251,6 @@ func isAllowedPosseBundleAssetRel(rel string) bool {
 	return false
 }
 
-// IsPosseWorktreePath 报告路径（解析已存在软链后）是否严格位于用户主目录下的 Posse 托管 worktrees 子树内。
-func IsPosseWorktreePath(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return false
-	}
-	home, _ := os.UserHomeDir()
-	if home == "" {
-		return false
-	}
-	abs := expandHomePrefix(s, home)
-	if !filepath.IsAbs(abs) {
-		return false
-	}
-	match := func(p string) bool {
-		slash := normalizeSensitiveSlashPath(p)
-		homeSlash := strings.TrimSuffix(normalizeSensitiveSlashPath(home), "/")
-		if !strings.HasPrefix(slash, homeSlash+"/") {
-			return false
-		}
-		rel := strings.TrimPrefix(slash, homeSlash+"/")
-		for _, dir := range allowedPosseWorktreeSubdirs {
-			d := dir
-			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-				d = strings.ToLower(d)
-			}
-			if rel == d || strings.HasPrefix(rel, d+"/") {
-				return true
-			}
-		}
-		return false
-	}
-	if !match(abs) {
-		return false
-	}
-	if resolved, ok := resolveExistingSymlinkPath(abs); ok && resolved != abs {
-		return match(resolved)
-	}
-	return true
-}
-
 func matchesSensitiveHomeRel(rel string) bool {
 	rel = strings.TrimPrefix(rel, "/")
 	if rel == "" {
@@ -3306,19 +3259,17 @@ func matchesSensitiveHomeRel(rel string) bool {
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		rel = strings.ToLower(rel)
 	}
-	// Agent 运行需要读取技能目录（SKILL.md）、Posse 随包技能/脚本资产目录与托管 git worktree 代码目录，其余 .posse/.gemini/.claude/.codex 仍默认全拦
+	// Agent 运行需要读取技能目录（SKILL.md）与 Posse 随包技能/脚本资产目录，其余 .posse/.gemini/.claude/.codex 仍默认全拦
 	if isAllowedPosseBundleAssetRel(rel) {
 		return false
 	}
-	for _, list := range [][]string{allowedAgentSkillSubdirs, allowedPosseWorktreeSubdirs} {
-		for _, allow := range list {
-			a := allow
-			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-				a = strings.ToLower(a)
-			}
-			if rel == a || strings.HasPrefix(rel, a+"/") {
-				return false
-			}
+	for _, allow := range allowedAgentSkillSubdirs {
+		a := allow
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			a = strings.ToLower(a)
+		}
+		if rel == a || strings.HasPrefix(rel, a+"/") {
+			return false
 		}
 	}
 	for _, dir := range sensitiveHomeSubdirs {
