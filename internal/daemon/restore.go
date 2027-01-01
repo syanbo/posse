@@ -356,15 +356,18 @@ func (d *Daemon) lostByWorkspaceContext(ctx context.Context) (map[string][]store
 
 // terminalInfos 把托管着的和还没恢复/休眠的终端合成一个列表，按 ID 去重并按创建时间排序。
 func (d *Daemon) terminalInfos(sessions []*session, lost []store.Terminal) []terminalInfo {
-	return d.terminalInfosWithMeta(sessions, lost, d.discussionTerminals())
+	return d.terminalInfosWithMeta(context.Background(), sessions, lost, d.discussionTerminals(), nil)
 }
 
-func (d *Daemon) terminalInfosWithMeta(sessions []*session, lost []store.Terminal, discTerms map[string]store.DiscussionTerminalMeta) []terminalInfo {
+func (d *Daemon) terminalInfosWithMeta(ctx context.Context, sessions []*session, lost []store.Terminal, discTerms map[string]store.DiscussionTerminalMeta, busy *busyWorkerSnapshot) []terminalInfo {
+	if busy == nil {
+		busy = &busyWorkerSnapshot{}
+	}
 	out := make([]terminalInfo, 0, len(sessions)+len(lost))
 	seen := make(map[string]bool, len(sessions))
 	for _, s := range sessions {
 		seen[s.ID] = true
-		out = append(out, d.terminalInfoWithMeta(s, discTerms[s.ID]))
+		out = append(out, d.terminalInfoWithMetaBusy(ctx, s, discTerms[s.ID], busy))
 	}
 	if len(lost) == 0 {
 		return out
@@ -982,6 +985,9 @@ func (d *Daemon) restartTerminalWithOptions(ctx context.Context, id string, cols
 				return nil, rpc.Errorf(rpc.CodeConflict, "daemon is handing off to a new version, try again")
 			}
 			if detach {
+				if permOverride != agent.PermissionAsk {
+					return nil, rpc.Errorf(rpc.CodeBadRequest, "detaching a read-only terminal must switch to %q first", agent.PermissionAsk)
+				}
 				if ok, why := d.terminalCanDetachToWritable(s); !ok {
 					if why == "schedule_active" || why == "task_active" {
 						return nil, rpc.Errorf(rpc.CodeBusy, "wait for the active %s to finish before switching to writable", strings.TrimSuffix(why, "_active"))
@@ -1076,6 +1082,18 @@ func (d *Daemon) restartTerminalWithOptions(ctx context.Context, id string, cols
 			if rows <= 0 {
 				rows = curRows
 			}
+			// 先在单事务内原子校验无并发运行中任务/定时轮次并解绑托管归属，失败则 fail-closed 中止重启（绝不关旧进程或放行可写）。
+			if detach && d.store != nil {
+				if derr := d.store.DetachWorkerTerminal(s.ID, effectivePerm); derr != nil {
+					if errors.Is(derr, store.ErrWorkerBusy) {
+						return nil, rpc.Errorf(rpc.CodeBusy, "wait for the active task or schedule to finish before switching to writable")
+					}
+					if errors.Is(derr, store.ErrWorkerManaged) {
+						return nil, rpc.Errorf(rpc.CodePermissionDenied, "terminal is managed by discussion and cannot be detached to writable")
+					}
+					return nil, derr
+				}
+			}
 			// 先排空在途快照并保存已完成的历史撤回/重做栈，避免快速重启后丢失此前轮次的撤回能力。
 			wctx, wcancel := context.WithTimeout(context.Background(), turnSnapshotHandoffWaitTimeout)
 			_ = s.waitTurnSnapshots(wctx)
@@ -1085,11 +1103,6 @@ func (d *Daemon) restartTerminalWithOptions(ctx context.Context, id string, cols
 			// 先停掉旧进程树，让原 agent 落盘会话并释放会话锁和内存，再以递增 runGen 启动新进程。
 			s.restarting.Store(true)
 			s.Close(grace)
-			if detach && d.store != nil {
-				if derr := d.store.DetachWorkerTerminal(s.ID, effectivePerm); derr != nil {
-					log.Printf("terminal %s: detach worker metadata: %v", s.ID, derr)
-				}
-			}
 			ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, revive, extraEnv...)
 			if err != nil {
 				cleanupChatQueueTransfer(queueTransfer)

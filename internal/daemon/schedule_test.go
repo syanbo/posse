@@ -39,7 +39,10 @@ func newSchedDaemon(t *testing.T, clock *time.Time) (*Daemon, store.Workspace, *
 		launchedPrompts = append(launchedPrompts, prompt)
 		launchedEnvs = append(launchedEnvs, slices.Clone(env))
 		mu.Unlock()
-		s, err := d.launchTerminalLocked(ws, []string{"/bin/cat"}, sc.Agent, 100, 20, store.Terminal{}, env...)
+		s, err := d.launchTerminalLocked(ws, []string{"/bin/cat"}, sc.Agent, 100, 20, store.Terminal{
+			BotID:      sc.BotID,
+			Permission: mapSchedulePermission(sc.Permission),
+		}, env...)
 		if err == nil {
 			d.setAgent(s, term.AgentState{Status: agent.StatusWorking})
 		}

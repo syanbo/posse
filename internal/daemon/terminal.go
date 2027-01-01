@@ -116,11 +116,42 @@ func (d *Daemon) discussionTerminalMeta(id string) store.DiscussionTerminalMeta 
 	return meta
 }
 
+// busyWorkerSnapshot 延迟批量缓存存在活跃任务或定时任务轮次的 worker ID：
+// 无只读非讨论终端时零查库；存在多个时整次列表请求只查一次只读连接池；查库失败时按 fail-closed 视为忙碌。
+type busyWorkerSnapshot struct {
+	loaded bool
+	failed bool
+	busy   map[string]bool
+}
+
+func (b *busyWorkerSnapshot) isBusy(ctx context.Context, d *Daemon, workerID string) bool {
+	if workerID == "" || d.store == nil {
+		return false
+	}
+	if !b.loaded {
+		b.loaded = true
+		m, err := d.store.ActiveBusyWorkersContext(ctx)
+		if err != nil {
+			b.failed = true
+			return true
+		}
+		b.busy = m
+	}
+	if b.failed {
+		return true
+	}
+	return b.busy[workerID]
+}
+
 func (d *Daemon) terminalInfo(s *session) terminalInfo {
 	return d.terminalInfoWithMeta(s, d.discussionTerminalMeta(s.ID))
 }
 
 func (d *Daemon) terminalInfoWithMeta(s *session, meta store.DiscussionTerminalMeta) terminalInfo {
+	return d.terminalInfoWithMetaBusy(context.Background(), s, meta, nil)
+}
+
+func (d *Daemon) terminalInfoWithMetaBusy(ctx context.Context, s *session, meta store.DiscussionTerminalMeta, busy *busyWorkerSnapshot) terminalInfo {
 	cols, rows := s.Size()
 	v := s.snapshotView()
 	owner := s.SizeOwner()
@@ -159,8 +190,12 @@ func (d *Daemon) terminalInfoWithMeta(s *session, meta store.DiscussionTerminalM
 		perm := strings.TrimSpace(s.permission)
 		s.mu.Unlock()
 		info.Permission = perm
-		if perm == agent.PermissionReadOnly && meta.DiscussionID == "" {
-			info.CanDetachToWritable, _ = d.terminalCanDetachToWritable(s)
+		if perm == agent.PermissionReadOnly && meta.DiscussionID == "" && !s.discWorker.Load() {
+			if busy != nil {
+				info.CanDetachToWritable = !busy.isBusy(ctx, d, s.ID)
+			} else {
+				info.CanDetachToWritable, _ = d.terminalCanDetachToWritable(s)
+			}
 		}
 	}
 	if !info.Running {
@@ -909,7 +944,7 @@ func (d *Daemon) terminalList(ctx context.Context, raw json.RawMessage) (any, er
 	if err != nil {
 		return nil, err
 	}
-	return d.terminalInfosWithMeta(d.sessionsIn(wid), lost, d.discussionTerminalsContext(ctx)), nil
+	return d.terminalInfosWithMeta(ctx, d.sessionsIn(wid), lost, d.discussionTerminalsContext(ctx), nil), nil
 }
 
 type terminalSel struct {

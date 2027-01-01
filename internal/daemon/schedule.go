@@ -669,36 +669,38 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		return
 	}
 
-	// 在锁内复核复用终端依然存活、空闲且无并发任务，否则无缝降级为新建会话。
+	// 在锁内复核复用终端依然存活、空闲且未脱离/重启，再经单事务原子绑定轮次与任务；
+	// 若人类刚好在并发窗口调用 DetachWorkerTerminal 清掉 session_worker，bound=false 时无缝降级为新建只读会话。
 	if reuseSess != nil && d.canReuseSessionLocked(reuseSess, effective, w) {
 		t.Worker = reuseSess.ID
-		if err := d.store.AddTask(t); err != nil {
+		bound, stillPrechecking, berr := d.store.BindScheduleReuseTask(sc.ID, run.ID, reuseSess.ID, t, w.ID, run.PrecheckExit, run.PrecheckOut, nextReuseRuns, startNow)
+		if berr != nil {
 			d.handoff.startMu.RUnlock()
-			d.failScheduleRun(sc, run, fmt.Sprintf("record task failed: %v", err))
+			d.failScheduleRun(sc, run, fmt.Sprintf("bind reuse task failed: %v", berr))
 			return
 		}
-		marked, merr := d.store.MarkScheduleRunRunning(run.ID, t.ID, w.ID, false, run.PrecheckExit, run.PrecheckOut)
-		d.handoff.startMu.RUnlock()
-		if merr != nil || !marked {
-			// 复用终端归属历史上下文，取消时只结掉本次 task，不强关终端。
-			_, _ = d.store.FinishTask(t.ID, store.TaskStopped, "canceled during launch", "", d.schedNow())
+		if !stillPrechecking {
+			d.handoff.startMu.RUnlock()
 			return
 		}
-		run.TaskID = t.ID
-		reuseSess.markSchedTurnOwned(true)
-		reusePrompt := scheduleReusePromptWithBot(effective, run, t, memPath, nextReuseRuns, d.scheduleReuseCap(), botPtr, botMem)
-		if err := d.deliverScheduleReusePrompt(reuseSess, effective, run, t, reusePrompt, startNow); err != nil {
-			reuseSess.markSchedTurnOwned(false)
-			_, _ = d.store.FinishTask(t.ID, store.TaskFailed, err.Error(), "", d.schedNow())
-			_ = d.store.ClearScheduleSessionIfWorker(sc.ID, reuseSess.ID, d.schedNow())
-			d.failScheduleRun(sc, run, fmt.Sprintf("deliver to reused session failed: %v", err))
+		if bound {
+			d.handoff.startMu.RUnlock()
+			run.TaskID = t.ID
+			reuseSess.markSchedTurnOwned(true)
+			reusePrompt := scheduleReusePromptWithBot(effective, run, t, memPath, nextReuseRuns, d.scheduleReuseCap(), botPtr, botMem)
+			if err := d.deliverScheduleReusePrompt(reuseSess, effective, run, t, reusePrompt, startNow); err != nil {
+				reuseSess.markSchedTurnOwned(false)
+				_, _ = d.store.FinishTask(t.ID, store.TaskFailed, err.Error(), "", d.schedNow())
+				_ = d.store.ClearScheduleSessionIfWorker(sc.ID, reuseSess.ID, d.schedNow())
+				d.failScheduleRun(sc, run, fmt.Sprintf("deliver to reused session failed: %v", err))
+				return
+			}
+			_ = d.store.SetScheduleLastRun(sc.ID, startNow, startNow)
+			d.taskNotify()
+			d.emitEvent("schedule", "updated", sc.ID, 0)
 			return
 		}
-		_ = d.store.SetScheduleSession(sc.ID, reuseSess.ID, nextReuseRuns, startNow)
-		_ = d.store.SetScheduleLastRun(sc.ID, startNow, startNow)
-		d.taskNotify()
-		d.emitEvent("schedule", "updated", sc.ID, 0)
-		return
+		t.Worker = ""
 	}
 
 	var s *session
@@ -1831,7 +1833,7 @@ func scheduleWorkerPromptWithBot(sc store.Schedule, run store.ScheduleRun, t sto
 	}
 	if mapSchedulePermission(sc.Permission) == agent.PermissionReadOnly {
 		fmt.Fprintf(&b, "\nIf you need to write a detailed report file in read-only mode, write it under $POSSE_NOTES/schedules/%s/%s.md.\n", sc.ID, run.ID)
-		b.WriteString("For read-only shell or git inspection, run commands via: posse sandbox exec -- <command>\n")
+		b.WriteString("Standard read-only commands (e.g., git status/log/show, ls, rg) can run directly; if a script or shell pipeline is blocked by the read-only hook, run it via: posse sandbox exec -- <command>\n")
 	}
 	b.WriteString("\nWhen finished, report back by running:\n")
 	fmt.Fprintf(&b, "  posse task done %s --summary \"<concise summary>\" [--report <path-to-report-file>] [--failed] [--silent]\n", t.ID)
@@ -1861,7 +1863,7 @@ func scheduleReusePromptWithBot(sc store.Schedule, run store.ScheduleRun, t stor
 	}
 	if mapSchedulePermission(sc.Permission) == agent.PermissionReadOnly {
 		fmt.Fprintf(&b, "\nIf you need to write a detailed report file in read-only mode, write it under $POSSE_NOTES/schedules/%s/%s.md (do not use $POSSE_TASK_ID from earlier rounds).\n", sc.ID, run.ID)
-		b.WriteString("For read-only shell or git inspection, run commands via: posse sandbox exec -- <command>\n")
+		b.WriteString("Standard read-only commands (e.g., git status/log/show, ls, rg) can run directly; if a script or shell pipeline is blocked by the read-only hook, run it via: posse sandbox exec -- <command>\n")
 	}
 	b.WriteString("\nWhen finished, report back for THIS run using the new Task ID explicitly (do not rely on $POSSE_TASK_ID):\n")
 	fmt.Fprintf(&b, "  posse task done %s --summary \"<concise summary>\" [--report <path-to-report-file>] [--failed] [--silent]\n", t.ID)
@@ -1945,7 +1947,7 @@ func (d *Daemon) scheduleSessionIdle(s *session) bool {
 }
 
 func (d *Daemon) scheduleSessionMatchesConfig(s *session, effective store.Schedule, w store.Workspace) bool {
-	if s == nil || !s.Running() {
+	if s == nil || !s.Running() || s.restarting.Load() {
 		return false
 	}
 	if s.WorkspaceID != w.ID {
@@ -1955,6 +1957,12 @@ func (d *Daemon) scheduleSessionMatchesConfig(s *session, effective store.Schedu
 		return false
 	}
 	if strings.TrimSpace(s.BotID) != strings.TrimSpace(effective.BotID) {
+		return false
+	}
+	s.mu.Lock()
+	livePerm := strings.TrimSpace(s.permission)
+	s.mu.Unlock()
+	if livePerm != "" && livePerm != mapSchedulePermission(effective.Permission) {
 		return false
 	}
 	ts, err := d.store.Tasks(store.TaskFilter{Worker: s.ID})

@@ -657,6 +657,7 @@ func (s *Store) ClaimQueuedScheduleRun(id string, startedAt time.Time) (bool, er
 }
 
 // MarkScheduleRunRunning 仅当当前仍处于 prechecking 时绑定 task_id/workspace_id 并转为 running，防止已被取消的 run 复活。
+// MarkScheduleRunRunning 将处于 prechecking 的定时任务轮次原子推进为 running。
 func (s *Store) MarkScheduleRunRunning(id, taskID, workspaceID string, ownedWS bool, preExit *int, preOut string) (bool, error) {
 	var pe any
 	if preExit != nil {
@@ -669,6 +670,69 @@ func (s *Store) MarkScheduleRunRunning(id, taskID, workspaceID string, ownedWS b
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// BindScheduleReuseTask 在单事务中原子校验「轮次仍处于 prechecking + 定时任务仍锚定该复用终端 + 终端无并发运行中任务」，
+// 校验通过后一次性插入任务、推进轮次为 running 并递增 session_runs。
+// 若人类刚好调用 DetachWorkerTerminal 清掉了 session_worker，则 bound=false 且 runStillPrechecking=true，调用方可无缝回退新建只读终端。
+func (s *Store) BindScheduleReuseTask(scID, runID, workerID string, t Task, workspaceID string, preExit *int, preOut string, nextRuns int, updatedAt time.Time) (bound bool, runStillPrechecking bool, err error) {
+	if nextRuns < 1 {
+		nextRuns = 1
+	}
+	var pe any
+	if preExit != nil {
+		pe = *preExit
+	}
+	err = s.withTx(func(tx *sql.Tx) error {
+		var runStatus string
+		if qerr := tx.QueryRow(`SELECT status FROM schedule_runs WHERE id=?`, runID).Scan(&runStatus); qerr != nil {
+			if errors.Is(qerr, sql.ErrNoRows) {
+				return nil
+			}
+			return qerr
+		}
+		if runStatus != ScheduleRunPrechecking {
+			return nil
+		}
+		runStillPrechecking = true
+
+		var sessMode, sessWorker string
+		if qerr := tx.QueryRow(`SELECT session_mode, session_worker FROM schedules WHERE id=?`, scID).Scan(&sessMode, &sessWorker); qerr != nil {
+			if errors.Is(qerr, sql.ErrNoRows) {
+				return nil
+			}
+			return qerr
+		}
+		if sessMode != ScheduleSessionReuse || sessWorker != workerID {
+			return nil
+		}
+
+		var one int
+		if qerr := tx.QueryRow(`SELECT 1 FROM tasks WHERE worker=? AND status=? LIMIT 1`, workerID, TaskRunning).Scan(&one); qerr == nil {
+			return nil
+		} else if !errors.Is(qerr, sql.ErrNoRows) {
+			return qerr
+		}
+
+		if aerr := addTask(tx, t); aerr != nil {
+			return aerr
+		}
+		res, uerr := tx.Exec(`UPDATE schedule_runs SET status=?, task_id=?, workspace_id=?, owned_workspace=0, precheck_exit=?, precheck_out=? WHERE id=? AND status=?`,
+			ScheduleRunRunning, t.ID, workspaceID, pe, preOut, runID, ScheduleRunPrechecking)
+		if uerr != nil {
+			return uerr
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return errors.New("schedule run left prechecking during reuse bind")
+		}
+		if _, serr := tx.Exec(`UPDATE schedules SET session_runs=?, updated_at=? WHERE id=? AND session_worker=?`,
+			nextRuns, ms(updatedAt), scID, workerID); serr != nil {
+			return serr
+		}
+		bound = true
+		return nil
+	})
+	return bound, runStillPrechecking, err
 }
 
 // FinishScheduleRunCAS 仅当当前状态仍在 allowedFrom（非终态）时原子写入终态，保证超时、取消与正常汇报最多一人获胜。

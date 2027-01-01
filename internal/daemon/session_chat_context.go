@@ -1175,31 +1175,69 @@ func discoverMemoryFiles(ag, home, cwd string) []rpc.SessionChatContextItem {
 	return out
 }
 
-// terminalPermissionState 返回终端当前生效权限档位及是否被托管锁定（禁止通过对话底栏修改/提权）。
-func (d *Daemon) terminalPermissionState(s *session) (effective string, locked bool, reason string) {
+type terminalPermState struct {
+	effective    string
+	locked       bool
+	reason       string
+	canDetach    bool
+	detachReason string
+}
+
+// inspectTerminalPermission 单次遍历返回终端生效权限、托管锁定原因及是否允许人类显式脱离为可写个人会话，
+// 避免权限判定与可脱离判定各自重复查询讨论/定时任务/任务表。
+func (d *Daemon) inspectTerminalPermission(s *session) terminalPermState {
 	if s == nil {
-		return "", false, ""
+		return terminalPermState{detachReason: "not_running"}
 	}
 	s.mu.Lock()
 	perm := strings.TrimSpace(s.permission)
 	s.mu.Unlock()
 
+	running := s.Running()
+	isAgent := agent.NormalizeName(s.agentName()) != ""
+	isDisc := s.discWorker.Load()
+
+	var locked bool
+	var reason string
 	if s.BotID != "" {
 		locked, reason = true, "bot"
-	} else if s.discWorker.Load() {
+	} else if isDisc {
 		locked, reason = true, "discussion"
 	} else if s.taskWorker {
 		locked, reason = true, "task"
 	}
-	if !locked && d.store != nil {
+
+	var busyReason string
+	needDetachCheck := running && isAgent && perm == agent.PermissionReadOnly && !isDisc
+	if d.store != nil && (!locked || needDetachCheck) {
 		if _, err := d.store.MemberByWorker(s.ID); err == nil {
+			isDisc = true
 			locked, reason = true, "discussion"
-		} else if _, _, err := d.store.ScheduleByWorker(s.ID); err == nil {
-			locked, reason = true, "schedule"
-		} else if _, err := d.store.TaskByWorker(s.ID); err == nil {
-			locked, reason = true, "task"
+		} else {
+			if _, run, err := d.store.ScheduleByWorker(s.ID); err == nil {
+				if !locked {
+					locked, reason = true, "schedule"
+				}
+				if store.ScheduleRunActive(run.Status) {
+					busyReason = "schedule_active"
+				}
+			}
+			if !locked || (needDetachCheck && busyReason == "") {
+				if task, err := d.store.TaskByWorker(s.ID); err == nil {
+					if task.DiscussionID != "" {
+						isDisc = true
+						locked, reason = true, "discussion"
+					} else if !locked {
+						locked, reason = true, "task"
+					}
+					if busyReason == "" && task.Status == store.TaskRunning {
+						busyReason = "task_active"
+					}
+				}
+			}
 		}
 	}
+
 	if perm == agent.PermissionReadOnly {
 		locked = true
 		if reason == "" {
@@ -1209,41 +1247,44 @@ func (d *Daemon) terminalPermissionState(s *session) (effective string, locked b
 	if perm == "" {
 		perm = agent.PermissionMode(d.cfg.Home)
 	}
-	return perm, locked, reason
+
+	st := terminalPermState{
+		effective: perm,
+		locked:    locked,
+		reason:    reason,
+	}
+	switch {
+	case !running:
+		st.detachReason = "not_running"
+	case !isAgent:
+		st.detachReason = "not_agent"
+	case !locked || perm != agent.PermissionReadOnly:
+		st.detachReason = "not_readonly"
+	case isDisc || reason == "discussion":
+		st.detachReason = "discussion"
+	case busyReason != "":
+		st.detachReason = busyReason
+	default:
+		st.canDetach = true
+	}
+	return st
+}
+
+// terminalPermissionState 返回终端当前生效权限档位及是否被托管锁定（禁止通过对话底栏修改/提权）。
+func (d *Daemon) terminalPermissionState(s *session) (effective string, locked bool, reason string) {
+	st := d.inspectTerminalPermission(s)
+	return st.effective, st.locked, st.reason
 }
 
 // terminalCanDetachToWritable 判定只读锁定终端是否允许人类显式脱离托管身份并原地热重启为可写个人会话：
 // 排除活跃讨论/飞书绑定成员、执行中的定时任务和运行中的子任务，仅放行已结束的只读定时任务、已结束的只读任务、独立只读机器人或只读沙箱终端。
 func (d *Daemon) terminalCanDetachToWritable(s *session) (bool, string) {
-	if s == nil || !s.Running() {
-		return false, "not_running"
-	}
-	if agent.NormalizeName(s.agentName()) == "" {
-		return false, "not_agent"
-	}
-	perm, locked, reason := d.terminalPermissionState(s)
-	if !locked || perm != agent.PermissionReadOnly {
-		return false, "not_readonly"
-	}
-	if reason == "discussion" || s.discWorker.Load() {
-		return false, "discussion"
-	}
-	if d.store != nil {
-		if _, err := d.store.MemberByWorker(s.ID); err == nil {
-			return false, "discussion"
-		}
-		if _, run, err := d.store.ScheduleByWorker(s.ID); err == nil && store.ScheduleRunActive(run.Status) {
-			return false, "schedule_active"
-		}
-		if task, err := d.store.TaskByWorker(s.ID); err == nil && task.Status == store.TaskRunning {
-			return false, "task_active"
-		}
-	}
-	return true, ""
+	st := d.inspectTerminalPermission(s)
+	return st.canDetach, st.detachReason
 }
 
 // sessionChatPermission 切换普通活跃终端的权限档位（ask ↔ skip）并原地重启续接当前会话；
-// 受托管的只读终端默认一律拒绝，仅当人类显式传入 detach=true 且满足安全条件时，才原子脱离只读/托管身份并热重启为可写个人会话。
+// 受托管的只读终端默认一律拒绝，仅当人类显式传入 detach=true 且目标为 ask 时，才原子脱离只读/托管身份并热重启为可写个人会话。
 func (d *Daemon) sessionChatPermission(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err := d.deskRejectTerminalPeer(ctx, "session.chat.permission"); err != nil {
 		return nil, err
@@ -1273,18 +1314,20 @@ func (d *Daemon) sessionChatPermission(ctx context.Context, raw json.RawMessage)
 	if ag := agent.NormalizeName(s.agentName()); ag == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal is not running an agent session")
 	}
-	cur, locked, reason := d.terminalPermissionState(s)
+	ps := d.inspectTerminalPermission(s)
 	detach := false
-	if locked {
+	if ps.locked {
 		if !p.Detach {
-			return nil, rpc.Errorf(rpc.CodePermissionDenied, "permission mode is managed (%s) and cannot be changed here", reason)
+			return nil, rpc.Errorf(rpc.CodePermissionDenied, "permission mode is managed (%s) and cannot be changed here", ps.reason)
 		}
-		canDetach, why := d.terminalCanDetachToWritable(s)
-		if !canDetach {
-			if why == "schedule_active" || why == "task_active" {
-				return nil, rpc.Errorf(rpc.CodeBusy, "wait for the active %s to finish before switching to writable", strings.TrimSuffix(why, "_active"))
+		if want != agent.PermissionAsk {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "detaching a read-only terminal must switch to %q first", agent.PermissionAsk)
+		}
+		if !ps.canDetach {
+			if ps.detachReason == "schedule_active" || ps.detachReason == "task_active" {
+				return nil, rpc.Errorf(rpc.CodeBusy, "wait for the active %s to finish before switching to writable", strings.TrimSuffix(ps.detachReason, "_active"))
 			}
-			return nil, rpc.Errorf(rpc.CodePermissionDenied, "permission mode is managed (%s) and cannot be detached to writable", cmp.Or(why, reason))
+			return nil, rpc.Errorf(rpc.CodePermissionDenied, "permission mode is managed (%s) and cannot be detached to writable", cmp.Or(ps.detachReason, ps.reason))
 		}
 		detach = true
 	}
@@ -1292,7 +1335,7 @@ func (d *Daemon) sessionChatPermission(ctx context.Context, raw json.RawMessage)
 	if st == agent.StatusWorking || st == agent.StatusWaiting {
 		return nil, rpc.Errorf(rpc.CodeBusy, "wait for the current turn to finish before changing permission mode")
 	}
-	if !detach && cur == want {
+	if !detach && ps.effective == want {
 		s.mu.Lock()
 		s.permission = want
 		s.mu.Unlock()

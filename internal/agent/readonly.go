@@ -19,6 +19,7 @@ type ScratchRoots struct {
 	TaskID             string   // 可选任务 ID（默认 os.Getenv("POSSE_TASK_ID")），用于放行 $POSSE_NOTES/tasks/<TaskID>/ 报告写入
 	ScheduleID         string   // 可选定时任务 ID（默认 os.Getenv("POSSE_SCHEDULE_ID")），用于放行 $POSSE_NOTES/schedules/<ScheduleID>/ 报告写入（含复用会话）
 	ScheduleMemoryFile string   // 可选定时任务跨运行记忆文件（默认 os.Getenv("POSSE_SCHEDULE_MEMORY")），仅放行读取自身 schedules/<ScheduleID>/memory.md
+	PosseHome          string   // 可选 POSSE_HOME（默认 os.Getenv("POSSE_HOME")），非空时锚定记忆文件必须位于其下
 	ReadOnlyHosts      []string // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
 	TrustedScripts     []string // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
 	AllowedMCPServers  []string // 允许在 ask/readonly 下免审批放行的 MCP server 名称白名单（默认空 = 全部拦）
@@ -33,6 +34,7 @@ func DefaultScratchRoots() ScratchRoots {
 		TaskID:             strings.TrimSpace(os.Getenv("POSSE_TASK_ID")),
 		ScheduleID:         strings.TrimSpace(os.Getenv("POSSE_SCHEDULE_ID")),
 		ScheduleMemoryFile: strings.TrimSpace(os.Getenv("POSSE_SCHEDULE_MEMORY")),
+		PosseHome:          strings.TrimSpace(os.Getenv("POSSE_HOME")),
 		ReadOnlyHosts:      splitEnvList(os.Getenv("POSSE_LARK_READONLY_HOSTS"), ","),
 		TrustedScripts:     splitEnvList(os.Getenv("POSSE_LARK_TRUSTED_SCRIPTS"), ":"),
 		AllowedMCPServers:  splitEnvList(os.Getenv("POSSE_LARK_ALLOWED_MCP_SERVERS"), ","),
@@ -3060,7 +3062,7 @@ func isAllowedScratchReadPath(raw string, roots ScratchRoots) bool {
 }
 
 // isAllowedScheduleMemoryReadPath 仅放行当前定时任务自身受控跨运行记忆文件（$POSSE_HOME/schedules/<ScheduleID>/memory.md）的只读访问，
-// 严格校验路径形态与软链真实目标，防止伪造 POSSE_SCHEDULE_MEMORY 或借软链越界读取敏感文件。
+// 严格校验路径形态、POSSE_HOME 锚点与软链真实目标，防止伪造 POSSE_SCHEDULE_MEMORY 或借软链越界读取敏感文件。
 func isAllowedScheduleMemoryReadPath(cleanP, home string, roots ScratchRoots) bool {
 	schedID := strings.TrimSpace(roots.ScheduleID)
 	memRaw := strings.TrimSpace(roots.ScheduleMemoryFile)
@@ -3083,6 +3085,24 @@ func isAllowedScheduleMemoryReadPath(cleanP, home string, roots ScratchRoots) bo
 	}
 	if !strings.HasSuffix(resolvedMem, wantSuffix) {
 		return false
+	}
+	// 若运行时提供了绝对路径 POSSE_HOME，进一步锚定记忆文件必须精确落在 $POSSE_HOME/schedules/<ScheduleID>/memory.md。
+	if phRaw := strings.TrimSpace(roots.PosseHome); phRaw != "" {
+		ph := expandHomePrefix(phRaw, home)
+		if !filepath.IsAbs(ph) {
+			return false
+		}
+		wantExact := filepath.Join(filepath.Clean(ph), "schedules", schedID, "memory.md")
+		wantResolved := wantExact
+		if r, ok := resolveExistingSymlinkPath(filepath.Clean(ph)); ok {
+			wantResolved = filepath.Join(r, "schedules", schedID, "memory.md")
+		}
+		if cleanMem != wantExact && cleanMem != wantResolved {
+			return false
+		}
+		if resolvedMem != wantExact && resolvedMem != wantResolved {
+			return false
+		}
 	}
 	if cleanP != cleanMem && cleanP != resolvedMem {
 		return false

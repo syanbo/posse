@@ -557,9 +557,12 @@ func TestSessionChatPermissionDetachReadOnlyGuardsAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 运行中的定时任务不可脱离提权（返回 busy）
+	// 运行中的定时任务不可脱离提权（返回 busy），列表批量快照也应标记不可脱离
 	if meta := d.buildSessionChatMeta(schedSess, "claude", "sid-sched-1", ""); meta.CanDetachToWritable {
 		t.Fatalf("active schedule run must not be detachable: %+v", meta)
+	}
+	if infos := d.terminalInfosWithMeta(context.Background(), []*session{schedSess}, nil, d.discussionTerminals(), nil); len(infos) != 1 || infos[0].CanDetachToWritable {
+		t.Fatalf("active schedule terminalInfosWithMeta = %+v, want CanDetachToWritable=false", infos)
 	}
 	detachAskRaw, _ := json.Marshal(rpc.SessionChatPermissionParams{
 		Terminal:   schedSess.ID,
@@ -590,6 +593,20 @@ func TestSessionChatPermissionDetachReadOnlyGuardsAndRestart(t *testing.T) {
 	}
 	if info := d.terminalInfo(schedSess); info.Permission != agent.PermissionReadOnly || !info.CanDetachToWritable {
 		t.Fatalf("finished readonly schedule terminalInfo = %+v, want readonly & canDetachToWritable=true", info)
+	}
+	if infos := d.terminalInfosWithMeta(context.Background(), []*session{schedSess}, nil, d.discussionTerminals(), nil); len(infos) != 1 || !infos[0].CanDetachToWritable {
+		t.Fatalf("finished readonly schedule terminalInfosWithMeta = %+v, want CanDetachToWritable=true", infos)
+	}
+	// 脱离只读时禁止一步直跳 skip，必须先切到 ask
+	detachSkipRaw, _ := json.Marshal(rpc.SessionChatPermissionParams{
+		Terminal:   schedSess.ID,
+		Permission: agent.PermissionSkip,
+		Detach:     true,
+	})
+	if _, err := d.sessionChatPermission(context.Background(), detachSkipRaw); err == nil {
+		t.Fatal("expected bad_request when trying to detach directly into skip")
+	} else {
+		desktopErrorCode(t, err, rpc.CodeBadRequest)
 	}
 	termCtx := rpc.WithPeerPID(context.Background(), schedSess.Pid())
 	if _, err := d.sessionChatPermission(termCtx, detachAskRaw); err == nil {

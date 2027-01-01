@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -495,5 +497,171 @@ func TestReorderSchedulesPersistence(t *testing.T) {
 	got, _ = st.Schedules()
 	if len(got) != 4 || got[0].ID != "sc_c" || got[1].ID != "sc_a" || got[2].ID != "sc_b" || got[3].ID != "sc_d" {
 		t.Fatalf("new unsorted schedule broke custom order: %s, %s, %s, %s", got[0].ID, got[1].ID, got[2].ID, got[3].ID)
+	}
+}
+
+func TestDetachWorkerTerminalAndBindScheduleReuseTaskAtomicContract(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "posse.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().Truncate(time.Millisecond)
+	sc := Schedule{
+		ID:            NewID("sc_"),
+		Name:          "Weekly postmortem",
+		Expr:          "0 18 * * 5",
+		ProjectID:     "p_1",
+		WorkspaceID:   "w_1",
+		WorkspaceMode: ScheduleWSExisting,
+		SessionMode:   ScheduleSessionReuse,
+		Agent:         "antigravity",
+		Permission:    SchedulePermReadOnly,
+		Prompt:        "Scan commits",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := st.AddSchedule(sc); err != nil {
+		t.Fatal(err)
+	}
+	workerID := "t_sched_1"
+	if err := st.AddTerminal(Terminal{
+		ID:          workerID,
+		WorkspaceID: "w_1",
+		Agent:       "antigravity",
+		BotID:       "b_readonly",
+		Permission:  "readonly",
+		State:       "running",
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetScheduleSession(sc.ID, workerID, 1, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 先执行 BindScheduleReuseTask：绑定成功后 ActiveBusyWorkersContext 必须包含该 worker，
+	//    且 DetachWorkerTerminal 必须返回 ErrWorkerBusy 并保持 session_worker 与 permission 不变。
+	run1 := ScheduleRun{
+		ID:          NewID("sr_"),
+		ScheduleID:  sc.ID,
+		TriggerKind: ScheduleTriggerCron,
+		ScheduledAt: now.Add(time.Minute),
+		Status:      ScheduleRunPrechecking,
+		CreatedAt:   now.Add(time.Minute),
+	}
+	if _, err := st.AddScheduleRun(run1); err != nil {
+		t.Fatal(err)
+	}
+	tk1 := Task{
+		ID:          NewID("k_"),
+		Title:       "[Schedule] round 2",
+		WorkspaceID: "w_1",
+		Worker:      workerID,
+		Agent:       "antigravity",
+		Permission:  SchedulePermReadOnly,
+		Status:      TaskRunning,
+		CreatedAt:   now.Add(time.Minute),
+	}
+	bound, stillPre, err := st.BindScheduleReuseTask(sc.ID, run1.ID, workerID, tk1, "w_1", nil, "", 2, now.Add(time.Minute))
+	if err != nil || !bound || !stillPre {
+		t.Fatalf("BindScheduleReuseTask = (%v, %v, %v), want (true, true, nil)", bound, stillPre, err)
+	}
+	busy, err := st.ActiveBusyWorkersContext(context.Background())
+	if err != nil || !busy[workerID] {
+		t.Fatalf("ActiveBusyWorkersContext = (%v, %v), want %s busy", busy, err, workerID)
+	}
+	if err := st.DetachWorkerTerminal(workerID, "ask"); !errors.Is(err, ErrWorkerBusy) {
+		t.Fatalf("DetachWorkerTerminal while active = %v, want ErrWorkerBusy", err)
+	}
+	scMid, _ := st.Schedule(sc.ID)
+	if scMid.SessionWorker != workerID || scMid.SessionRuns != 2 {
+		t.Fatalf("failed detach mutated schedule anchor: %+v", scMid)
+	}
+
+	// 2. 轮次结束后脱离成功；随后同一 schedule 的下一轮调用 BindScheduleReuseTask 必须返回 bound=false（无缝降级新建只读会话），
+	//    且不能插入复用任务或篡改已脱离终端。
+	endAt := now.Add(2 * time.Minute)
+	if _, err := st.FinishTask(tk1.ID, TaskDone, "ok", "", endAt); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.FinishScheduleRunCAS(run1.ID, []string{ScheduleRunRunning}, ScheduleRun{
+		Status:  ScheduleRunNeedsReview,
+		EndedAt: &endAt,
+	}); err != nil || !ok {
+		t.Fatalf("FinishScheduleRunCAS = (%v, %v)", ok, err)
+	}
+	busy, err = st.ActiveBusyWorkersContext(context.Background())
+	if err != nil || busy[workerID] {
+		t.Fatalf("ActiveBusyWorkersContext after finish = (%v, %v), want idle", busy, err)
+	}
+	if err := st.DetachWorkerTerminal(workerID, "ask"); err != nil {
+		t.Fatalf("DetachWorkerTerminal after finish failed: %v", err)
+	}
+	scAfter, _ := st.Schedule(sc.ID)
+	if scAfter.SessionWorker != "" || scAfter.SessionRuns != 0 {
+		t.Fatalf("expected cleared schedule anchor after detach, got %+v", scAfter)
+	}
+
+	run2 := ScheduleRun{
+		ID:          NewID("sr_"),
+		ScheduleID:  sc.ID,
+		TriggerKind: ScheduleTriggerCron,
+		ScheduledAt: now.Add(3 * time.Minute),
+		Status:      ScheduleRunPrechecking,
+		CreatedAt:   now.Add(3 * time.Minute),
+	}
+	if _, err := st.AddScheduleRun(run2); err != nil {
+		t.Fatal(err)
+	}
+	tk2 := Task{
+		ID:          NewID("k_"),
+		Title:       "[Schedule] round 3",
+		WorkspaceID: "w_1",
+		Worker:      workerID,
+		Agent:       "antigravity",
+		Permission:  SchedulePermReadOnly,
+		Status:      TaskRunning,
+		CreatedAt:   now.Add(3 * time.Minute),
+	}
+	bound, stillPre, err = st.BindScheduleReuseTask(sc.ID, run2.ID, workerID, tk2, "w_1", nil, "", 3, now.Add(3*time.Minute))
+	if err != nil || bound || !stillPre {
+		t.Fatalf("BindScheduleReuseTask after detach = (%v, %v, %v), want (false, true, nil)", bound, stillPre, err)
+	}
+	if _, err := st.Task(tk2.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("rejected reuse bind must not insert task, got err=%v", err)
+	}
+	r2After, _ := st.ScheduleRun(run2.ID)
+	if r2After.Status != ScheduleRunPrechecking {
+		t.Fatalf("rejected reuse bind must leave run in prechecking, got %q", r2After.Status)
+	}
+
+	// 3. 讨论任务绑定终端必须返回 ErrWorkerManaged
+	discWorker := "t_disc_1"
+	if err := st.AddTerminal(Terminal{
+		ID:          discWorker,
+		WorkspaceID: "w_1",
+		Agent:       "claude",
+		Permission:  "readonly",
+		State:       "running",
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddTask(Task{
+		ID:           NewID("k_"),
+		Title:        "disc task",
+		WorkspaceID:  "w_1",
+		Worker:       discWorker,
+		DiscussionID: "d_1",
+		Agent:        "claude",
+		Status:       TaskDone,
+		CreatedAt:    now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DetachWorkerTerminal(discWorker, "ask"); !errors.Is(err, ErrWorkerManaged) {
+		t.Fatalf("DetachWorkerTerminal on discussion task worker = %v, want ErrWorkerManaged", err)
 	}
 }

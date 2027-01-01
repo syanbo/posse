@@ -934,9 +934,7 @@ func (d *Daemon) buildSessionChatMeta(s *session, ag, sid, tpath string) rpc.Ses
 		}
 	}
 
-	perm, permLocked, permReason := d.terminalPermissionState(s)
-
-	canDetach, _ := d.terminalCanDetachToWritable(s)
+	ps := d.inspectTerminalPermission(s)
 	return rpc.SessionChatMeta{
 		Agent:                ag,
 		SessionID:            sid,
@@ -946,10 +944,10 @@ func (d *Daemon) buildSessionChatMeta(s *session, ag, sid, tpath string) rpc.Ses
 		Status:               st.Status,
 		Context:              ctxInfo,
 		Bracketed:            s.BracketedPaste(),
-		Permission:           perm,
-		PermissionLocked:     permLocked,
-		PermissionLockReason: permReason,
-		CanDetachToWritable:  canDetach,
+		Permission:           ps.effective,
+		PermissionLocked:     ps.locked,
+		PermissionLockReason: ps.reason,
+		CanDetachToWritable:  ps.canDetach,
 		ObservedPermission:   liveMeta.PermissionMode,
 	}
 }

@@ -1553,6 +1553,25 @@ func TestReadOnlyScheduleMemoryReadAndScheduleQueryCommands(t *testing.T) {
 	if !IsSensitiveReadPathInDir(posseDB, ws, forged) {
 		t.Fatal("forged ScheduleMemoryFile pointing to posse.db must be blocked")
 	}
+	// 显式提供 PosseHome 时，即使敏感目录（如 ~/.ssh）下伪造了同后缀 schedules/<id>/memory.md 也必须拒绝
+	anchored := roots
+	anchored.PosseHome = filepath.Join(home, ".posse")
+	if IsSensitiveReadPathInDir(memFile, ws, anchored) {
+		t.Fatal("expected own schedule memory file under PosseHome readable")
+	}
+	outsideDir := filepath.Join(home, ".ssh", "schedules", "sc_abc123")
+	if err := os.MkdirAll(outsideDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outsideMem := filepath.Join(outsideDir, "memory.md")
+	if err := os.WriteFile(outsideMem, []byte("# outside\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideRoots := anchored
+	outsideRoots.ScheduleMemoryFile = outsideMem
+	if !IsSensitiveReadPathInDir(outsideMem, ws, outsideRoots) {
+		t.Fatal("schedule memory outside PosseHome must be blocked when PosseHome is set")
+	}
 	// 软链逃逸到敏感文件必须拒绝
 	sshDir := filepath.Join(home, ".ssh")
 	if err := os.MkdirAll(sshDir, 0o700); err != nil {

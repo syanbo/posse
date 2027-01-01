@@ -17,7 +17,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound      = errors.New("not found")
+	ErrWorkerManaged = errors.New("worker is managed by discussion")
+	ErrWorkerBusy    = errors.New("worker has active task or schedule run")
+)
 
 type Store struct {
 	db     *sql.DB
@@ -878,27 +882,73 @@ func (s *Store) SetTerminalPermission(id, permission string) error {
 	return err
 }
 
-// DetachWorkerTerminal 在单事务中解除终端与已结束定时任务/任务/只读机器人的绑定并写入新权限，
-// 防止下轮定时任务误复用已被人类接管的可写终端，也避免重启恢复时被旧只读归属重新覆盖。
+// DetachWorkerTerminal 在单事务中先校验终端不属于讨论成员且无在途任务/定时运行，
+// 再解除其与已结束定时任务/任务/只读机器人的绑定并写入新权限；任何校验失败都回滚并返回明确错误（fail-closed）。
 func (s *Store) DetachWorkerTerminal(workerID, permission string) error {
 	if workerID == "" {
 		return nil
 	}
-	tx, err := s.db.Begin()
+	return s.withTx(func(tx *sql.Tx) error {
+		var one int
+		if err := tx.QueryRow(`SELECT 1 FROM disc_members WHERE worker=? LIMIT 1`, workerID).Scan(&one); err == nil {
+			return ErrWorkerManaged
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := tx.QueryRow(`SELECT 1 FROM tasks WHERE worker=? AND discussion_id!='' LIMIT 1`, workerID).Scan(&one); err == nil {
+			return ErrWorkerManaged
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := tx.QueryRow(`SELECT 1 FROM tasks WHERE worker=? AND status=? LIMIT 1`, workerID, TaskRunning).Scan(&one); err == nil {
+			return ErrWorkerBusy
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := tx.QueryRow(`SELECT 1 FROM schedule_runs WHERE status IN (?,?) AND task_id IN (SELECT id FROM tasks WHERE worker=?) LIMIT 1`,
+			ScheduleRunPrechecking, ScheduleRunRunning, workerID).Scan(&one); err == nil {
+			return ErrWorkerBusy
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE schedules SET session_worker='', session_runs=0 WHERE session_worker=?`, workerID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE tasks SET worker='' WHERE worker=? AND status!=?`, workerID, TaskRunning); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE terminals SET bot_id='', permission=? WHERE id=?`, permission, workerID); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
+// ActiveBusyWorkersContext 一次性查询所有存在运行中任务或活跃定时任务轮次的 worker 终端 ID，供列表轮询避免逐终端 N+1 查库。
+func (s *Store) ActiveBusyWorkersContext(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.reader().QueryContext(ctx, `
+		SELECT worker FROM tasks WHERE worker != '' AND status = ?
+		UNION
+		SELECT t.worker FROM schedule_runs r
+		JOIN tasks t ON t.id = r.task_id
+		WHERE t.worker != '' AND r.status IN (?, ?)`,
+		TaskRunning, ScheduleRunPrechecking, ScheduleRunRunning,
+	)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE schedules SET session_worker='', session_runs=0 WHERE session_worker=?`, workerID); err != nil {
-		return err
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var worker string
+		if err := rows.Scan(&worker); err != nil {
+			return nil, err
+		}
+		if worker != "" {
+			out[worker] = true
+		}
 	}
-	if _, err := tx.Exec(`UPDATE tasks SET worker='' WHERE worker=? AND status!='running'`, workerID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE terminals SET bot_id='', permission=? WHERE id=?`, permission, workerID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return out, rows.Err()
 }
 
 // ParkRunningTerminal 把指定运行代次的终端原子转为休眠态（含自然退出后尚未关闭的同代次标签），防止旧实例覆盖已恢复的新实例。
