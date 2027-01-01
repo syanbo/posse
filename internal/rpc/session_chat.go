@@ -115,6 +115,7 @@ type SessionChatMeta struct {
 	Permission           string              `json:"permission,omitempty"`           // ask | skip | readonly
 	PermissionLocked     bool                `json:"permissionLocked,omitempty"`     // 受机器人/定时任务/任务/只读策略托管，禁止在对话底栏提权
 	PermissionLockReason string              `json:"permissionLockReason,omitempty"` // bot | schedule | task | discussion | readonly
+	CanDetachToWritable  bool                `json:"canDetachToWritable,omitempty"`  // 是否允许人类显式脱离只读/托管身份并原地热重启为可写个人会话
 	ObservedPermission   string              `json:"observedPermission,omitempty"`   // 会话记录里观察到的子模式（如 Claude auto / plan / acceptEdits）
 }
 
@@ -291,7 +292,8 @@ type SessionChatContextResult struct {
 // SessionChatPermissionParams 请求切换普通活跃终端的权限档位并原地续接原会话。
 type SessionChatPermissionParams struct {
 	Terminal   string `json:"terminal"`
-	Permission string `json:"permission"` // ask | skip
+	Permission string `json:"permission"`       // ask | skip
+	Detach     bool   `json:"detach,omitempty"` // 人类显式确认脱离只读/定时任务/只读机器人边界并原地重启为可写个人会话
 	Cols       int    `json:"cols,omitempty"`
 	Rows       int    `json:"rows,omitempty"`
 }
@@ -301,6 +303,7 @@ type SessionChatPermissionResult struct {
 	Terminal   string `json:"terminal"`
 	Permission string `json:"permission"`
 	Restarted  bool   `json:"restarted"`
+	Detached   bool   `json:"detached,omitempty"`
 }
 
 // SessionChatQueueAttachment 描述排队消息附带的图片或文件。

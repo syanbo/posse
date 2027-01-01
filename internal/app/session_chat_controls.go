@@ -942,13 +942,14 @@ func (a *app) mountChatPermPopover(anchor ui.Element, termID string, cv *session
 				m := L()
 				ag := a.chatSessionAgent(termID, cv)
 				var perm, observed, lockReason string
-				var locked bool
+				var locked, canDetach bool
 				if cv.usingChatStore() {
 					if meta := cv.store.State().Meta; meta != nil {
 						perm = meta.Permission
 						observed = meta.ObservedPermission
 						locked = meta.PermissionLocked
 						lockReason = meta.PermissionLockReason
+						canDetach = meta.CanDetachToWritable
 					}
 				}
 				busy := a.chatTerminalTurnActive(termID)
@@ -969,6 +970,41 @@ func (a *app) mountChatPermPopover(anchor ui.Element, termID string, cv *session
 							}
 							smallText(chatPermLockNote(m, lockReason), p.faint)
 						})
+						if canDetach && canWrite {
+							hline()
+							detachRow := ui.Row().Key("chat-perm-detach").Style(
+								style.Padding(6, 8),
+								style.Gap(6),
+								style.Radius(rRow),
+								style.Align(style.Center),
+								style.Background(style.Transparent),
+								style.Hover(style.Background(p.wash)),
+								hoverColorTransition,
+							).Role(ui.RoleButton).Label(m.ChatPermDetachAction())
+							if disabled {
+								detachRow.Disabled(true)
+							} else {
+								detachRow.OnClick(func() {
+									cv.closeFooterPop()
+									a.confirm(
+										m.ChatPermDetachConfirmTitle(),
+										m.ChatPermDetachConfirmBody(agentTitle(ag)),
+										m.ChatPermDetachAction(),
+										func() {
+											a.runOnMain(func() { a.switchChatPermissionWith(termID, cv, agent.PermissionAsk, true) })
+										},
+									)
+									a.markDirty()
+								})
+							}
+							detachRow.Children(func() {
+								styledIcon(iconShieldHalf, fsSmall, style.Palette.Accent)
+								smallText(m.ChatPermDetachAction(), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.SingleLine(true))
+							})
+							if busy {
+								smallText(m.ChatPermBusyHint(), p.honey, style.Padding(2, 4))
+							}
+						}
 						return
 					}
 
@@ -1047,6 +1083,10 @@ func (a *app) mountChatPermPopover(anchor ui.Element, termID string, cv *session
 }
 
 func (a *app) switchChatPermission(termID string, cv *sessionCardView, mode string) {
+	a.switchChatPermissionWith(termID, cv, mode, false)
+}
+
+func (a *app) switchChatPermissionWith(termID string, cv *sessionCardView, mode string, detach bool) {
 	if cv == nil || cv.comp.permSwitching {
 		return
 	}
@@ -1063,6 +1103,7 @@ func (a *app) switchChatPermission(termID string, cv *sessionCardView, mode stri
 		_, err := r.client.SessionChatPermission(ctx, rpc.SessionChatPermissionParams{
 			Terminal:   termID,
 			Permission: mode,
+			Detach:     detach,
 		})
 		a.updateScoped(nil, func() {
 			if !r.current() || a.cardViews[termID] != cv {

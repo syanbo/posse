@@ -969,6 +969,10 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 }
 
 func (d *Daemon) restartTerminalWithPermission(ctx context.Context, id string, cols, rows int, grace time.Duration, permOverride string) (*session, error) {
+	return d.restartTerminalWithOptions(ctx, id, cols, rows, grace, permOverride, false)
+}
+
+func (d *Daemon) restartTerminalWithOptions(ctx context.Context, id string, cols, rows int, grace time.Duration, permOverride string, detach bool) (*session, error) {
 	return d.withTerminalRestoreLock(ctx, id, func() (*session, error) {
 		if s := d.liveSession(id); s != nil {
 			if d.exiting.Load() {
@@ -976,6 +980,14 @@ func (d *Daemon) restartTerminalWithPermission(ctx context.Context, id string, c
 			}
 			if d.handoff.active() {
 				return nil, rpc.Errorf(rpc.CodeConflict, "daemon is handing off to a new version, try again")
+			}
+			if detach {
+				if ok, why := d.terminalCanDetachToWritable(s); !ok {
+					if why == "schedule_active" || why == "task_active" {
+						return nil, rpc.Errorf(rpc.CodeBusy, "wait for the active %s to finish before switching to writable", strings.TrimSuffix(why, "_active"))
+					}
+					return nil, rpc.Errorf(rpc.CodePermissionDenied, "terminal cannot detach to writable (%s)", why)
+				}
 			}
 			if s.Running() {
 				if s.agentName() == "antigravity" && s.Agent().SessionID == "" {
@@ -1018,6 +1030,10 @@ func (d *Daemon) restartTerminalWithPermission(ctx context.Context, id string, c
 			if permOverride != "" {
 				effectivePerm = permOverride
 			}
+			botID := s.BotID
+			if detach {
+				botID = ""
+			}
 			revive := store.Terminal{
 				ID:            s.ID,
 				WorkspaceID:   s.WorkspaceID,
@@ -1025,7 +1041,7 @@ func (d *Daemon) restartTerminalWithPermission(ctx context.Context, id string, c
 				Dir:           cmp.Or(s.origDir, s.Dir),
 				Cwd:           rec.cwd,
 				Agent:         rec.agent,
-				BotID:         s.BotID,
+				BotID:         botID,
 				SessionID:     rec.sid,
 				Model:         rec.model,
 				Effort:        rec.effort,
@@ -1039,7 +1055,15 @@ func (d *Daemon) restartTerminalWithPermission(ctx context.Context, id string, c
 				State:         "restart",
 				CreatedAt:     s.CreatedAt,
 			}
-			launchModel, extraEnv := d.restoreLaunchOptions(revive, w)
+			var launchModel agent.Model
+			var extraEnv []string
+			if detach {
+				// 脱离只读/托管身份转为普通个人可写会话：仅继承原会话模型与续接 SessionID，不注入 POSSE_READONLY / POSSE_BOT_ID / POSSE_SCHEDULE_*。
+				launchModel = d.savedOrHistoryModel(revive)
+				launchModel.Permission = effectivePerm
+			} else {
+				launchModel, extraEnv = d.restoreLaunchOptions(revive, w)
+			}
 			revive.Permission = cmp.Or(launchModel.Permission, effectivePerm)
 			launchAgent, argv, st, err := d.restartCommandWithModel(&revive, launchModel)
 			if err != nil {
@@ -1061,6 +1085,11 @@ func (d *Daemon) restartTerminalWithPermission(ctx context.Context, id string, c
 			// 先停掉旧进程树，让原 agent 落盘会话并释放会话锁和内存，再以递增 runGen 启动新进程。
 			s.restarting.Store(true)
 			s.Close(grace)
+			if detach && d.store != nil {
+				if derr := d.store.DetachWorkerTerminal(s.ID, effectivePerm); derr != nil {
+					log.Printf("terminal %s: detach worker metadata: %v", s.ID, derr)
+				}
+			}
 			ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, revive, extraEnv...)
 			if err != nil {
 				cleanupChatQueueTransfer(queueTransfer)
@@ -1070,10 +1099,14 @@ func (d *Daemon) restartTerminalWithPermission(ctx context.Context, id string, c
 			if permOverride != "" && d.store != nil {
 				_ = d.store.SetTerminalPermission(ns.ID, permOverride)
 			}
+			if detach {
+				ns.taskWorker = false
+				d.taskNotify()
+			}
 			ns.importTurnSnapHistory(snapSeq, snapUndo, snapRedo)
 			ns.chatQueue.importHandoff(queueTransfer)
 			applyRestoredAgentState(ns, launchAgent, st)
-			log.Printf("terminal %s: restarted (agent %q, session %q)", id, launchAgent, revive.SessionID)
+			log.Printf("terminal %s: restarted (agent %q, session %q, detach %v)", id, launchAgent, revive.SessionID, detach)
 			return ns, nil
 		}
 

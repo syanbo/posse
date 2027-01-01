@@ -89,6 +89,8 @@ type terminalInfo struct {
 	DiscussionID                  string // 托管该终端的群聊 ID（旧常驻进程没有这个字段）
 	DiscussionTitle               string // 托管该终端的群聊标题
 	MemberName                    string // 托管该终端的群聊成员名
+	Permission                    string // 活跃 Agent 终端的当前权限档位（ask | skip | readonly）
+	CanDetachToWritable           bool   // 只读托管终端是否允许人类显式脱离并热重启为可写个人会话
 }
 
 // navTarget 是侧栏一行选中的东西：工作区，或其中的一个 agent 会话（term 非空）。
@@ -2617,6 +2619,42 @@ func (a *app) restartTerminal(term terminalInfo) {
 				a.mem.poll.at = time.Time{}
 			}
 		})
+	}()
+}
+
+// detachReadOnlyTerminal 人类显式确认后脱离只读/定时任务/只读机器人边界，原地热重启续接当前会话为「逐项确认」可写模式。
+func (a *app) detachReadOnlyTerminal(term terminalInfo) {
+	if term.ID == "" || term.Parked || !term.CanDetachToWritable {
+		return
+	}
+	r := a.request()
+	if !r.canWrite() || r.client == nil || !a.supportsRestart() || a.restarting[term.ID] {
+		return
+	}
+	if a.restarting == nil {
+		a.restarting = map[string]bool{}
+	}
+	a.restarting[term.ID] = true
+	a.markDirty()
+	go func() {
+		ctx, cancel := context.WithTimeout(a.windowContext(), 20*time.Second)
+		defer cancel()
+		_, err := r.client.SessionChatPermission(ctx, rpc.SessionChatPermissionParams{
+			Terminal:   term.ID,
+			Permission: agent.PermissionAsk,
+			Detach:     true,
+		})
+		a.update(func() {
+			delete(a.restarting, term.ID)
+			if err != nil {
+				a.showErr(errtext.Text(err))
+			} else if cv := a.cardViews[term.ID]; cv != nil {
+				cv.comp.ctxData = nil
+				cv.bumpCtx()
+			}
+			a.markDirty()
+		})
+		r.refresh()
 	}()
 }
 

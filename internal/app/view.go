@@ -4705,6 +4705,20 @@ func (a *app) sessionMenu(l locales.Messages, m *popMenu, term terminalInfo, rev
 		if m.Item(l.TabQuickRestart()).Icon(iconRefresh).Disabled(a.restarting[term.ID]).Chosen() {
 			a.restartTerminal(term)
 		}
+		if term.CanDetachToWritable {
+			busy := term.AgentState != nil && (term.AgentState.Status == agent.StatusWorking || term.AgentState.Status == agent.StatusWaiting)
+			if m.Item(l.ChatPermDetachAction()).Icon(iconShieldHalf).Disabled(a.restarting[term.ID] || busy).Chosen() {
+				target := term
+				a.confirm(
+					l.ChatPermDetachConfirmTitle(),
+					l.ChatPermDetachConfirmBody(agentTitle(target.Agent)),
+					l.ChatPermDetachAction(),
+					func() {
+						a.runOnMain(func() { a.detachReadOnlyTerminal(target) })
+					},
+				)
+			}
+		}
 		topGroup = true
 	}
 	if topGroup {

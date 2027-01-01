@@ -878,6 +878,29 @@ func (s *Store) SetTerminalPermission(id, permission string) error {
 	return err
 }
 
+// DetachWorkerTerminal 在单事务中解除终端与已结束定时任务/任务/只读机器人的绑定并写入新权限，
+// 防止下轮定时任务误复用已被人类接管的可写终端，也避免重启恢复时被旧只读归属重新覆盖。
+func (s *Store) DetachWorkerTerminal(workerID, permission string) error {
+	if workerID == "" {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE schedules SET session_worker='', session_runs=0 WHERE session_worker=?`, workerID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE tasks SET worker='' WHERE worker=? AND status!='running'`, workerID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE terminals SET bot_id='', permission=? WHERE id=?`, permission, workerID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // ParkRunningTerminal 把指定运行代次的终端原子转为休眠态（含自然退出后尚未关闭的同代次标签），防止旧实例覆盖已恢复的新实例。
 func (s *Store) ParkRunningTerminal(id string, runGen int64) (bool, error) {
 	res, err := s.db.Exec(`UPDATE terminals SET state='parked', pinned=1 WHERE id=? AND run_gen=? AND state IN ('running','exited','lost','parked')`, id, runGen)

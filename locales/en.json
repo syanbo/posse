@@ -18310,6 +18310,23 @@
       }
     }
   },
+  "chatPermDetachAction": "Switch to writable",
+  "@chatPermDetachAction": {
+    "description": "Button and menu item label to detach a read-only session into a writable personal session."
+  },
+  "chatPermDetachConfirmTitle": "Switch session to writable?",
+  "@chatPermDetachConfirmTitle": {
+    "description": "Confirmation dialog title before detaching a read-only session to writable mode."
+  },
+  "chatPermDetachConfirmBody": "This detaches the session from its read-only schedule or bot and restarts {agent} in Ask mode while keeping this conversation. The original schedule or bot stays read-only.",
+  "@chatPermDetachConfirmBody": {
+    "description": "Confirmation dialog body explaining that detaching restarts the agent in Ask mode without changing the original schedule or bot.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  },
   "chatContextTitle": "Context",
   "@chatContextTitle": {
     "description": "Header title of the context window breakdown popover."

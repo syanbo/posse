@@ -1212,8 +1212,38 @@ func (d *Daemon) terminalPermissionState(s *session) (effective string, locked b
 	return perm, locked, reason
 }
 
-// sessionChatPermission 切换普通活跃终端的权限档位（ask ↔ skip）并原地重启续接当前会话。
-// 受机器人/定时任务/任务/讨论/只读策略托管的终端一律拒绝修改，防止对话底栏绕过安全边界提权。
+// terminalCanDetachToWritable 判定只读锁定终端是否允许人类显式脱离托管身份并原地热重启为可写个人会话：
+// 排除活跃讨论/飞书绑定成员、执行中的定时任务和运行中的子任务，仅放行已结束的只读定时任务、已结束的只读任务、独立只读机器人或只读沙箱终端。
+func (d *Daemon) terminalCanDetachToWritable(s *session) (bool, string) {
+	if s == nil || !s.Running() {
+		return false, "not_running"
+	}
+	if agent.NormalizeName(s.agentName()) == "" {
+		return false, "not_agent"
+	}
+	perm, locked, reason := d.terminalPermissionState(s)
+	if !locked || perm != agent.PermissionReadOnly {
+		return false, "not_readonly"
+	}
+	if reason == "discussion" || s.discWorker.Load() {
+		return false, "discussion"
+	}
+	if d.store != nil {
+		if _, err := d.store.MemberByWorker(s.ID); err == nil {
+			return false, "discussion"
+		}
+		if _, run, err := d.store.ScheduleByWorker(s.ID); err == nil && store.ScheduleRunActive(run.Status) {
+			return false, "schedule_active"
+		}
+		if task, err := d.store.TaskByWorker(s.ID); err == nil && task.Status == store.TaskRunning {
+			return false, "task_active"
+		}
+	}
+	return true, ""
+}
+
+// sessionChatPermission 切换普通活跃终端的权限档位（ask ↔ skip）并原地重启续接当前会话；
+// 受托管的只读终端默认一律拒绝，仅当人类显式传入 detach=true 且满足安全条件时，才原子脱离只读/托管身份并热重启为可写个人会话。
 func (d *Daemon) sessionChatPermission(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err := d.deskRejectTerminalPeer(ctx, "session.chat.permission"); err != nil {
 		return nil, err
@@ -1244,14 +1274,25 @@ func (d *Daemon) sessionChatPermission(ctx context.Context, raw json.RawMessage)
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal is not running an agent session")
 	}
 	cur, locked, reason := d.terminalPermissionState(s)
+	detach := false
 	if locked {
-		return nil, rpc.Errorf(rpc.CodePermissionDenied, "permission mode is managed (%s) and cannot be changed here", reason)
+		if !p.Detach {
+			return nil, rpc.Errorf(rpc.CodePermissionDenied, "permission mode is managed (%s) and cannot be changed here", reason)
+		}
+		canDetach, why := d.terminalCanDetachToWritable(s)
+		if !canDetach {
+			if why == "schedule_active" || why == "task_active" {
+				return nil, rpc.Errorf(rpc.CodeBusy, "wait for the active %s to finish before switching to writable", strings.TrimSuffix(why, "_active"))
+			}
+			return nil, rpc.Errorf(rpc.CodePermissionDenied, "permission mode is managed (%s) and cannot be detached to writable", cmp.Or(why, reason))
+		}
+		detach = true
 	}
 	st := s.Agent().Status
 	if st == agent.StatusWorking || st == agent.StatusWaiting {
 		return nil, rpc.Errorf(rpc.CodeBusy, "wait for the current turn to finish before changing permission mode")
 	}
-	if cur == want {
+	if !detach && cur == want {
 		s.mu.Lock()
 		s.permission = want
 		s.mu.Unlock()
@@ -1264,12 +1305,13 @@ func (d *Daemon) sessionChatPermission(ctx context.Context, raw json.RawMessage)
 			Restarted:  false,
 		}, nil
 	}
-	if _, err := d.restartTerminalWithPermission(ctx, s.ID, p.Cols, p.Rows, 2*time.Second, want); err != nil {
+	if _, err := d.restartTerminalWithOptions(ctx, s.ID, p.Cols, p.Rows, 2*time.Second, want, detach); err != nil {
 		return nil, err
 	}
 	return rpc.SessionChatPermissionResult{
 		Terminal:   s.ID,
 		Permission: want,
 		Restarted:  true,
+		Detached:   detach,
 	}, nil
 }

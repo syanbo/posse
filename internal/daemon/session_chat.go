@@ -936,6 +936,7 @@ func (d *Daemon) buildSessionChatMeta(s *session, ag, sid, tpath string) rpc.Ses
 
 	perm, permLocked, permReason := d.terminalPermissionState(s)
 
+	canDetach, _ := d.terminalCanDetachToWritable(s)
 	return rpc.SessionChatMeta{
 		Agent:                ag,
 		SessionID:            sid,
@@ -948,6 +949,7 @@ func (d *Daemon) buildSessionChatMeta(s *session, ag, sid, tpath string) rpc.Ses
 		Permission:           perm,
 		PermissionLocked:     permLocked,
 		PermissionLockReason: permReason,
+		CanDetachToWritable:  canDetach,
 		ObservedPermission:   liveMeta.PermissionMode,
 	}
 }

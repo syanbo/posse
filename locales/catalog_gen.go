@@ -59771,6 +59771,60 @@ func (msgs Messages) ChatPermTip(mode string) string {
 	return Catalog.Format(msgs.locale, "chatPermTip", map[string]any{"mode": mode})
 }
 
+// ChatPermDetachAction says "Switch to writable"
+// in the language the app shows.
+//
+// Button and menu item label to detach a read-only session into a writable
+// personal session.
+func ChatPermDetachAction() string {
+	return Catalog.Say("chatPermDetachAction", nil)
+}
+
+// ChatPermDetachAction says "Switch to writable"
+// in the language of msgs.
+//
+// Button and menu item label to detach a read-only session into a writable
+// personal session.
+func (msgs Messages) ChatPermDetachAction() string {
+	return Catalog.Format(msgs.locale, "chatPermDetachAction", nil)
+}
+
+// ChatPermDetachConfirmTitle says "Switch session to writable?"
+// in the language the app shows.
+//
+// Confirmation dialog title before detaching a read-only session to
+// writable mode.
+func ChatPermDetachConfirmTitle() string {
+	return Catalog.Say("chatPermDetachConfirmTitle", nil)
+}
+
+// ChatPermDetachConfirmTitle says "Switch session to writable?"
+// in the language of msgs.
+//
+// Confirmation dialog title before detaching a read-only session to
+// writable mode.
+func (msgs Messages) ChatPermDetachConfirmTitle() string {
+	return Catalog.Format(msgs.locale, "chatPermDetachConfirmTitle", nil)
+}
+
+// ChatPermDetachConfirmBody says "This detaches the session from its read-only schedule or bot and restarts {agent} in Ask mode while keeping this conv…"
+// in the language the app shows.
+//
+// Confirmation dialog body explaining that detaching restarts the agent in
+// Ask mode without changing the original schedule or bot.
+func ChatPermDetachConfirmBody(agent string) string {
+	return Catalog.Say("chatPermDetachConfirmBody", map[string]any{"agent": agent})
+}
+
+// ChatPermDetachConfirmBody says "This detaches the session from its read-only schedule or bot and restarts {agent} in Ask mode while keeping this conv…"
+// in the language of msgs.
+//
+// Confirmation dialog body explaining that detaching restarts the agent in
+// Ask mode without changing the original schedule or bot.
+func (msgs Messages) ChatPermDetachConfirmBody(agent string) string {
+	return Catalog.Format(msgs.locale, "chatPermDetachConfirmBody", map[string]any{"agent": agent})
+}
+
 // ChatContextTitle says "Context"
 // in the language the app shows.
 //

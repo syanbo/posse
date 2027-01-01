@@ -485,3 +485,179 @@ func TestSessionChatPermissionGuardsAndSwitch(t *testing.T) {
 		t.Fatalf("persisted terminal permission = %q err=%v, want ask", saved.Permission, err)
 	}
 }
+
+func TestSessionChatPermissionDetachReadOnlyGuardsAndRestart(t *testing.T) {
+	d, w := newTestDaemon(t)
+	stubBin := t.TempDir()
+	stubClaude := filepath.Join(stubBin, "claude")
+	if err := os.WriteFile(stubClaude, []byte("#!/bin/sh\nexec /bin/cat\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// 1. 构造一条开启会话复用的只读定时任务及其运行记录 + worker 终端
+	sc := store.Schedule{
+		ID:          store.NewID("sc_"),
+		Name:        "Weekly Audit",
+		Enabled:     true,
+		Expr:        "0 18 * * 5",
+		Timezone:    "Asia/Shanghai",
+		ProjectID:   w.ProjectID,
+		WorkspaceID: w.ID,
+		Agent:       "claude",
+		Permission:  store.SchedulePermReadOnly,
+		SessionMode: store.ScheduleSessionReuse,
+		Prompt:      "audit",
+	}
+	if err := d.store.AddSchedule(sc); err != nil {
+		t.Fatal(err)
+	}
+	d.handoff.startMu.RLock()
+	schedSess, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{
+		Permission: agent.PermissionReadOnly,
+	})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch schedule stub terminal: %v", err)
+	}
+	t.Cleanup(func() {
+		if cur := d.liveSession(schedSess.ID); cur != nil {
+			d.closeSessions([]*session{cur}, time.Second)
+		}
+	})
+	schedSess.taskWorker = true
+	schedSess.SetAgent(host.AgentState{Status: agent.StatusIdle, SessionID: "sid-sched-1", At: time.Now()})
+
+	tk := store.Task{
+		ID:          store.NewID("k_"),
+		Title:       "[Schedule] Weekly Audit",
+		WorkspaceID: w.ID,
+		Worker:      schedSess.ID,
+		Agent:       "claude",
+		Permission:  store.BotPermReadOnly,
+		Status:      store.TaskRunning,
+		CreatedAt:   time.Now(),
+	}
+	if err := d.store.AddTask(tk); err != nil {
+		t.Fatal(err)
+	}
+	run := store.ScheduleRun{
+		ID:          store.NewID("sr_"),
+		ScheduleID:  sc.ID,
+		TaskID:      tk.ID,
+		WorkspaceID: w.ID,
+		TriggerKind: "cron",
+		Status:      store.ScheduleRunRunning,
+		ScheduledAt: time.Now(),
+	}
+	if _, err := d.store.AddScheduleRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.store.SetScheduleSession(sc.ID, schedSess.ID, 1, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 运行中的定时任务不可脱离提权（返回 busy）
+	if meta := d.buildSessionChatMeta(schedSess, "claude", "sid-sched-1", ""); meta.CanDetachToWritable {
+		t.Fatalf("active schedule run must not be detachable: %+v", meta)
+	}
+	detachAskRaw, _ := json.Marshal(rpc.SessionChatPermissionParams{
+		Terminal:   schedSess.ID,
+		Permission: agent.PermissionAsk,
+		Detach:     true,
+	})
+	if _, err := d.sessionChatPermission(context.Background(), detachAskRaw); err == nil {
+		t.Fatal("expected busy error when detaching active schedule worker")
+	} else {
+		desktopErrorCode(t, err, rpc.CodeBusy)
+	}
+
+	// 2. 定时任务结束后（needs_review + task done）：允许人类显式脱离，但仍拒绝终端 PeerPID 自我提权和无 detach 参数的提权
+	now := time.Now()
+	if _, err := d.store.FinishTask(tk.ID, store.TaskDone, "done", "", now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.store.FinishScheduleRunCAS(run.ID, []string{store.ScheduleRunRunning}, store.ScheduleRun{
+		Status:  store.ScheduleRunNeedsReview,
+		Summary: "done",
+		EndedAt: &now,
+		Unread:  true,
+	}); err != nil || !ok {
+		t.Fatalf("FinishScheduleRunCAS = (%v, %v)", ok, err)
+	}
+	if meta := d.buildSessionChatMeta(schedSess, "claude", "sid-sched-1", ""); !meta.PermissionLocked || !meta.CanDetachToWritable {
+		t.Fatalf("finished readonly schedule meta = %+v, want locked & canDetachToWritable=true", meta)
+	}
+	if info := d.terminalInfo(schedSess); info.Permission != agent.PermissionReadOnly || !info.CanDetachToWritable {
+		t.Fatalf("finished readonly schedule terminalInfo = %+v, want readonly & canDetachToWritable=true", info)
+	}
+	termCtx := rpc.WithPeerPID(context.Background(), schedSess.Pid())
+	if _, err := d.sessionChatPermission(termCtx, detachAskRaw); err == nil {
+		t.Fatal("expected permission_denied when managed terminal tries to self-detach")
+	} else {
+		desktopErrorCode(t, err, rpc.CodePermissionDenied)
+	}
+	noDetachRaw, _ := json.Marshal(rpc.SessionChatPermissionParams{Terminal: schedSess.ID, Permission: agent.PermissionAsk})
+	if _, err := d.sessionChatPermission(context.Background(), noDetachRaw); err == nil {
+		t.Fatal("expected permission_denied without explicit detach=true")
+	} else {
+		desktopErrorCode(t, err, rpc.CodePermissionDenied)
+	}
+
+	// 3. 人类显式调用 detach=true：原地热重启为 ask 个人会话、解绑 schedule 复用与 task 归属，且原 schedule 仍保持 readonly
+	resAny, err := d.sessionChatPermission(context.Background(), detachAskRaw)
+	if err != nil {
+		t.Fatalf("human detach readonly -> ask failed: %v", err)
+	}
+	res := resAny.(rpc.SessionChatPermissionResult)
+	if res.Permission != agent.PermissionAsk || !res.Restarted || !res.Detached {
+		t.Fatalf("detach result = %+v, want ask/restarted=true/detached=true", res)
+	}
+	after := d.liveSession(schedSess.ID)
+	if after == nil {
+		t.Fatal("expected restarted live session after detach")
+	}
+	if after.BotID != "" || after.taskWorker {
+		t.Fatalf("detached session still carries managed identity: botID=%q taskWorker=%v", after.BotID, after.taskWorker)
+	}
+	metaAfter := d.buildSessionChatMeta(after, "claude", "sid-sched-1", "")
+	if metaAfter.Permission != agent.PermissionAsk || metaAfter.PermissionLocked || metaAfter.CanDetachToWritable {
+		t.Fatalf("meta after detach = %+v, want ask/unlocked/canDetach=false", metaAfter)
+	}
+	scAfter, err := d.store.Schedule(sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scAfter.Permission != store.SchedulePermReadOnly || scAfter.SessionWorker != "" || scAfter.SessionRuns != 0 {
+		t.Fatalf("schedule after detach = %+v, want readonly and cleared SessionWorker/SessionRuns", scAfter)
+	}
+	if _, _, err := d.store.ScheduleByWorker(schedSess.ID); err == nil {
+		t.Fatal("detached terminal must no longer resolve via ScheduleByWorker")
+	}
+
+	// 4. 讨论/飞书绑定只读成员绝不允许 detach 提权
+	d.handoff.startMu.RLock()
+	discSess, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{
+		Permission: agent.PermissionReadOnly,
+	})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{discSess}, time.Second) })
+	discSess.discWorker.Store(true)
+	discSess.SetAgent(host.AgentState{Status: agent.StatusIdle, SessionID: "sid-disc-1", At: time.Now()})
+	if meta := d.buildSessionChatMeta(discSess, "claude", "sid-disc-1", ""); meta.CanDetachToWritable {
+		t.Fatalf("discussion worker must never be detachable: %+v", meta)
+	}
+	discDetachRaw, _ := json.Marshal(rpc.SessionChatPermissionParams{
+		Terminal:   discSess.ID,
+		Permission: agent.PermissionAsk,
+		Detach:     true,
+	})
+	if _, err := d.sessionChatPermission(context.Background(), discDetachRaw); err == nil {
+		t.Fatal("expected permission_denied when trying to detach discussion worker")
+	} else {
+		desktopErrorCode(t, err, rpc.CodePermissionDenied)
+	}
+}

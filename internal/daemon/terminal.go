@@ -75,9 +75,11 @@ type terminalInfo struct {
 	// Lark 表示该终端属于当前活跃飞书绑定讨论的 worker
 	Lark bool `json:"lark,omitempty"`
 	// DiscussionID / DiscussionTitle / MemberName 标识该终端由哪个群聊（讨论）及成员托管，供工作区折叠与回跳。
-	DiscussionID    string `json:"discussionId,omitempty"`
-	DiscussionTitle string `json:"discussionTitle,omitempty"`
-	MemberName      string `json:"memberName,omitempty"`
+	DiscussionID        string `json:"discussionId,omitempty"`
+	DiscussionTitle     string `json:"discussionTitle,omitempty"`
+	MemberName          string `json:"memberName,omitempty"`
+	Permission          string `json:"permission,omitempty"`          // 活跃 Agent 终端的当前权限档位（ask | skip | readonly）
+	CanDetachToWritable bool   `json:"canDetachToWritable,omitempty"` // 只读托管终端是否允许人类显式脱离并热重启为可写个人会话
 }
 
 func (d *Daemon) larkTerminalIDs() map[string]bool {
@@ -151,6 +153,15 @@ func (d *Daemon) terminalInfoWithMeta(s *session, meta store.DiscussionTerminalM
 	}
 	if info.Agent == "antigravity" {
 		info.AntigravityDir, info.AntigravityDirs = v.agyDir, v.agyDirs
+	}
+	if info.Running && info.Agent != "" {
+		s.mu.Lock()
+		perm := strings.TrimSpace(s.permission)
+		s.mu.Unlock()
+		info.Permission = perm
+		if perm == agent.PermissionReadOnly && meta.DiscussionID == "" {
+			info.CanDetachToWritable, _ = d.terminalCanDetachToWritable(s)
+		}
 	}
 	if !info.Running {
 		code := s.ExitCode()

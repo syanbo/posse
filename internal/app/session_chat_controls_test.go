@@ -226,6 +226,56 @@ func TestChatFooterPermissionChipAndLockedState(t *testing.T) {
 	if !ttL.HasText(m.ChatPermLockedBot()) {
 		t.Fatalf("expected locked bot explanation, texts=%v", ttL.Texts())
 	}
+	if _, hasDetach := ttL.Find(m.ChatPermDetachAction()); hasDetach {
+		t.Fatal("non-detachable locked session must not render detach button")
+	}
+
+	// 可脱离的只读定时任务终端：点开只读芯片应看到「解除只读并继续」，经二次确认后发出 detach=true, permission=ask。
+	var detachCalls []rpc.SessionChatPermissionParams
+	detachExtra := map[string]func(json.RawMessage) (any, error){
+		"session.chat.permission": func(raw json.RawMessage) (any, error) {
+			var p rpc.SessionChatPermissionParams
+			_ = rpc.Decode(raw, &p)
+			mu.Lock()
+			detachCalls = append(detachCalls, p)
+			mu.Unlock()
+			return rpc.SessionChatPermissionResult{Terminal: p.Terminal, Permission: p.Permission, Restarted: true, Detached: true}, nil
+		},
+	}
+	schedMeta := &rpc.SessionChatMeta{
+		Agent:                "claude",
+		SessionID:            "sid-sched-1",
+		Permission:           agent.PermissionReadOnly,
+		PermissionLocked:     true,
+		PermissionLockReason: "schedule",
+		CanDetachToWritable:  true,
+		Bracketed:            true,
+	}
+	aD, cvD, _ := setupFooterControlsApp(t, "claude", agent.StatusIdle, schedMeta, detachExtra)
+	ttD := newTester(func() {
+		renderFooterForTest(aD, cvD)()
+		aD.confirmDialog()
+	}, 960, 720)
+	settle(ttD)
+	if err := ttD.Click(m.ChatPermTip(m.ChatPermReadOnly())); err != nil {
+		t.Fatalf("click detachable readonly perm chip: %v", err)
+	}
+	settle(ttD)
+	if err := ttD.Click(m.ChatPermDetachAction()); err != nil {
+		t.Fatalf("click detach readonly button: %v (texts=%v)", err, ttD.Texts())
+	}
+	settle(ttD)
+	if !ttD.HasText(m.ChatPermDetachConfirmTitle()) {
+		t.Fatalf("expected detach confirm dialog, texts=%v", ttD.Texts())
+	}
+	if err := ttD.Click(m.ChatPermDetachAction()); err != nil {
+		t.Fatalf("confirm detach readonly: %v (texts=%v)", err, ttD.Texts())
+	}
+	waitCard(t, aD, ttD, "detach session.chat.permission called", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(detachCalls) == 1 && detachCalls[0].Terminal == "t1" && detachCalls[0].Permission == agent.PermissionAsk && detachCalls[0].Detach
+	})
 }
 
 func TestChatFooterContextPopoverBreakdownExpandAndCompact(t *testing.T) {
