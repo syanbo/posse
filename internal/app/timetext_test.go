@@ -100,14 +100,16 @@ func TestDayTextsEnglish(t *testing.T) {
 		t.Errorf("commitStamp %q", got)
 	}
 
-	groups := map[time.Time]string{today: "Today", yesterday: "Yesterday", lastYear: "Older",
+	// 跨年日期在 1 月份距今不足 30 天，不能兼作 Older（>30 天）分组样本，单独构造 45 天前的日期。
+	older := now.AddDate(0, 0, -45)
+	groups := map[time.Time]string{today: "Today", yesterday: "Yesterday", older: "Older",
 		now.AddDate(0, 0, -5): "Previous 7 Days", now.AddDate(0, 0, -20): "Previous 30 Days"}
 	for d, want := range groups {
 		if got := dayGroupText(en, dayGroup(d)); got != want {
 			t.Errorf("dayGroup(%v) = %q, want %q", d, got, want)
 		}
 	}
-	if got := dayGroupText(zh, dayGroup(lastYear)); got != "1 个月前" {
+	if got := dayGroupText(zh, dayGroup(older)); got != "1 个月前" {
 		t.Errorf("zh dayGroup %q", got)
 	}
 }
