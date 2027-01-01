@@ -19,12 +19,16 @@ class SessionTitle extends StatelessWidget {
     required this.tab,
     this.model,
     this.ended = false,
+    this.showContext = true,
   });
 
   final SessionTab tab;
 
   /// 给了就在和电脑断开时把下方状态行临时换成重连进度。
   final PosseAppModel? model;
+
+  /// 是否在顶栏状态行内显示紧凑 ContextMeter（终端页开启，对话页统一收口到底栏上下文表盘）。
+  final bool showContext;
 
   @override
   Widget build(BuildContext context) {
@@ -169,7 +173,7 @@ extension on SessionTitle {
                   preferredGap: 8,
                   minGap: 4,
                   children: [
-                    ContextMeter(tab: tab, model: model, gap: 0),
+                    if (showContext) ContextMeter(tab: tab, model: model, gap: 0),
                     ValueListenableBuilder<int>(
                       valueListenable: model.latencyNotifier,
                       builder: (context, _, _) => LatencyLabel(

@@ -1044,13 +1044,17 @@ class _ChatPermissionDockState extends State<ChatPermissionDock> {
 class ChatQueueTrayThumb {
   const ChatQueueTrayThumb({
     required this.label,
+    this.thumbKey = '',
     this.loadThumb,
     this.loadFull,
   });
 
   final String label;
+  final String thumbKey;
   final Future<Uint8List?> Function()? loadThumb;
   final Future<Uint8List?> Function()? loadFull;
+
+  String get effectiveKey => thumbKey.isNotEmpty ? thumbKey : label;
 }
 
 /// 排队消息托盘内的单条展示模型（活跃会话与机器人共用）。
@@ -1146,12 +1150,17 @@ class ChatQueueTray extends StatelessWidget {
                     color: c.faint,
                   ),
                   const SizedBox(width: 4),
-                  Text(
-                    l.chatQueueTitle,
-                    style: TextStyle(
-                      fontSize: Fs.small,
-                      fontWeight: Fw.medium,
-                      color: c.text,
+                  Flexible(
+                    flex: 0,
+                    child: Text(
+                      l.chatQueueTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: Fs.small,
+                        fontWeight: Fw.medium,
+                        color: c.text,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -1295,15 +1304,20 @@ class ChatQueueTray extends StatelessWidget {
             const SizedBox(width: 8),
           ],
           if (entry.sourceTag.isNotEmpty) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: c.soft(c.sky),
-                borderRadius: BorderRadius.circular(Rd.small),
-              ),
-              child: Text(
-                entry.sourceTag,
-                style: TextStyle(fontSize: Fs.tiny, color: c.sky),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 96),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: c.soft(c.sky),
+                  borderRadius: BorderRadius.circular(Rd.small),
+                ),
+                child: Text(
+                  entry.sourceTag,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: Fs.tiny, color: c.sky),
+                ),
               ),
             ),
             const SizedBox(width: 6),
@@ -1403,8 +1417,8 @@ class _QueueThumbTileState extends State<_QueueThumbTile> {
   @override
   void didUpdateWidget(_QueueThumbTile old) {
     super.didUpdateWidget(old);
-    if (old.thumb.label != widget.thumb.label ||
-        old.thumb.loadThumb != widget.thumb.loadThumb) {
+    if (old.thumb.effectiveKey != widget.thumb.effectiveKey ||
+        (old.thumb.loadThumb == null) != (widget.thumb.loadThumb == null)) {
       _future = widget.thumb.loadThumb?.call() ?? Future.value(null);
     }
   }
@@ -1412,6 +1426,9 @@ class _QueueThumbTileState extends State<_QueueThumbTile> {
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
+    final cachePx = (24 * MediaQuery.devicePixelRatioOf(context))
+        .round()
+        .clamp(24, 128);
     return GestureDetector(
       onTap: widget.onTap,
       child: ClipRRect(
@@ -1434,6 +1451,7 @@ class _QueueThumbTileState extends State<_QueueThumbTile> {
                   bytes,
                   width: 24,
                   height: 24,
+                  cacheWidth: cachePx,
                   fit: BoxFit.cover,
                   gaplessPlayback: true,
                 );
@@ -1447,20 +1465,35 @@ class _QueueThumbTileState extends State<_QueueThumbTile> {
   }
 }
 
-/// 底部停靠栈安全容器：常规高度自适应内容，所有停靠栏同时展开或弹出软键盘时平滑限高滚动，避免 RenderFlex 溢出。
+/// 底部停靠栈安全容器：常规高度自适应内容；当空间紧张（横屏/小屏弹软键盘或四栏全展开）时
+/// 严格按外层 LayoutBuilder 扣除顶栏/输入卡与最小消息流高度后的真实上限限高滚动，绝不硬保底引发 RenderFlex 溢出。
 class ChatDockContainer extends StatelessWidget {
-  const ChatDockContainer({super.key, required this.children});
+  const ChatDockContainer({
+    super.key,
+    required this.children,
+    this.maxHeight,
+  });
 
   final List<Widget> children;
+  final double? maxHeight;
 
   @override
   Widget build(BuildContext context) {
     if (children.isEmpty) return const SizedBox.shrink();
-    final mq = MediaQuery.of(context);
-    final avail = (mq.size.height - mq.viewInsets.bottom - mq.padding.vertical)
-        .clamp(160.0, double.infinity);
+    final double limit;
+    if (maxHeight != null) {
+      limit = maxHeight!;
+    } else {
+      final mq = MediaQuery.of(context);
+      final avail = math.max(
+        0.0,
+        mq.size.height - mq.viewInsets.bottom - mq.padding.vertical,
+      );
+      limit = avail * 0.45;
+    }
+    if (limit <= 0) return const SizedBox.shrink();
     return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: avail * 0.52),
+      constraints: BoxConstraints(maxHeight: limit),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1959,6 +1992,13 @@ class _ChatContextBreakdownSheetState
     final barTotal = (data != null && data.maxTokens > 0)
         ? data.maxTokens
         : (data?.totalTokens ?? 0);
+    final renderedCatTokens = usedCats.isNotEmpty
+        ? usedCats.fold<int>(
+            0,
+            (sum, cat) => sum + (cat.tokens > 0 ? cat.tokens : 0),
+          )
+        : (data?.totalTokens ?? 0);
+    final remainingFlex = math.max(0, barTotal - renderedCatTokens);
 
     return SafeArea(
       top: false,
@@ -2065,8 +2105,8 @@ class _ChatContextBreakdownSheetState
                                 flex: data.totalTokens,
                                 child: Container(color: c.sky),
                               ),
-                            if (barTotal > data.totalTokens)
-                              Spacer(flex: barTotal - data.totalTokens),
+                            if (remainingFlex > 0)
+                              Spacer(flex: remainingFlex),
                           ],
                         ),
                 ),

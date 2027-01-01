@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:posse_mobile/app_state.dart';
+import 'package:posse_mobile/chat/dock_widgets.dart';
 import 'package:posse_mobile/chat/task_jump.dart';
 import 'package:posse_mobile/discussions/api.dart';
 import 'package:posse_mobile/discussions/models.dart';
@@ -699,6 +700,449 @@ void main() {
 
       await t.pumpWidget(const SizedBox());
       await t.pump();
+    },
+  );
+
+  testWidgets(
+    'Idle DiscussionRoom with recalledAttachments blocks old daemon and never silently drops images via discussion.post (P0-2)',
+    (t) async {
+      // 1. 已知老常驻进程（hostStatus 声明不含 chatQueue）+ 空闲 + 队列已空 + 持久化恢复召回附件
+      SharedPreferences.setMockInitialValues({
+        DiscussionStorage('mac-disc', 'room_idle_old').key: jsonEncode({
+          'body': '空闲带召回图',
+          'recalledAttachments': [
+            {
+              'token': 'rtok_idle',
+              'attachmentId': 'att_idle_1',
+              'name': 'shot.png',
+              'type': 'image/png',
+              'size': 68,
+            },
+          ],
+        }),
+      });
+      final rpc1 = _FakeDiscRpc()
+        ..handler = (method, params) async {
+          if (method == 'discussion.show') {
+            return {
+              'discussion': {
+                'key': 'room_idle_old',
+                'title': 'Keke',
+                'status': 'active',
+                'botId': 'bot_1',
+                'rev': 1,
+                'msgSeq': 0,
+              },
+              'members': [
+                {'id': 'mb1', 'name': 'Keke', 'agent': 'claude', 'botId': 'bot_1'},
+              ],
+              'messages': const <Object?>[],
+              'executions': const <Object?>[],
+            };
+          }
+          return {};
+        };
+      final legacyHost = HostStatusInfo(
+        serverCapabilities: {'posse.discussions.v1'},
+      );
+      final model1 = _FakeDiscModel(rpc1, hostStatus: legacyHost);
+      addTearDown(model1.dispose);
+      await t.pumpWidget(
+        _wrapZh(
+          DiscussionRoom(
+            api: DiscussionApi(model1),
+            room: 'room_idle_old',
+            self: 'self',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      await t.tap(find.byTooltip('发送'));
+      await t.pumpAndSettle();
+      expect(rpc1.calls.where((c) => c.method == 'discussion.post'), isEmpty);
+      expect(
+        rpc1.calls.where((c) => c.method == 'discussion.queue.enqueue'),
+        isEmpty,
+      );
+      expect(find.textContaining('不支持召回附件'), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+
+      // 2. hostStatus 尚未返回（null）+ 空闲 + 召回附件：强制走 queue.enqueue 探测，遇 method_not_found 绝不降级 post
+      SharedPreferences.setMockInitialValues({
+        DiscussionStorage('mac-disc', 'room_idle_probe').key: jsonEncode({
+          'body': '待探测老端',
+          'recalledAttachments': [
+            {
+              'token': 'rtok_probe',
+              'attachmentId': 'att_probe_1',
+              'name': 'shot.png',
+              'type': 'image/png',
+              'size': 68,
+            },
+          ],
+        }),
+      });
+      final rpc2 = _FakeDiscRpc()
+        ..handler = (method, params) async {
+          if (method == 'discussion.show') {
+            return {
+              'discussion': {
+                'key': 'room_idle_probe',
+                'title': 'Keke',
+                'status': 'active',
+                'botId': 'bot_1',
+                'rev': 1,
+                'msgSeq': 0,
+              },
+              'members': [
+                {'id': 'mb1', 'name': 'Keke', 'agent': 'claude', 'botId': 'bot_1'},
+              ],
+              'messages': const <Object?>[],
+              'executions': const <Object?>[],
+            };
+          }
+          if (method == 'discussion.queue.enqueue') {
+            throw RpcException('method_not_found', 'Unknown method');
+          }
+          return {};
+        };
+      final model2 = _FakeDiscModel(rpc2);
+      addTearDown(model2.dispose);
+      await t.pumpWidget(
+        _wrapZh(
+          DiscussionRoom(
+            api: DiscussionApi(model2),
+            room: 'room_idle_probe',
+            self: 'self',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      await t.tap(find.byTooltip('发送'));
+      await t.pumpAndSettle();
+      expect(
+        rpc2.calls.any((c) => c.method == 'discussion.queue.enqueue'),
+        isTrue,
+      );
+      expect(rpc2.calls.where((c) => c.method == 'discussion.post'), isEmpty);
+      expect(find.textContaining('不支持召回附件'), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Pure owner Feishu p2p keeps 1:1 direct layout and recognizes owner even when Mac profile name differs from Feishu real name (P1-1)',
+    (t) async {
+      final rpc = _FakeDiscRpc()
+        ..handler = (method, params) async {
+          if (method == 'discussion.profile.get') {
+            return {'id': 'host_self', 'name': 'dengbo'};
+          }
+          if (method == 'discussion.show') {
+            return {
+              'discussion': {
+                'key': 'p2p_owner',
+                'title': 'Keke',
+                'host': 'host_self',
+                'status': 'active',
+                'botId': 'bot_1',
+                'lark': true,
+                'larkChatType': 'p2p',
+                'rev': 2,
+                'msgSeq': 2,
+              },
+              'members': [
+                {
+                  'id': 'mb1',
+                  'name': 'Keke',
+                  'agent': 'claude',
+                  'botId': 'bot_1',
+                  'owner': 'self',
+                },
+              ],
+              'messages': [
+                {
+                  'id': 'm1',
+                  'seq': 1,
+                  'kind': 'user',
+                  'authorId': 'host_self',
+                  'authorName': '邓博',
+                  'body':
+                      '[Feishu chat_id=oc_p2p chat_type=p2p message_id=om_1 sender=邓博]\n\n纯主人飞书单聊测试',
+                  'target': 'mb1',
+                  'execution': 'x1',
+                  'createdAt': '2026-12-25T10:00:00Z',
+                },
+                {
+                  'id': 'm2',
+                  'seq': 2,
+                  'kind': 'reply',
+                  'authorMember': 'mb1',
+                  'authorName': 'Keke',
+                  'authorAgent': 'claude',
+                  'execution': 'x1',
+                  'body': '直聊无框回复。',
+                  'createdAt': '2026-12-25T10:00:05Z',
+                },
+              ],
+              'executions': [
+                {
+                  'id': 'x1',
+                  'message': 'm1',
+                  'member': 'mb1',
+                  'reply': 'm2',
+                  'state': 'done',
+                },
+              ],
+            };
+          }
+          return {};
+        };
+      final model = _FakeDiscModel(rpc);
+      addTearDown(model.dispose);
+      await t.pumpWidget(
+        _wrapZh(
+          DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'p2p_owner',
+            self: 'host_self',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      // 纯主人飞书 p2p 应判定为 1:1 直聊：不画普通完成的 #1 分隔条，不把主人判成同事（无同事左对齐头行「·」）
+      expect(find.text('#1'), findsNothing);
+      expect(find.text('纯主人飞书单聊测试'), findsOneWidget);
+      expect(find.text('直聊无框回复。'), findsOneWidget);
+      final roomState = t.state(find.byType(DiscussionRoom)) as dynamic;
+      expect(roomState.isDirectBotChat, isTrue);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+
+      // 个人飞书分身/外部白名单单聊（lark: true, p2p, discussion.botId 为空但成员绑 botId）在空态也必须返回 false
+      final rpcPersona = _FakeDiscRpc()
+        ..handler = (method, params) async {
+          if (method == 'discussion.show') {
+            return {
+              'discussion': {
+                'key': 'p2p_persona',
+                'title': '外部同事单聊',
+                'status': 'active',
+                'lark': true,
+                'larkChatType': 'p2p',
+                'rev': 1,
+                'msgSeq': 0,
+              },
+              'members': [
+                {
+                  'id': 'mb1',
+                  'name': 'Keke',
+                  'agent': 'claude',
+                  'botId': 'bot_1',
+                  'owner': 'self',
+                },
+              ],
+              'messages': const <Object?>[],
+              'executions': const <Object?>[],
+            };
+          }
+          return {};
+        };
+      final modelPersona = _FakeDiscModel(rpcPersona);
+      addTearDown(modelPersona.dispose);
+      await t.pumpWidget(
+        _wrapZh(
+          DiscussionRoom(
+            api: DiscussionApi(modelPersona),
+            room: 'p2p_persona',
+            self: 'host_self',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final personaState = t.state(find.byType(DiscussionRoom)) as dynamic;
+      expect(personaState.isDirectBotChat, isFalse);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'DiscussionRoom 2s polling does not starve 4s completed Todo auto-dismiss, clears clientId on draft edit, and avoids overflow with long sourceTag + keyboard (P1-2, P1-3, P1-4, P1-5)',
+    (t) async {
+      var failQueue = true;
+      final rpc = _FakeDiscRpc()
+        ..handler = (method, params) async {
+          if (method == 'discussion.show') {
+            return {
+              'discussion': {
+                'key': 'room_poll_todo',
+                'title': '研发群',
+                'status': 'active',
+                'botId': 'bot_1',
+                'lark': true,
+                'larkChatType': 'group',
+                'rev': 3,
+                'msgSeq': 2,
+              },
+              'members': [
+                {
+                  'id': 'mb1',
+                  'name': 'Keke',
+                  'agent': 'claude',
+                  'botId': 'bot_1',
+                  'owner': 'self',
+                },
+              ],
+              'messages': [
+                {
+                  'id': 'm1',
+                  'seq': 1,
+                  'kind': 'user',
+                  'authorId': 'lark:ou_long',
+                  'authorName': '超级无敌长的飞书外部同事名字测试水平溢出保护',
+                  'body': '外部排队消息',
+                  'createdAt': '2026-12-25T10:00:00Z',
+                },
+                {
+                  'id': 'm_card_t',
+                  'seq': 2,
+                  'kind': 'user',
+                  'authorId': 'lark:cli_bot',
+                  'authorName': 'OpsBot',
+                  'createdAt': '2026-12-25T10:00:10Z',
+                  'card': {
+                    'source': 'OpsBot',
+                    'title': '任务清单',
+                    'tables': [
+                      {
+                        'columns': ['任务', '状态'],
+                        'rows': [
+                          ['k_aabb1122', 'done'],
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+              'executions': [
+                {
+                  'id': 'ex_run',
+                  'message': 'm1',
+                  'member': 'mb1',
+                  'state': 'running',
+                  'owner': 'self',
+                },
+                {
+                  'id': 'ex_ext_q',
+                  'message': 'm1',
+                  'member': 'mb1',
+                  'state': 'queued',
+                  'owner': 'self',
+                },
+              ],
+              'memberTodos': {
+                'mb1': [
+                  {'content': '已完成子项', 'status': 'completed'},
+                ],
+              },
+            };
+          }
+          if (method == 'discussion.queue.enqueue') {
+            if (failQueue) {
+              throw RpcException('timeout', 'network timeout');
+            }
+            return {
+              'discussion': 'room_poll_todo',
+              'queuedDrafts': [
+                {'id': 'dq_new', 'body': params['body']},
+              ],
+            };
+          }
+          return {};
+        };
+      final model = _FakeDiscModel(rpc);
+      addTearDown(model.dispose);
+
+      // 小屏 375×667 + 300px 软键盘 + 超长外部姓名 sourceTag，验证零 RenderFlex 溢出
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(375, 667),
+              viewInsets: EdgeInsets.only(bottom: 300),
+            ),
+            child: DiscussionRoom(
+              api: DiscussionApi(model),
+              room: 'room_poll_todo',
+              self: 'self',
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 200));
+      expect(t.takeException(), isNull);
+
+      // 1. 卡片 2.0 表格单元格中的 k_aabb1122 渲染为可点击任务芯片（P1-5）
+      expect(find.byKey(const Key('task-chip-k_aabb1122')), findsOneWidget);
+
+      // 2. 全部完成的 Todo 栏在经历 t=2s 轮询后仍能于 4s 自动退场，不被 2s 轮询饿死（P1-2）
+      expect(find.byType(ChatTodoBar), findsOneWidget);
+      await t.pump(const Duration(seconds: 2));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(find.byType(ChatTodoBar), findsOneWidget);
+      await t.pump(const Duration(seconds: 2));
+      await t.pump(const Duration(milliseconds: 200));
+      expect(find.byType(ChatTodoBar), findsNothing);
+
+      // 3. queue.enqueue 超时失败后修改输入正文，新提交必须换新 clientId（P1-4）
+      await t.enterText(find.byType(TextField), '初稿内容');
+      await t.pump();
+      await t.tap(find.byTooltip('发送'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      final firstClientId = rpc.calls
+          .lastWhere((c) => c.method == 'discussion.queue.enqueue')
+          .params['clientId'];
+      expect(firstClientId, isNotEmpty);
+
+      failQueue = false;
+      await t.enterText(find.byType(TextField), '改稿后的新内容');
+      await t.pump();
+      await t.tap(find.byTooltip('发送'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      final editedClientId = rpc.calls
+          .lastWhere((c) => c.method == 'discussion.queue.enqueue')
+          .params['clientId'];
+      expect(editedClientId, isNot(firstClientId));
+
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+    },
+  );
+
+  test(
+    'DiscussionState.page and dismissError safely no-op after dispose (P2-3)',
+    () async {
+      final state = DiscussionState((method, params) async => {}, 'r_disp');
+      state.dispose();
+      await state.page();
+      state.dismissError();
     },
   );
 }

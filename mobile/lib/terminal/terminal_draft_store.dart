@@ -53,18 +53,34 @@ class SessionDraft {
     );
   }
 
-  /// 落盘 JSON：只保留正文与已上传附件元数据，绝不把图片原始字节写进 SharedPreferences。
+  /// 可持久化落盘的附件：含已上传远端路径、本地文件路径或活跃会话召回句柄（绝不把图片原字节写入 SharedPreferences）。
+  List<ComposerAttachment> get persistableAttachments => [
+    for (final a in attachments)
+      if ((a.remotePath != null && a.remotePath!.isNotEmpty) ||
+          a.isRecalledQueue ||
+          (a.localPath != null && a.localPath!.isNotEmpty))
+        a,
+  ];
+
+  /// 落盘 JSON：保留正文与可持久化附件元数据（含 remotePath、localPath、queueHandle、queueImageRef）。
   Map<String, Object?>? toPersistJson() {
-    final uploaded = uploadedAttachments;
-    if (text.isEmpty && uploaded.isEmpty) return null;
+    final saved = persistableAttachments;
+    if (text.isEmpty && saved.isEmpty) return null;
     return {
       if (text.isNotEmpty) 'text': text,
-      if (uploaded.isNotEmpty)
+      if (saved.isNotEmpty)
         'attachments': [
-          for (final a in uploaded)
+          for (final a in saved)
             {
               'name': a.name,
-              'remotePath': a.remotePath,
+              if (a.remotePath != null && a.remotePath!.isNotEmpty)
+                'remotePath': a.remotePath,
+              if (a.localPath != null && a.localPath!.isNotEmpty)
+                'localPath': a.localPath,
+              if (a.queueHandle != null && a.queueHandle!.isNotEmpty)
+                'queueHandle': a.queueHandle,
+              if (a.queueImageRef != null && a.queueImageRef!.isNotEmpty)
+                'queueImageRef': a.queueImageRef,
               if (a.sizeBytes != null) 'sizeBytes': a.sizeBytes,
               if (a.isImage) 'isImage': true,
               if (a.refNumber != null) 'refNumber': a.refNumber,
@@ -86,7 +102,21 @@ class SessionDraft {
         final remotePath = item['remotePath'] is String
             ? (item['remotePath'] as String).trim()
             : '';
-        if (remotePath.isEmpty) continue;
+        final localPath = item['localPath'] is String
+            ? (item['localPath'] as String).trim()
+            : '';
+        final queueHandle = item['queueHandle'] is String
+            ? (item['queueHandle'] as String).trim()
+            : '';
+        final queueImageRef = item['queueImageRef'] is String
+            ? (item['queueImageRef'] as String).trim()
+            : '';
+        if (remotePath.isEmpty &&
+            localPath.isEmpty &&
+            queueHandle.isEmpty &&
+            queueImageRef.isEmpty) {
+          continue;
+        }
         final name = item['name'] is String ? item['name'] as String : '';
         final size = item['sizeBytes'] is num
             ? (item['sizeBytes'] as num).toInt()
@@ -97,7 +127,10 @@ class SessionDraft {
         attachments.add(
           ComposerAttachment(
             name: name,
-            remotePath: remotePath,
+            remotePath: remotePath.isNotEmpty ? remotePath : null,
+            localPath: localPath.isNotEmpty ? localPath : null,
+            queueHandle: queueHandle.isNotEmpty ? queueHandle : null,
+            queueImageRef: queueImageRef.isNotEmpty ? queueImageRef : null,
             sizeBytes: size,
             isImage: item['isImage'] == true,
             refNumber: ref,
@@ -433,6 +466,11 @@ class SessionDraftStore {
           ComposerAttachment(
             name: a.name,
             remotePath: a.remotePath,
+            localPath: a.localPath,
+            queueHandle: a.queueHandle,
+            queueImageRef: a.queueImageRef,
+            thumbKey: a.thumbKey,
+            loadThumb: a.loadThumb,
             sizeBytes: a.sizeBytes,
             isImage: a.isImage,
             refNumber: a.refNumber,

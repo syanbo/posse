@@ -13,6 +13,7 @@ class ChatComposer extends StatelessWidget {
   const ChatComposer({
     super.key,
     required this.controller,
+    this.focusNode,
     required this.attachments,
     required this.sending,
     required this.connected,
@@ -34,6 +35,7 @@ class ChatComposer extends StatelessWidget {
   });
 
   final TextEditingController controller;
+  final FocusNode? focusNode;
   final List<ComposerAttachment> attachments;
   final bool sending;
   final bool connected;
@@ -222,6 +224,7 @@ class ChatComposer extends StatelessWidget {
                           padding: const EdgeInsets.fromLTRB(6, 6, 4, 6),
                           child: TextField(
                             controller: controller,
+                            focusNode: focusNode,
                             minLines: 1,
                             maxLines: 6,
                             keyboardType: TextInputType.text,

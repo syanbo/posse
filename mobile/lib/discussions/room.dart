@@ -121,7 +121,9 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   /// 底部停靠栈状态（Todo / 多级后台任务 / 排队消息 / 无弹窗软停）。
   bool todosCollapsed = false;
   String todosDismissedSig = '';
+  String todosAutoHideArmedSig = '';
   Timer? todosAutoHideTimer;
+  String _lastInputText = '';
   bool tasksCollapsed = false;
   bool tasksUserToggled = false;
   bool tasksHadRunning = false;
@@ -189,7 +191,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     WidgetsBinding.instance.addObserver(this);
     state.addListener(changed);
     scroll.addListener(scrolled);
-    input.addListener(scheduleSave);
+    input.addListener(_onInputChanged);
     voice = VoiceController(
       readConfig: () => VoiceConfig.fromSettings(widget.api.model.settings),
       readContextTerms: () => [
@@ -267,11 +269,24 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     _applyVoiceDraftText(text);
   }
 
+  void _onInputChanged() {
+    final text = input.text;
+    if (text == _lastInputText) return;
+    _lastInputText = text;
+    if (restored && pending == null && clientId.isNotEmpty) {
+      // 非 pending 锁定态下修改草稿正文立即失效旧 clientId，避免被服务端幂等去重吞掉新稿。
+      clientId = '';
+    }
+    scheduleSave();
+  }
+
   Future<void> start() async {
     final saved = await storage.read();
     if (!mounted) return;
     setState(() {
-      input.text = discText(saved, 'body');
+      final savedBody = discText(saved, 'body');
+      _lastInputText = savedBody;
+      input.text = savedBody;
       quote = discText(saved, 'quote');
       answering = discText(saved, 'answering');
       answerTo = discText(saved, 'answerTo');
@@ -491,7 +506,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     todosAutoHideTimer?.cancel();
     if (restored) unawaited(save());
     WidgetsBinding.instance.removeObserver(this);
-    input.removeListener(scheduleSave);
+    input.removeListener(_onInputChanged);
     input.dispose();
     voice.dispose();
     focus.dispose();
@@ -669,12 +684,36 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       state.discussion['lark'] == true &&
       discText(state.discussion, 'larkChatType') == 'group';
 
-  /// 1:1 机器人直聊（非飞书群、单机器人成员）：消息流与活跃会话同构。
-  bool get isDirectBotChat =>
-      state.discussion['lark'] != true &&
-      activeMembers.length <= 1 &&
-      (isBotManagedRoom ||
-          activeMembers.any((m) => discText(m, 'botId').isNotEmpty));
+  /// 1:1 纯主人直聊判定（对齐桌面端 discIsDirect1on1）：
+  /// 1. 超过 1 个活跃成员为多人讨论；
+  /// 2. 绑定飞书时仅放行 p2p，且排除个人飞书分身/外部白名单单聊（成员绑 botId 但顶层 discussion.botId 为空）；
+  /// 3. 扫描已加载消息：含外部飞书卡片或非托管子任务的他人发言则退回方案 A 群聊布局。
+  bool get isDirectBotChat {
+    if (activeMembers.length > 1) return false;
+    final discBotId = discText(state.discussion, 'botId');
+    final hasMemberBot = activeMembers.any(
+      (m) => discText(m, 'botId').isNotEmpty,
+    );
+    if (state.discussion['lark'] == true) {
+      if (discText(state.discussion, 'larkChatType') != 'p2p') return false;
+      if (discBotId.isEmpty && hasMemberBot) return false;
+    } else {
+      if (!isBotManagedRoom && !hasMemberBot) return false;
+    }
+    for (final m in state.messages) {
+      if (discMap(m['card']).isNotEmpty && isDiscLarkPeerMessage(m)) {
+        return false;
+      }
+      if (m['kind'] != 'user') continue;
+      if (discText(m, 'body').trimLeft().startsWith('[Managed subtask ')) {
+        continue;
+      }
+      if (isDiscLarkPeerMessage(m) || !own(m)) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// 收集当前房间展示用的成员 Todo 列表（优先单机器人，其次首个非空成员）。
   List<ChatTodoItem> activeMemberTodos() {
@@ -758,15 +797,26 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     if (todos.isEmpty) {
       todosAutoHideTimer?.cancel();
       todosDismissedSig = '';
+      todosAutoHideArmedSig = '';
     } else {
       if (todoSig != todosDismissedSig) {
         todosDismissedSig = '';
       }
-      todosAutoHideTimer?.cancel();
-      if (todos.every((t) => t.status == 'completed')) {
+      final allDone = todos.every((t) => t.status == 'completed');
+      if (!allDone) {
+        todosAutoHideTimer?.cancel();
+        todosAutoHideArmedSig = '';
+      } else if (todoSig != todosDismissedSig &&
+          todoSig != todosAutoHideArmedSig) {
+        // 仅在同签名首次全部完成时武装一次 4s 退场定时器，避免 2 秒轮询反复取消重设致永不退场。
+        todosAutoHideTimer?.cancel();
+        todosAutoHideArmedSig = todoSig;
         todosAutoHideTimer = Timer(const Duration(seconds: 4), () {
           if (mounted && chatTodosSignature(activeMemberTodos()) == todoSig) {
-            setState(() => todosDismissedSig = todoSig);
+            setState(() {
+              todosDismissedSig = todoSig;
+              todosAutoHideArmedSig = '';
+            });
           }
         });
       }
@@ -794,6 +844,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     final todos = activeMemberTodos();
     if (todos.isNotEmpty && todos.every((t) => t.status == 'completed')) {
       todosAutoHideTimer?.cancel();
+      todosAutoHideArmedSig = '';
       todosDismissedSig = chatTodosSignature(todos);
     }
   }
@@ -822,10 +873,12 @@ class _DiscussionRoomState extends State<DiscussionRoom>
           'discussion': widget.room,
           'id': entry.id,
         });
+        if (!mounted) return;
         state.applyQueueSnapshot(res);
         unawaited(latest());
       } else if (entry.exec != null && entry.canPreempt) {
         await widget.api.call('interrupt_prev', {'execution': entry.id});
+        if (!mounted) return;
         unawaited(state.poll());
       }
     } catch (e) {
@@ -901,9 +954,11 @@ class _DiscussionRoomState extends State<DiscussionRoom>
           'discussion': widget.room,
           'id': entry.id,
         });
+        if (!mounted) return;
         state.applyQueueSnapshot(res);
       } else if (entry.exec != null) {
         await widget.api.call('cancel', {'execution': entry.id});
+        if (!mounted) return;
         unawaited(state.poll());
       }
     } catch (e) {
@@ -920,6 +975,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       final res = await widget.api.call('queue.resume', {
         'discussion': widget.room,
       });
+      if (!mounted) return;
       state.applyQueueSnapshot(res);
       unawaited(state.poll());
     } catch (e) {
@@ -971,6 +1027,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                   'id': draftId,
                   'attachmentId': attId,
                 });
+                if (!mounted) return false;
                 attIds.removeAt(idx);
                 state.applyQueueSnapshot(res);
                 return true;
@@ -1339,6 +1396,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
         input.text.trim() == '/new') {
       setState(() {
         input.clear();
+        _lastInputText = '';
         quote = '';
         clientId = '';
         error = null;
@@ -1351,21 +1409,28 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     final l = context.l10n;
     final directBot = singleDirectBot;
     final targetId = directBot == null ? '' : discText(directBot, 'id');
-    // 忙碌、暂停或队列非空时优先走 discussion.queue.enqueue；遇老常驻进程 method_not_found 时：
-    // 无召回附件自动降级回 discussion.post，有召回附件保留草稿并提示升级（绝不丢图）。
+    // P0-2：统一拦截召回附件能力，无论空闲或忙碌绝不对不支持 chatQueue 的老常驻进程直调 discussion.post（防静默丢图）。
+    final hasRecalled = answering.isEmpty && recalledAttachments.isNotEmpty;
+    final knownQueueUnsupported =
+        discQueueUnsupported ||
+        (widget.api.model.hostStatus != null &&
+            !widget.api.model.supportsChatQueue);
+    if (pending == null && hasRecalled && knownQueueUnsupported) {
+      setState(() => error = l.chatQueueRecalledOldDesktop);
+      return;
+    }
+    // 忙碌、暂停、队列非空，或携带召回附件且宿主机能力尚未探明时走 discussion.queue.enqueue；
+    // 遇老常驻进程 method_not_found 时：无召回附件降级回 discussion.post，有召回附件保留草稿报错。
     final shouldQueue =
         pending == null &&
         answering.isEmpty &&
         (activeOwnExecution() != null ||
             state.queuePaused ||
-            state.queuedDrafts.isNotEmpty);
+            state.queuedDrafts.isNotEmpty ||
+            (hasRecalled && widget.api.model.hostStatus == null));
     if (shouldQueue) {
-      final supportsQueue =
-          !discQueueUnsupported &&
-          (widget.api.model.hostStatus == null ||
-              widget.api.model.supportsChatQueue);
-      if (!supportsQueue) {
-        if (recalledAttachments.isNotEmpty) {
+      if (knownQueueUnsupported) {
+        if (hasRecalled) {
           setState(() => error = l.chatQueueRecalledOldDesktop);
           return;
         }
@@ -1375,6 +1440,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
           error = null;
         });
         clientId = clientId.isEmpty ? discRequestId() : clientId;
+        await save();
         final queuePayload = <String, Object?>{
           'discussion': widget.room,
           'body': input.text,
@@ -1403,6 +1469,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
           state.applyQueueSnapshot(res);
           setState(() {
             input.clear();
+            _lastInputText = '';
             quote = '';
             attachments = [];
             recalledAttachments = [];
@@ -1415,18 +1482,31 @@ class _DiscussionRoomState extends State<DiscussionRoom>
         } on RpcException catch (e) {
           if (e.missingMethod) {
             discQueueUnsupported = true;
-            if (recalledAttachments.isNotEmpty) {
+            clientId = '';
+            await save();
+            if (hasRecalled) {
               if (mounted) {
                 setState(() => error = l.chatQueueRecalledOldDesktop);
               }
               return;
             }
             fallbackToPost = true;
+          } else if (e.code == 'upload_expired') {
+            await _reuploadExpiredAttachments();
+            return;
           } else {
+            if (!discResultUnknown(e)) {
+              clientId = '';
+              await save();
+            }
             if (mounted) setState(() => error = e);
             return;
           }
         } catch (e) {
+          if (!discResultUnknown(e)) {
+            clientId = '';
+            await save();
+          }
           if (mounted) setState(() => error = e);
           return;
         } finally {
@@ -1469,6 +1549,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       if (!mounted) return;
       setState(() {
         input.clear();
+        _lastInputText = '';
         quote = '';
         answering = '';
         answerTo = '';
@@ -1487,97 +1568,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     } catch (e) {
       if (!mounted) return;
       if (e is RpcException && e.code == 'upload_expired') {
-        // 只更换过期的上传凭据，消息身份及正文保持不变；全部重传成功后再原子替换本地与预览映射。
-        final fresh = <DiscJson>[];
-        final freshFiles = <String, XFile>{};
-        final freshPreviews = <String, Uint8List>{};
-        void abortFresh() {
-          for (final u in fresh) {
-            final sid = discText(u, 'staged');
-            if (sid.isEmpty) continue;
-            unawaited(
-              widget.api
-                  .call('upload.abort', {'staged': sid})
-                  .catchError((Object _) => <String, Object?>{}),
-            );
-          }
-        }
-
-        try {
-          var previewBudget = maxTrayPreviewBytes;
-          for (final a in attachments) {
-            final oldStaged = discText(a, 'staged');
-            var file = localFiles[oldStaged];
-            if (file == null || !await File(file.path).exists()) {
-              if (!mounted) {
-                abortFresh();
-                return;
-              }
-              final ok = await showPosseConfirm(
-                context,
-                title: discText(a, 'name'),
-                body: context.l10n.discDraftFilesExpired,
-                confirm: context.l10n.discAddFile,
-              );
-              if (!ok || !mounted) {
-                abortFresh();
-                return;
-              }
-              file = await openFile();
-            }
-            if (file == null) {
-              abortFresh();
-              return;
-            }
-            if (await file.length() != discInt(a, 'size') ||
-                (await sha256.bind(file.openRead()).first).toString() !=
-                    a['sha']) {
-              throw RpcException('discussion_reselect', '');
-            }
-            final uploaded = await widget.api.upload(
-              file,
-              (_) {},
-              keepResumable: () => !mounted,
-            );
-            final newStaged = discText(uploaded, 'staged');
-            fresh.add(uploaded);
-            freshFiles[newStaged] = file;
-            final existing = attachmentPreviews[oldStaged];
-            if (existing != null && existing.isNotEmpty) {
-              freshPreviews[newStaged] = existing;
-              previewBudget -= existing.length;
-            } else {
-              final bytes = await readImagePreviewBytes(
-                file,
-                remainingBudget: previewBudget,
-              );
-              if (bytes != null && bytes.isNotEmpty) {
-                freshPreviews[newStaged] = bytes;
-                previewBudget -= bytes.length;
-              }
-            }
-          }
-          if (!mounted) {
-            abortFresh();
-            return;
-          }
-          setState(() {
-            attachments = fresh;
-            localFiles
-              ..clear()
-              ..addAll(freshFiles);
-            attachmentPreviews
-              ..clear()
-              ..addAll(freshPreviews);
-            pending!['attachments'] = fresh
-                .map((a) => {'staged': a['staged'], 'name': a['name']})
-                .toList();
-          });
-          await save();
-        } catch (retryError) {
-          abortFresh();
-          if (mounted) setState(() => error = retryError);
-        }
+        await _reuploadExpiredAttachments();
       } else {
         setState(() {
           error = e;
@@ -1591,6 +1582,101 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       }
     } finally {
       if (mounted) setState(() => sending = false);
+    }
+  }
+
+  /// 暂存上传过期时仅替换 `staged` 凭据（供 `post` 与 `queue.enqueue` 共同复用）。
+  Future<void> _reuploadExpiredAttachments() async {
+    final fresh = <DiscJson>[];
+    final freshFiles = <String, XFile>{};
+    final freshPreviews = <String, Uint8List>{};
+    void abortFresh() {
+      for (final u in fresh) {
+        final sid = discText(u, 'staged');
+        if (sid.isEmpty) continue;
+        unawaited(
+          widget.api
+              .call('upload.abort', {'staged': sid})
+              .catchError((Object _) => <String, Object?>{}),
+        );
+      }
+    }
+
+    try {
+      var previewBudget = maxTrayPreviewBytes;
+      for (final a in attachments) {
+        final oldStaged = discText(a, 'staged');
+        var file = localFiles[oldStaged];
+        if (file == null || !await File(file.path).exists()) {
+          if (!mounted) {
+            abortFresh();
+            return;
+          }
+          final ok = await showPosseConfirm(
+            context,
+            title: discText(a, 'name'),
+            body: context.l10n.discDraftFilesExpired,
+            confirm: context.l10n.discAddFile,
+          );
+          if (!ok || !mounted) {
+            abortFresh();
+            return;
+          }
+          file = await openFile();
+        }
+        if (file == null) {
+          abortFresh();
+          return;
+        }
+        if (await file.length() != discInt(a, 'size') ||
+            (await sha256.bind(file.openRead()).first).toString() != a['sha']) {
+          throw RpcException('discussion_reselect', '');
+        }
+        final uploaded = await widget.api.upload(
+          file,
+          (_) {},
+          keepResumable: () => !mounted,
+        );
+        final newStaged = discText(uploaded, 'staged');
+        fresh.add(uploaded);
+        freshFiles[newStaged] = file;
+        final existing = attachmentPreviews[oldStaged];
+        if (existing != null && existing.isNotEmpty) {
+          freshPreviews[newStaged] = existing;
+          previewBudget -= existing.length;
+        } else {
+          final bytes = await readImagePreviewBytes(
+            file,
+            remainingBudget: previewBudget,
+          );
+          if (bytes != null && bytes.isNotEmpty) {
+            freshPreviews[newStaged] = bytes;
+            previewBudget -= bytes.length;
+          }
+        }
+      }
+      if (!mounted) {
+        abortFresh();
+        return;
+      }
+      setState(() {
+        attachments = fresh;
+        localFiles
+          ..clear()
+          ..addAll(freshFiles);
+        attachmentPreviews
+          ..clear()
+          ..addAll(freshPreviews);
+        if (pending != null) {
+          pending!['attachments'] = fresh
+              .map((a) => {'staged': a['staged'], 'name': a['name']})
+              .toList();
+        }
+      });
+      await save();
+    } catch (retryError) {
+      abortFresh();
+      if (mounted) setState(() => error = retryError);
     }
   }
 
@@ -1670,6 +1756,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
           setState(() {
             attachments.add(result);
             localFiles[staged] = file;
+            if (pending == null) clientId = '';
           });
           scheduleSave();
         }
@@ -1709,6 +1796,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       attachments.remove(a);
       localFiles.remove(staged);
       attachmentPreviews.remove(staged);
+      if (pending == null) clientId = '';
     });
     scheduleSave();
     try {
@@ -2544,8 +2632,39 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     return Scaffold(
       appBar: appBar,
       body: SideSafe(
-        child: Column(
-          children: [
+        child: LayoutBuilder(
+          builder: (context, bodyBox) {
+            final safeBottom = MediaQuery.paddingOf(context).bottom;
+            final topReserve =
+                (shownError != null && !detailsOpen ? 52.0 : 0.0) +
+                (showFilterBar ? 36.0 : 0.0);
+            final locked = pending != null;
+            final hasTrayAtts =
+                answering.isEmpty &&
+                (attachments.isNotEmpty || recalledAttachments.isNotEmpty);
+            final composerReserve = !writable
+                ? (68.0 + safeBottom)
+                : (64.0 +
+                      (!locked && answering.isEmpty && isLarkGroup
+                          ? 32.0
+                          : 0.0) +
+                      (locked ? 36.0 : 0.0) +
+                      (hasTrayAtts ? 60.0 : 0.0) +
+                      (quote.isNotEmpty || answering.isNotEmpty ? 36.0 : 0.0) +
+                      (input.text.contains('\n') || input.text.length > 40
+                          ? 72.0
+                          : 0.0) +
+                      (voice.hasFailedRetry ? 40.0 : 0.0) +
+                      safeBottom);
+            final dockMaxHeight = max(
+              0.0,
+              min(
+                bodyBox.maxHeight * 0.52,
+                bodyBox.maxHeight - topReserve - composerReserve - 48.0,
+              ),
+            );
+            return Column(
+              children: [
             if (shownError != null && !detailsOpen)
               NoticeBar(
                 friendlyError(shownError, l),
@@ -2833,10 +2952,15 @@ class _DiscussionRoomState extends State<DiscussionRoom>
               ),
             ),
             if (!searching) ...[
-              ChatDockContainer(children: dockStackWidgets()),
+              ChatDockContainer(
+                maxHeight: dockMaxHeight,
+                children: dockStackWidgets(),
+              ),
               composer(),
             ],
-          ],
+              ],
+            );
+          },
         ),
       ),
     );

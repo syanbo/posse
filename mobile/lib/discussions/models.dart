@@ -420,6 +420,7 @@ class DiscussionState extends ChangeNotifier {
     int after = 0,
     String message = '',
   }) async {
+    if (_disposed) return;
     final gen = ++_generation;
     loading = true;
     error = null;
@@ -610,6 +611,7 @@ class DiscussionState extends ChangeNotifier {
   }
 
   void dismissError() {
+    if (_disposed) return;
     error = null;
     notifyListeners();
   }

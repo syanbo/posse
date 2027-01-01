@@ -7,6 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/chat/chat.dart';
+import 'package:posse_mobile/chat/chat_image.dart';
+import 'package:posse_mobile/chat/composer_attachments.dart';
+import 'package:posse_mobile/chat/context_meter.dart';
 import 'package:posse_mobile/chat/dock_widgets.dart';
 import 'package:posse_mobile/chat/markdown_view.dart';
 import 'package:posse_mobile/chat/send.dart';
@@ -15,6 +18,7 @@ import 'package:posse_mobile/history/history.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/e2ee.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
+import 'package:posse_mobile/terminal/terminal_draft_store.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/workspace/models.dart';
 
@@ -330,7 +334,7 @@ void main() {
       });
       rpc.chatFrames.add({
         'type': 'todos',
-        'items': [
+        'todos': [
           {'content': '编写单测', 'status': 'in_progress'},
           {'content': '提交代码', 'status': 'pending'},
         ],
@@ -384,7 +388,11 @@ void main() {
       await t.pump();
       await t.pump(const Duration(milliseconds: 100));
 
-      // 验证 Todo、多级任务缩进、排队托盘暂停提示与 image-ref 安全缩略图均渲染
+      // Nit-1：对话页顶栏不重复渲染 ContextMeter，仅保留底栏 ContextGaugeButton
+      expect(find.byType(ContextMeter), findsNothing);
+      expect(find.byKey(const Key('chat-context-gauge')), findsOneWidget);
+
+      // 验证 Todo（来自 Go 端 'todos' 键）、多级任务缩进、排队托盘暂停提示与 image-ref 安全缩略图均渲染
       expect(find.byType(ChatTodoBar), findsOneWidget);
       expect(find.byType(ChatTasksBar), findsOneWidget);
       expect(find.byType(ChatQueueTray), findsOneWidget);
@@ -541,10 +549,10 @@ void main() {
         isTrue,
       );
 
-      // 6c. 全部 Todo 完成后 4s 自动退场
+      // 6c. 全部 Todo 完成后 4s 自动退场（使用 Go 真实键名 'todos'）
       rpc.chatFrames.add({
         'type': 'todos',
-        'items': [
+        'todos': [
           {'content': '编写单测', 'status': 'completed'},
           {'content': '提交代码', 'status': 'completed'},
         ],
@@ -677,6 +685,257 @@ void main() {
       await t.tap(find.text('Go'));
       await t.pumpAndSettle();
       expect(find.byType(HistorySessionScreen), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+    },
+  );
+
+  testWidgets(
+    'MarkdownView renders GFM tables cleanly with k_xxx chips inside table cells and adjacent inline code (P1-5)',
+    (t) async {
+      final tapped = <String>[];
+      await t.pumpWidget(
+        _wrapZh(
+          Scaffold(
+            body: MarkdownView(
+              '前缀ID`k_55667788`后缀\n\n'
+              '| Task | Status |\n'
+              '| --- | --- |\n'
+              '| k_1234abcd | done |\n'
+              '| k_deadbeef | running |',
+              onTapTaskId: tapped.add,
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(Table), findsOneWidget);
+      expect(find.byKey(const Key('task-chip-k_55667788')), findsOneWidget);
+      expect(find.byKey(const Key('task-chip-k_1234abcd')), findsOneWidget);
+      expect(find.byKey(const Key('task-chip-k_deadbeef')), findsOneWidget);
+
+      await t.tap(find.byKey(const Key('task-chip-k_1234abcd')));
+      await t.tap(find.byKey(const Key('task-chip-k_55667788')));
+      await t.pump();
+      expect(tapped, ['k_1234abcd', 'k_55667788']);
+    },
+  );
+
+  test(
+    'SessionDraft persists queueHandle/queueImageRef/localPath and ChatImageCache enforces byte LRU & bucket normalization (P1-4, P2-1)',
+    () async {
+      final draft = SessionDraft(
+        text: 'recalled draft',
+        attachments: [
+          ComposerAttachment(
+            name: 'shot.png',
+            isImage: true,
+            queueHandle: 'qatt_h1',
+            queueImageRef: 'qimg_r1',
+            refNumber: 1,
+          ),
+          ComposerAttachment(
+            name: 'spec.pdf',
+            isImage: false,
+            localPath: '/tmp/spec.pdf',
+            remotePath: '/remote/spec.pdf',
+            refNumber: 2,
+          ),
+        ],
+        updatedAt: 1000,
+      );
+      final json = draft.toPersistJson();
+      final restored = SessionDraft.fromPersistJson(json);
+      expect(restored, isNotNull);
+      expect(restored!.attachments, hasLength(2));
+      expect(restored.attachments[0].queueHandle, 'qatt_h1');
+      expect(restored.attachments[0].queueImageRef, 'qimg_r1');
+      expect(restored.attachments[1].localPath, '/tmp/spec.pdf');
+
+      // ChatImageCache：128 与 256 合并为 256 档（仅触发 1 次 RPC），超字节预算时按 LRU 淘汰最旧条目
+      final rpc = _UnifiedChatRpc();
+      addTearDown(rpc.disposeStreams);
+      rpc.onCall = (method, params) async {
+        expect(method, 'session.chat.image');
+        return {
+          'content': Uint8List(10),
+          'mime': 'image/png',
+          'width': 10,
+          'height': 10,
+        };
+      };
+      final cache = ChatImageCache(() => rpc, maxBytes: 15);
+      await cache.load(handle: 'h1', maxPx: 128);
+      await cache.load(handle: 'h1', maxPx: 256);
+      expect(rpc.calls, hasLength(1));
+      expect(rpc.calls.single.params['maxPx'], 256);
+      await cache.load(handle: 'h2', maxPx: 256); // 10 + 10 > 15 -> 淘汰 h1
+      await cache.load(handle: 'h1', maxPx: 256); // 重新拉取 h1
+      expect(rpc.calls, hasLength(3));
+    },
+  );
+
+  testWidgets(
+    'ChatScreen reuses queue requestId on unknown timeout retry, clears terminalId for ended image-ref, and prevents overflow on landscape keyboard (P1-3, P1-4, P2-2)',
+    (t) async {
+      final rpc = _UnifiedChatRpc();
+      addTearDown(rpc.disposeStreams);
+      final model = _UnifiedModel(rpc);
+      addTearDown(model.dispose);
+
+      var failTimeout = true;
+      rpc.onCall = (method, params) async {
+        if (method == 'session.chat.queue.enqueue') {
+          if (failTimeout) {
+            throw RpcException('timeout', 'network timeout');
+          }
+          return {
+            'queue': {
+              'paused': false,
+              'items': [
+                {'id': 'q_ok', 'caption': params['caption'] ?? ''},
+              ],
+            },
+          };
+        }
+        if (method == 'session.chat.image') {
+          return {
+            'content': _png1x1,
+            'mime': 'image/png',
+            'width': 1,
+            'height': 1,
+          };
+        }
+        return {};
+      };
+
+      const tab = SessionTab(
+        worktreeId: 'p1::w1',
+        title: 'Retry & Landscape',
+        terminalId: 'term_r1',
+        agent: 'claude',
+        state: 'working',
+        sessionId: 'sess_r1',
+      );
+
+      // 1. 横屏 844×390 + 200px 软键盘，同时打开四栏停靠栈 + 超长 sourceTag，零 RenderFlex overflow
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(844, 390),
+              viewInsets: EdgeInsets.only(bottom: 200),
+            ),
+            child: ChatScreen(model: model, tab: tab),
+          ),
+        ),
+      );
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+
+      rpc.chatFrames.add({
+        'type': 'todos',
+        'todos': [
+          {'content': '横屏测试', 'status': 'in_progress'},
+        ],
+      });
+      rpc.chatFrames.add({
+        'type': 'tasks',
+        'runningCount': 1,
+        'items': [
+          {
+            'id': 'worker:k_99887766',
+            'kind': 'worker',
+            'status': 'running',
+            'command': 'bg task',
+          },
+        ],
+      });
+      rpc.chatFrames.add({
+        'type': 'permission',
+        'requestId': 'perm_land_1',
+        'tool': 'Bash',
+        'fullCommand': 'echo ok',
+      });
+      rpc.chatFrames.add({
+        'type': 'queue',
+        'paused': false,
+        'items': [
+          {'id': 'q_land', 'caption': '横屏排队消息'},
+        ],
+      });
+      await t.pump();
+      expect(t.takeException(), isNull);
+
+      // 2. 入队超时返回 unknown 后原样重试复用同一 requestId，改字后换新 requestId
+      await t.enterText(find.byType(TextField), '幂等测试消息');
+      await t.pump();
+      await t.tap(find.byTooltip('发送'));
+      await t.pump();
+      final firstId = rpc.calls
+          .lastWhere((c) => c.method == 'session.chat.queue.enqueue')
+          .params['requestId'];
+      expect(firstId, isNotNull);
+
+      // 原样重试 -> 复用同一 requestId
+      await t.tap(find.byTooltip('发送'));
+      await t.pump();
+      final retryId = rpc.calls
+          .lastWhere((c) => c.method == 'session.chat.queue.enqueue')
+          .params['requestId'];
+      expect(retryId, firstId);
+
+      // 用户改字 -> 失效旧 requestId，生成新 ID 并成功入队
+      failTimeout = false;
+      await t.enterText(find.byType(TextField), '改字后的新消息');
+      await t.pump();
+      await t.tap(find.byTooltip('发送'));
+      await t.pump();
+      final editedId = rpc.calls
+          .lastWhere((c) => c.method == 'session.chat.queue.enqueue')
+          .params['requestId'];
+      expect(editedId, isNot(firstId));
+
+      // 3. 终端标记 parked/ended 后渲染 image-ref，session.chat.image 不再传旧 terminalId（P2-2）
+      rpc.calls.clear();
+      rpc.tabFrames.add({
+        'type': 'tabs',
+        'tabs': [
+          {
+            'terminalId': 'term_r1',
+            'title': 'Retry & Landscape',
+            'agent': 'claude',
+            'state': 'done',
+            'sessionId': 'sess_r1',
+            'parked': true,
+          },
+        ],
+      });
+      rpc.chatFrames.add({
+        'type': 'snapshot',
+        'hasMore': false,
+        'messages': [
+          {
+            'id': 'm_end_img',
+            'role': 'assistant',
+            'blocks': [
+              {'type': 'image-ref', 'imageRef': 'ended_img_1', 'text': 'a.png'},
+            ],
+          },
+        ],
+      });
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      final imgCalls = rpc.calls
+          .where((c) => c.method == 'session.chat.image')
+          .toList();
+      expect(imgCalls, isNotEmpty);
+      expect(imgCalls.last.params.containsKey('terminal'), isFalse);
+      expect(imgCalls.last.params['sessionId'], 'sess_r1');
+
       await t.pumpWidget(const SizedBox());
       await t.pump();
     },

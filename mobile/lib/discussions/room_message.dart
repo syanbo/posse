@@ -3,7 +3,34 @@ part of 'room.dart';
 /// 消息行和它下面的执行状态。和桌面一致：自己的话靠右、不铺底；Agent 和别人的话靠左，
 /// 名字在上；已经结束的执行收成一行小字。
 extension _MessageViews on _DiscussionRoomState {
-  /// 自己发的话（发言、回答）：作者是本机的人。飞书同事发的带外部 authorId，或历史无外部 authorId 的分身/他名飞书消息。
+  /// 收集本讨论中已确认的主人本机资料名与飞书实名（用于兼容早期 authorName 为空的旧消息）。
+  Set<String> _knownOwnerNames(String selfId) {
+    final names = <String>{};
+    final selfName = discText(ownProfile, 'name').trim().toLowerCase();
+    if (selfName.isNotEmpty) names.add(selfName);
+    for (final row in state.messages) {
+      if (row['kind'] != 'user' && row['kind'] != 'answer') continue;
+      final rowAuthorId = discText(row, 'authorId');
+      if (rowAuthorId.startsWith('lark:')) continue;
+      if (rowAuthorId.isNotEmpty &&
+          selfId.isNotEmpty &&
+          rowAuthorId != selfId) {
+        continue;
+      }
+      final rowName = discAuthorName(row).trim().toLowerCase();
+      if (rowName.isEmpty) continue;
+      final pfRow = parseFeishuDisplayBody(discText(row, 'body'));
+      if (!pfRow.hasPersona || pfRow.isOwnerPersona) {
+        names.add(rowName);
+      }
+    }
+    return names;
+  }
+
+  /// 自己发的话（发言、回答）：作者是本机的人。
+  /// 对齐桌面端：现行飞书网关对外部同事写 `authorId = "lark:..."`，对主人写 `authorId = selfId` 与飞书实名 `authorName`；
+  /// 因此 `!otherId && !pf.hasPersona` 且 `authorName` 非空时直接认定为主人（不被 macOS 本机名与飞书实名差异误判为同事）；
+  /// 仅对早期 `authorName` 为空的旧消息比对 `ownProfile.name` 及同讨论已确认的主人飞书实名。
   bool own(DiscJson m, {FeishuDisplayMsg? parsedFeishu}) {
     final author = discText(m, 'authorId');
     final selfId = widget.self.isNotEmpty
@@ -13,16 +40,18 @@ extension _MessageViews on _DiscussionRoomState {
         author.isNotEmpty &&
         (author.startsWith('lark:') || (selfId.isNotEmpty && author != selfId));
     final pf = parsedFeishu ?? parseFeishuDisplayBody(discText(m, 'body'));
-    final selfName = discText(ownProfile, 'name').trim().toLowerCase();
-    final legacyPeer =
-        !otherId &&
-        pf.fromFeishu &&
-        !pf.isGateRetry &&
-        !pf.isOwnerPersona &&
-        (pf.hasPersona ||
-            (pf.sender.isNotEmpty &&
-                selfName.isNotEmpty &&
-                pf.sender.trim().toLowerCase() != selfName));
+    var legacyPeer = false;
+    if (!otherId && pf.fromFeishu && !pf.isGateRetry && !pf.isOwnerPersona) {
+      if (pf.hasPersona) {
+        legacyPeer = true;
+      } else if (discAuthorName(m).trim().isEmpty && pf.sender.isNotEmpty) {
+        final ownerNames = _knownOwnerNames(selfId);
+        if (ownerNames.isNotEmpty &&
+            !ownerNames.contains(pf.sender.trim().toLowerCase())) {
+          legacyPeer = true;
+        }
+      }
+    }
     return !otherId &&
         !legacyPeer &&
         (m['kind'] == 'user' || m['kind'] == 'answer');
@@ -79,11 +108,10 @@ extension _MessageViews on _DiscussionRoomState {
   }
 
   Widget turnDividerRow(DiscTurnSummary t) {
-    // 1:1 机器人直聊隐藏普通正常完成轮次的冗余 `#N ✓` 分隔条，仅保留待处理、关键或飞书来源轮次。
+    // 1:1 机器人直聊（含纯主人飞书 p2p）隐藏普通正常完成轮次的冗余 `#N ✓` 分隔条，仅保留待处理或关键轮次。
     if (isDirectBotChat &&
         t.statusKind == 'done' &&
         !t.starred &&
-        !t.fromLark &&
         !t.attention) {
       return const SizedBox.shrink();
     }
@@ -1376,21 +1404,25 @@ extension _MessageViews on _DiscussionRoomState {
       _ => c.sky,
     };
 
+    void cardTaskTap(String taskId) {
+      unawaited(
+        openTaskById(
+          context,
+          widget.api.model,
+          taskId,
+          fallbackWorktreeId: discText(state.discussion, 'workspaceId'),
+          onNotice: (msg) => update(() => error = msg),
+        ),
+      );
+    }
+
     final bodySections = <Widget>[];
     if (cardBody.isNotEmpty) {
       bodySections.add(
         MarkdownView(
           cardBody,
           style: TextStyle(fontSize: Fs.small, height: Lh.body, color: c.text),
-          onTapTaskId: (taskId) => unawaited(
-            openTaskById(
-              context,
-              widget.api.model,
-              taskId,
-              fallbackWorktreeId: discText(state.discussion, 'workspaceId'),
-              onNotice: (msg) => update(() => error = msg),
-            ),
-          ),
+          onTapTaskId: cardTaskTap,
         ),
       );
     }
@@ -1480,12 +1512,11 @@ extension _MessageViews on _DiscussionRoomState {
                         cells: [
                           for (var ci = 0; ci < effectiveCols.length; ci++)
                             DataCell(
-                              Text(
+                              _cardCellText(
+                                context,
                                 ci < r.length ? r[ci] : '',
-                                style: TextStyle(
-                                  fontSize: Fs.tiny,
-                                  color: c.text,
-                                ),
+                                TextStyle(fontSize: Fs.tiny, color: c.text),
+                                cardTaskTap,
                               ),
                             ),
                         ],
@@ -1506,6 +1537,7 @@ extension _MessageViews on _DiscussionRoomState {
                       title: title.isNotEmpty ? title : l.discExtCardBadge,
                       columns: effectiveCols,
                       rows: rows,
+                      onTapTaskId: cardTaskTap,
                     ),
                   ),
                 ),
@@ -2494,17 +2526,33 @@ class _DashedRRectPainter extends CustomPainter {
       old.color != color || old.radius != radius;
 }
 
-/// 飞书卡片 2.0 宽表格全屏放大预览页，支持横纵双轴滚动查看。
+Widget _cardCellText(
+  BuildContext context,
+  String value,
+  TextStyle style,
+  ValueChanged<String>? onTapTaskId,
+) {
+  if (onTapTaskId == null || !value.contains('k_')) {
+    return Text(value, style: style);
+  }
+  return Text.rich(
+    TextSpan(children: buildTaskChipSpans(context, value, style, onTapTaskId)),
+  );
+}
+
+/// 飞书卡片 2.0 宽表格全屏放大预览页，支持横纵双轴滚动查看与任务号芯片点击跳转。
 class _CardTablePreviewScreen extends StatelessWidget {
   const _CardTablePreviewScreen({
     required this.title,
     required this.columns,
     required this.rows,
+    this.onTapTaskId,
   });
 
   final String title;
   final List<String> columns;
   final List<List<String>> rows;
+  final ValueChanged<String>? onTapTaskId;
 
   @override
   Widget build(BuildContext context) {
@@ -2545,12 +2593,14 @@ class _CardTablePreviewScreen extends StatelessWidget {
                         cells: [
                           for (var ci = 0; ci < columns.length; ci++)
                             DataCell(
-                              Text(
+                              _cardCellText(
+                                context,
                                 ci < r.length ? r[ci] : '',
-                                style: TextStyle(
+                                TextStyle(
                                   fontSize: Fs.small,
                                   color: c.text,
                                 ),
+                                onTapTaskId,
                               ),
                             ),
                         ],

@@ -211,6 +211,9 @@ SessionTab? _findLiveTabInModel(PosseAppModel model, String terminalId) {
   return null;
 }
 
+/// 正在查询中的任务号单飞锁，防止慢网双击同一任务芯片推入重复页面。
+final _inFlightTaskJumps = <String>{};
+
 /// 按任务号查询 `task.show` 并执行统一跳转：
 /// 1. 存活 worker 直跳终端；
 /// 2. 含只读报告（hasReport）打开只读 Markdown 报告页（task.report.read）；
@@ -222,18 +225,26 @@ Future<void> openTaskById(
   String taskId, {
   String? fallbackWorktreeId,
   void Function(String)? onNotice,
+  bool Function()? isCurrent,
 }) async {
   final id = taskId.trim();
   if (!isExactTaskId(id)) return;
+  if (!_inFlightTaskJumps.add(id)) return;
   final rpc = model.rpc;
+  final activeId = model.activeId;
   final l = context.l10n;
   if (rpc == null) {
+    _inFlightTaskJumps.remove(id);
     _showTaskNotice(context, l.errorNotConnected, onNotice);
     return;
   }
+  bool stillValid() =>
+      identical(rpc, model.rpc) &&
+      model.activeId == activeId &&
+      (isCurrent?.call() ?? true);
   try {
     final res = await rpc.call('task.show', {'taskId': id});
-    if (!context.mounted) return;
+    if (!context.mounted || !stillValid()) return;
     final info = TaskLookupInfo.fromJson(res);
     if (info.workerRunning && info.terminalId.isNotEmpty) {
       final live = _findLiveTabInModel(model, info.terminalId);
@@ -295,15 +306,17 @@ Future<void> openTaskById(
     }
     _showTaskNotice(context, l.chatTaskJumpUnavailable(id), onNotice);
   } on RpcException catch (e) {
-    if (!context.mounted) return;
+    if (!context.mounted || !stillValid()) return;
     if (e.code == 'not_found') {
       _showTaskNotice(context, l.chatTaskNotFound(id), onNotice);
       return;
     }
     _showTaskNotice(context, friendlyError(e, l), onNotice);
   } catch (e) {
-    if (!context.mounted) return;
+    if (!context.mounted || !stillValid()) return;
     _showTaskNotice(context, friendlyError(e, l), onNotice);
+  } finally {
+    _inFlightTaskJumps.remove(id);
   }
 }
 
@@ -314,6 +327,7 @@ Future<void> openChatTaskItem(
   ChatTaskItem item, {
   String? fallbackWorktreeId,
   void Function(String)? onNotice,
+  bool Function()? isCurrent,
 }) async {
   final taskId =
       extractTaskId(item.id) ?? extractTaskId(item.description);
@@ -341,6 +355,7 @@ Future<void> openChatTaskItem(
       taskId,
       fallbackWorktreeId: fallbackWorktreeId,
       onNotice: onNotice,
+      isCurrent: isCurrent,
     );
     return;
   }

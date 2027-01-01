@@ -24,6 +24,7 @@ class ComposerAttachment {
     required this.name,
     this.bytes,
     this.remotePath,
+    this.localPath,
     this.sizeBytes,
     this.isImage = false,
     this.refNumber,
@@ -31,6 +32,7 @@ class ComposerAttachment {
     this.queueImageRef,
     this.recalledToken,
     this.recalledAttachmentId,
+    this.thumbKey,
     this.loadThumb,
   });
 
@@ -42,6 +44,9 @@ class ComposerAttachment {
 
   /// 已传到电脑的远端路径；对话页相册照片在发送前为 null，发送时才上传。
   String? remotePath;
+
+  /// 手机本地缓存文件路径（供跨页切换/冷启动后在忙碌态重走 session.chat.upload.* 分块暂存上传）。
+  final String? localPath;
 
   /// 文件大小（字节），用于托盘与详情面板展示。
   final int? sizeBytes;
@@ -62,8 +67,28 @@ class ComposerAttachment {
   final String? recalledToken;
   final String? recalledAttachmentId;
 
+  /// 缩略图稳定缓存键，避免父组件每次 build 新建闭包时触发 FutureBuilder 反复退订重订。
+  final String? thumbKey;
+
   /// 召回图片在内存中尚无原图字节时的按需缩略图拉取器。
   final Future<Uint8List?> Function()? loadThumb;
+
+  String get resolvedThumbKey {
+    if (thumbKey != null && thumbKey!.isNotEmpty) return thumbKey!;
+    if (queueImageRef != null && queueImageRef!.isNotEmpty) {
+      return 'qimg:$queueImageRef';
+    }
+    if (queueHandle != null && queueHandle!.isNotEmpty) {
+      return 'qatt:$queueHandle';
+    }
+    if (recalledToken != null &&
+        recalledToken!.isNotEmpty &&
+        recalledAttachmentId != null &&
+        recalledAttachmentId!.isNotEmpty) {
+      return 'rec:$recalledToken/$recalledAttachmentId';
+    }
+    return name;
+  }
 
   bool get isRecalledQueue =>
       (queueHandle != null && queueHandle!.isNotEmpty) ||
@@ -171,6 +196,10 @@ Future<ComposerAttachmentAction?> showComposerAttachmentSheet(
   bool showPath = true,
 }) {
   FocusManager.instance.primaryFocus?.unfocus();
+  final thumbFuture =
+      (attachment.bytes == null || attachment.bytes!.isEmpty)
+      ? attachment.loadThumb?.call()
+      : null;
   return showModalBottomSheet<ComposerAttachmentAction>(
     context: context,
     showDragHandle: true,
@@ -216,7 +245,7 @@ Future<ComposerAttachmentAction?> showComposerAttachmentSheet(
                             ),
                           )
                         : FutureBuilder<Uint8List?>(
-                            future: attachment.loadThumb?.call(),
+                            future: thumbFuture,
                             builder: (_, snap) {
                               final data = snap.data;
                               if (data != null && data.isNotEmpty) {
@@ -439,7 +468,7 @@ class ComposerAttachmentTray extends StatelessWidget {
   }
 }
 
-class _ImageTile extends StatelessWidget {
+class _ImageTile extends StatefulWidget {
   const _ImageTile({
     required this.index,
     required this.item,
@@ -463,11 +492,46 @@ class _ImageTile extends StatelessWidget {
   final VoidCallback? onTap;
 
   @override
+  State<_ImageTile> createState() => _ImageTileState();
+}
+
+class _ImageTileState extends State<_ImageTile> {
+  Future<Uint8List?>? _thumbFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncThumbFuture();
+  }
+
+  @override
+  void didUpdateWidget(_ImageTile old) {
+    super.didUpdateWidget(old);
+    if (old.item.resolvedThumbKey != widget.item.resolvedThumbKey ||
+        (old.item.loadThumb == null) != (widget.item.loadThumb == null) ||
+        (old.item.bytes == null) != (widget.item.bytes == null)) {
+      _syncThumbFuture();
+    }
+  }
+
+  void _syncThumbFuture() {
+    if (widget.item.bytes != null && widget.item.bytes!.isNotEmpty) {
+      _thumbFuture = null;
+      return;
+    }
+    _thumbFuture = widget.item.loadThumb?.call();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final ref = item.resolvedRef(index);
+    final item = widget.item;
+    final ref = item.resolvedRef(widget.index);
+    final cachePx = (48 * MediaQuery.devicePixelRatioOf(context))
+        .round()
+        .clamp(48, 256);
     return GestureDetector(
-      key: Key('composer-attachment-$index'),
-      onTap: enabled ? onTap : null,
+      key: Key('composer-attachment-${widget.index}'),
+      onTap: widget.enabled ? widget.onTap : null,
       child: SizedBox(
         width: 48,
         height: 48,
@@ -479,8 +543,8 @@ class _ImageTile extends StatelessWidget {
                   ? Image(
                       image: ResizeImage(
                         MemoryImage(item.bytes!),
-                        width: 160,
-                        height: 160,
+                        width: cachePx,
+                        height: cachePx,
                         policy: ResizeImagePolicy.fit,
                       ),
                       width: 48,
@@ -489,13 +553,13 @@ class _ImageTile extends StatelessWidget {
                       errorBuilder: (_, _, _) => Container(
                         width: 48,
                         height: 48,
-                        color: colors.fill,
+                        color: widget.colors.fill,
                         alignment: Alignment.center,
-                        child: FileIconView(title, size: Ic.medium),
+                        child: FileIconView(widget.title, size: Ic.medium),
                       ),
                     )
                   : FutureBuilder<Uint8List?>(
-                      future: item.loadThumb?.call(),
+                      future: _thumbFuture,
                       builder: (_, snap) {
                         final data = snap.data;
                         if (data != null && data.isNotEmpty) {
@@ -503,6 +567,7 @@ class _ImageTile extends StatelessWidget {
                             data,
                             width: 48,
                             height: 48,
+                            cacheWidth: cachePx,
                             fit: BoxFit.cover,
                             gaplessPlayback: true,
                           );
@@ -510,14 +575,14 @@ class _ImageTile extends StatelessWidget {
                         return Container(
                           width: 48,
                           height: 48,
-                          color: colors.fill,
+                          color: widget.colors.fill,
                           alignment: Alignment.center,
-                          child: FileIconView(title, size: Ic.medium),
+                          child: FileIconView(widget.title, size: Ic.medium),
                         );
                       },
                     ),
             ),
-            if (showRef)
+            if (widget.showRef)
               Positioned(
                 left: 2,
                 bottom: 2,
@@ -542,10 +607,10 @@ class _ImageTile extends StatelessWidget {
               top: 0,
               right: 0,
               child: Tooltip(
-                message: removeTooltip,
+                message: widget.removeTooltip,
                 child: GestureDetector(
-                  key: Key('composer-attachment-remove-$index'),
-                  onTap: enabled ? onRemove : null,
+                  key: Key('composer-attachment-remove-${widget.index}'),
+                  onTap: widget.enabled ? widget.onRemove : null,
                   child: const DecoratedBox(
                     decoration: BoxDecoration(
                       color: PosseColors.scrimHeavy,

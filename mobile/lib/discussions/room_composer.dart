@@ -55,6 +55,7 @@ extension _ComposerViews on _DiscussionRoomState {
           onDismiss: todos.every((t) => t.status == 'completed')
               ? () {
                   todosAutoHideTimer?.cancel();
+                  todosAutoHideArmedSig = '';
                   update(() => todosDismissedSig = chatTodosSignature(todos));
                 }
               : null,
@@ -200,6 +201,7 @@ extension _ComposerViews on _DiscussionRoomState {
           for (final a in imgAtts)
             ChatQueueTrayThumb(
               label: discText(a, 'name'),
+              thumbKey: '$draftId:${discText(a, 'id')}',
               loadThumb: () async {
                 final t = await thumbs.get(
                   widget.room,
@@ -262,11 +264,13 @@ extension _ComposerViews on _DiscussionRoomState {
     quote = discText(m, 'id');
     answering = '';
     answerTo = '';
+    if (pending == null) clientId = '';
   }
 
   /// 取消引用。
   void clearQuote() {
     quote = '';
+    if (pending == null) clientId = '';
   }
 
   Widget chip(
@@ -495,9 +499,10 @@ extension _ComposerViews on _DiscussionRoomState {
                               onRemove: (index) {
                                 final recalledLen = recalledAttachments.length;
                                 if (index >= 0 && index < recalledLen) {
-                                  update(
-                                    () => recalledAttachments.removeAt(index),
-                                  );
+                                  update(() {
+                                    recalledAttachments.removeAt(index);
+                                    if (pending == null) clientId = '';
+                                  });
                                   scheduleSave();
                                 } else {
                                   final attIdx = index - recalledLen;
@@ -820,7 +825,10 @@ extension _ComposerViews on _DiscussionRoomState {
     }
     if (isRecalled) {
       if (recalledAttachments.contains(target)) {
-        update(() => recalledAttachments.remove(target));
+        update(() {
+          recalledAttachments.remove(target);
+          if (pending == null) clientId = '';
+        });
         scheduleSave();
       }
       return;
@@ -836,13 +844,16 @@ ComposerAttachment _recalledAttachmentFromMap(
   required Future<Uint8List?> Function() loadThumb,
 }) {
   final name = discText(r, 'name');
+  final token = discText(r, 'token');
+  final attId = discText(r, 'attachmentId');
   final isImage = isImageFile(name) || discText(r, 'type').startsWith('image/');
   return ComposerAttachment(
     name: name,
     sizeBytes: r['size'] is num ? (r['size'] as num).toInt() : null,
     isImage: isImage,
-    recalledToken: discText(r, 'token'),
-    recalledAttachmentId: discText(r, 'attachmentId'),
+    recalledToken: token,
+    recalledAttachmentId: attId,
+    thumbKey: 'rec:$token/$attId',
     loadThumb: isImage ? loadThumb : null,
   );
 }

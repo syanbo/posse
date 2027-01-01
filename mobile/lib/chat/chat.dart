@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:file_selector/file_selector.dart' show openFiles;
 import 'package:flutter/material.dart';
@@ -73,6 +74,7 @@ typedef _InputDraft = ({String caption, List<ComposerAttachment> attachments});
 class _ChatScreenState extends State<ChatScreen> {
   var _window = ChatWindow();
   final _input = TextEditingController();
+  final _focus = FocusNode();
   late final VoiceController _voice;
   (String?, String?)? _voiceOrigin;
   final _scroll = ScrollController();
@@ -263,6 +265,49 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  ComposerAttachment _rehydrateAttachment(ComposerAttachment a) {
+    var out = a;
+    if (a.isImage && a.isRecalledQueue && a.loadThumb == null) {
+      final handle =
+          (a.queueImageRef != null && a.queueImageRef!.isNotEmpty)
+          ? a.queueImageRef!
+          : (a.queueHandle ?? '');
+      if (handle.isNotEmpty) {
+        final terminalId = tab.terminalId;
+        final agent = tab.agent;
+        final sessionId = tab.sessionId;
+        out = ComposerAttachment(
+          name: a.name,
+          bytes: a.bytes,
+          remotePath: a.remotePath,
+          localPath: a.localPath,
+          sizeBytes: a.sizeBytes,
+          isImage: a.isImage,
+          refNumber: a.refNumber,
+          queueHandle: a.queueHandle,
+          queueImageRef: a.queueImageRef,
+          thumbKey: 'qimg:$handle',
+          loadThumb: () async {
+            final img = await _imageCache.load(
+              handle: handle,
+              terminal: terminalId,
+              agent: agent,
+              sessionId: sessionId,
+              maxPx: 256,
+            );
+            return img?.bytes;
+          },
+        );
+      }
+    }
+    if (out.localPath != null &&
+        out.localPath!.isNotEmpty &&
+        !_localFiles.containsKey(out)) {
+      _localFiles[out] = XFile(out.localPath!, name: out.name);
+    }
+    return out;
+  }
+
   void _restoreDraft() {
     final saved = widget.model.sessionDrafts.read(
       _draftHostKey,
@@ -278,7 +323,7 @@ class _ChatScreenState extends State<ChatScreen> {
       });
     }
     if (saved.attachments.isNotEmpty) {
-      _attachments.addAll(saved.attachments);
+      _attachments.addAll(saved.attachments.map(_rehydrateAttachment));
     }
     _attachmentSeq = saved.attachmentSeq;
     for (final a in _attachments) {
@@ -430,6 +475,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _input.removeListener(_onInputChanged);
     _persistDraft(flush: true);
     _input.dispose();
+    _focus.dispose();
     _statusText.dispose();
     _draftText.dispose();
     _voice.dispose();
@@ -607,7 +653,8 @@ class _ChatScreenState extends State<ChatScreen> {
           return;
         }
         if (frame['type'] == 'todos') {
-          final nextTodos = parseChatTodos(frame['items']);
+          // Go 端 chatStream 推送字段为 "todos"，兼容旧测试/回退键 "items"。
+          final nextTodos = parseChatTodos(frame['todos'] ?? frame['items']);
           _todosAutoHideTimer?.cancel();
           final sig = chatTodosSignature(nextTodos);
           setState(() {
@@ -753,7 +800,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     _attachments
       ..clear()
-      ..addAll(saved?.attachments ?? const []);
+      ..addAll((saved?.attachments ?? const []).map(_rehydrateAttachment));
     _attachmentSeq = _attachments.fold<int>(
       0,
       (m, a) => (a.refNumber ?? 0) > m ? a.refNumber! : m,
@@ -1030,6 +1077,7 @@ class _ChatScreenState extends State<ChatScreen> {
           name: displayName,
           bytes: preview,
           remotePath: path,
+          localPath: file.path.isNotEmpty ? file.path : null,
           sizeBytes: sizeBytes,
           isImage: isImg,
           refNumber: _isCurrent(epoch)
@@ -1420,6 +1468,9 @@ class _ChatScreenState extends State<ChatScreen> {
             isImage: att.isImage,
             queueHandle: att.handle.isNotEmpty ? att.handle : null,
             queueImageRef: att.imageRef.isNotEmpty ? att.imageRef : null,
+            thumbKey: att.isImage && att.effectiveHandle.isNotEmpty
+                ? 'qimg:${att.imageRef.isNotEmpty ? att.imageRef : att.effectiveHandle}'
+                : null,
             loadThumb: att.isImage && att.effectiveHandle.isNotEmpty
                 ? () async {
                     final img = await _imageCache.load(
@@ -1453,7 +1504,9 @@ class _ChatScreenState extends State<ChatScreen> {
           _attachments.insertAll(0, restoredAtts);
         }
       });
+      _retryRequestIds.remove(_session);
       _persistDraft();
+      _focus.requestFocus();
     } catch (error) {
       if (_isCurrent(epoch)) _flash(friendlyError(error, l));
     } finally {
@@ -1495,6 +1548,7 @@ class _ChatScreenState extends State<ChatScreen> {
           (i, item.attachments[i]),
     ];
     if (imgAtts.isEmpty) return;
+    final epoch = _sessionEpoch;
     final l = context.l10n;
     final terminalId = tab.terminalId;
     final agent = tab.agent;
@@ -1524,7 +1578,9 @@ class _ChatScreenState extends State<ChatScreen> {
       onDelete: _ended || _rpc == null
           ? null
           : (idx) async {
-              if (idx < 0 || idx >= origIndices.length) return false;
+              if (!_isCurrent(epoch) || idx < 0 || idx >= origIndices.length) {
+                return false;
+              }
               final rpc = _rpc;
               if (rpc == null) return false;
               final attIdx = origIndices[idx];
@@ -1536,11 +1592,12 @@ class _ChatScreenState extends State<ChatScreen> {
                   'skipCleanup': false,
                   'expectedSessionId': ?sessionId,
                 });
+                if (!_isCurrent(epoch)) return false;
                 origIndices.removeAt(idx);
                 for (var k = idx; k < origIndices.length; k++) {
                   origIndices[k] -= 1;
                 }
-                if (mounted && res['queue'] is Map) {
+                if (res['queue'] is Map) {
                   setState(
                     () => _queue = ChatQueueState.fromJson(
                       (res['queue']! as Map).cast<String, Object?>(),
@@ -1549,7 +1606,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 }
                 return true;
               } catch (error) {
-                if (mounted) _flash(friendlyError(error, l));
+                if (_isCurrent(epoch)) _flash(friendlyError(error, l));
                 return false;
               }
             },
@@ -1594,6 +1651,34 @@ class _ChatScreenState extends State<ChatScreen> {
     await _submitImmediate(caption, attachments);
   }
 
+  String _queueSubmissionSignature(
+    String caption,
+    List<ComposerAttachment> attachments,
+  ) {
+    final attKeys = [
+      for (final a in attachments)
+        '${a.queueHandle ?? ''}|${a.queueImageRef ?? ''}|${a.localPath ?? ''}|${a.remotePath ?? ''}|${a.name}|${a.bytes?.length ?? a.sizeBytes ?? 0}|${a.isImage ? 1 : 0}',
+    ].join('\x1f');
+    return 'queue\x00${tab.terminalId}\x00${tab.sessionId ?? ''}\x00$caption\x00$attKeys';
+  }
+
+  bool _isQueueErrorUnknown(Object error) {
+    if (error is TimeoutException) return true;
+    if (error is RpcException) {
+      if (const {
+        'closed',
+        'timeout',
+        'internal_error',
+        'outcome_unknown',
+      }.contains(error.code)) {
+        return true;
+      }
+      final data = error.data;
+      if (data is Map && data['unknown'] == true) return true;
+    }
+    return false;
+  }
+
   /// 通过 `session.chat.queue.enqueue` 入队；返回 `true` 仅表示远端返回 `method_not_found` 需降级即时发送。
   Future<bool> _submitQueue(
     String caption,
@@ -1603,6 +1688,11 @@ class _ChatScreenState extends State<ChatScreen> {
     final session = _session;
     final epoch = _sessionEpoch;
     final l = context.l10n;
+    final queueSig = _queueSubmissionSignature(caption, attachments);
+    final prevRetry = _retryRequestIds[session];
+    final requestId = (prevRetry != null && prevRetry.signature == queueSig)
+        ? prevRetry.requestId
+        : 'q-${DateTime.now().microsecondsSinceEpoch}-${_reqSeq++}';
     final pendingUploadCount = attachments
         .where((a) => !a.isRecalledQueue)
         .length;
@@ -1617,6 +1707,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _jumpToLatest();
     var accepted = false;
     var needsFallback = false;
+    var enqueueSent = false;
     try {
       final attPayloads = <Map<String, Object?>>[];
       var uploadIdx = 0;
@@ -1652,7 +1743,11 @@ class _ChatScreenState extends State<ChatScreen> {
                 },
               );
             }
-            final file = _localFiles[item];
+            final file =
+                _localFiles[item] ??
+                (item.localPath != null && item.localPath!.isNotEmpty
+                    ? XFile(item.localPath!, name: item.name)
+                    : null);
             if (file != null) {
               return uploadChatQueueFile(
                 rpc,
@@ -1679,8 +1774,7 @@ class _ChatScreenState extends State<ChatScreen> {
       setState(() => _upload = null);
       final rpc = _rpc;
       if (rpc == null) throw RpcException('closed', 'connection closed');
-      final requestId =
-          'q-${DateTime.now().microsecondsSinceEpoch}-${_reqSeq++}';
+      enqueueSent = true;
       final res = await rpc.call('session.chat.queue.enqueue', {
         'terminal': tab.terminalId,
         if (caption.isNotEmpty) 'text': caption,
@@ -1695,15 +1789,30 @@ class _ChatScreenState extends State<ChatScreen> {
           (res['queue']! as Map).cast<String, Object?>(),
         );
       }
+      _retryRequestIds.remove(session);
       accepted = true;
     } on RpcException catch (e) {
       if (e.missingMethod) {
         _chatQueueUnsupported = true;
+        _retryRequestIds.remove(session);
         needsFallback = true;
-      } else if (_isCurrent(epoch)) {
-        _flash(friendlyError(e, l));
+      } else {
+        if (enqueueSent && _isQueueErrorUnknown(e)) {
+          _retryRequestIds[session] = (
+            signature: queueSig,
+            requestId: requestId,
+          );
+        } else {
+          _retryRequestIds.remove(session);
+        }
+        if (_isCurrent(epoch)) _flash(friendlyError(e, l));
       }
     } catch (error) {
+      if (enqueueSent && _isQueueErrorUnknown(error)) {
+        _retryRequestIds[session] = (signature: queueSig, requestId: requestId);
+      } else {
+        _retryRequestIds.remove(session);
+      }
       if (_isCurrent(epoch)) _flash(friendlyError(error, l));
     } finally {
       _settleSubmission(session, accepted, null);
@@ -1983,7 +2092,13 @@ class _ChatScreenState extends State<ChatScreen> {
       backgroundColor: canvas,
       appBar: AppBar(
         titleSpacing: 0,
-        title: SessionTitle(tab: tab, model: widget.model, ended: _ended),
+        // 对话页统一收口到底栏上下文表盘，避免顶栏重复展示与双 15s 轮询。
+        title: SessionTitle(
+          tab: tab,
+          model: widget.model,
+          ended: _ended,
+          showContext: false,
+        ),
         actions: [
           FilesButton(
             model: widget.model,
@@ -2069,8 +2184,30 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
       body: SideSafe(
-        child: Column(
-          children: [
+        child: LayoutBuilder(
+          builder: (context, bodyBox) {
+            final safeBottom = MediaQuery.paddingOf(context).bottom;
+            final topReserve =
+                (_window.pending && _window.messages.isEmpty ? 4.0 : 0.0) +
+                (_window.error != null ? 52.0 : 0.0);
+            final composerReserve = _ended
+                ? (68.0 + safeBottom)
+                : (64.0 +
+                      (_attachments.isNotEmpty ? 60.0 : 0.0) +
+                      (_input.text.contains('\n') || _input.text.length > 40
+                          ? 72.0
+                          : 0.0) +
+                      (_voice.hasFailedRetry ? 40.0 : 0.0) +
+                      safeBottom);
+            final dockMaxHeight = math.max(
+              0.0,
+              math.min(
+                bodyBox.maxHeight * 0.52,
+                bodyBox.maxHeight - topReserve - composerReserve - 48.0,
+              ),
+            );
+            return Column(
+              children: [
             if (!tab.eligible)
               Expanded(
                 child: Center(child: Text(context.l10n.chatNoTranscript)),
@@ -2180,6 +2317,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ],
             ChatDockContainer(
+              maxHeight: dockMaxHeight,
               children: [
                 if (showTodos)
                   ChatTodoBar(
@@ -2208,15 +2346,19 @@ class _ChatScreenState extends State<ChatScreen> {
                       _tasksCollapsed = !_tasksCollapsed;
                       _tasksUserToggled = true;
                     }),
-                    onTapTask: (item) => unawaited(
-                      openChatTaskItem(
-                        context,
-                        widget.model,
-                        item,
-                        fallbackWorktreeId: tab.worktreeId,
-                        onNotice: _flash,
-                      ),
-                    ),
+                    onTapTask: (item) {
+                      final epoch = _sessionEpoch;
+                      unawaited(
+                        openChatTaskItem(
+                          context,
+                          widget.model,
+                          item,
+                          fallbackWorktreeId: tab.worktreeId,
+                          onNotice: _flash,
+                          isCurrent: () => _isCurrent(epoch),
+                        ),
+                      );
+                    },
                     onDismiss: _tasks.runningCount == 0
                         ? () => setState(
                             () => _tasksDismissedSig = chatTasksSignature(
@@ -2299,6 +2441,7 @@ class _ChatScreenState extends State<ChatScreen> {
             if (tab.eligible || _ended)
               ChatComposer(
                 controller: _input,
+                focusNode: _focus,
                 attachments: _attachments,
                 sending: _sending,
                 connected: _rpc != null,
@@ -2338,7 +2481,9 @@ class _ChatScreenState extends State<ChatScreen> {
                 onContentInserted: _onContentInserted,
                 voice: _voice,
               ),
-          ],
+              ],
+            );
+          },
         ),
       ),
     );
@@ -2387,12 +2532,14 @@ class _ChatScreenState extends State<ChatScreen> {
           initiallyOpen: settings.expandTools,
         );
       }
+      final epoch = _sessionEpoch;
       return MessageBubble(
         message: entry.message!,
         blocks: entry.blocks,
         agent: tab.agent,
         imageCache: _imageCache,
-        terminalId: tab.terminalId,
+        // 已结束或休眠终端不再传旧 terminalId，避免点击大图走 liveSession 报 not_found。
+        terminalId: (_ended || tab.parked) ? null : tab.terminalId,
         sessionId: tab.sessionId,
         onTapTaskId: (id) => unawaited(
           openTaskById(
@@ -2401,6 +2548,7 @@ class _ChatScreenState extends State<ChatScreen> {
             id,
             fallbackWorktreeId: tab.worktreeId,
             onNotice: _flash,
+            isCurrent: () => _isCurrent(epoch),
           ),
         ),
       );
@@ -2441,17 +2589,17 @@ class _ChatScreenState extends State<ChatScreen> {
           loadThumb: (handle) async {
             final img = await _imageCache.load(
               handle: handle,
-              terminal: terminalId,
+              terminal: (_ended || tab.parked) ? null : terminalId,
               agent: agent,
               sessionId: sessionId,
-              maxPx: 128,
+              maxPx: 256,
             );
             return img?.bytes;
           },
           loadFull: (handle) async {
             final img = await _imageCache.load(
               handle: handle,
-              terminal: terminalId,
+              terminal: (_ended || tab.parked) ? null : terminalId,
               agent: agent,
               sessionId: sessionId,
               maxPx: 2048,
@@ -2501,6 +2649,7 @@ class _ChatScreenState extends State<ChatScreen> {
         for (final a in imageAtts)
           ChatQueueTrayThumb(
             label: a.name,
+            thumbKey: '${item.id}:${a.effectiveHandle}',
             loadThumb: () =>
                 loadThumb(a.imageRef.isNotEmpty ? a.imageRef : a.effectiveHandle),
             loadFull: () =>

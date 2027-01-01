@@ -240,6 +240,8 @@ Widget _block(
             ),
           ),
         );
+      case 'table':
+        return _tableBlock(context, node, base, links, onTapTaskId);
       default:
         return Text.rich(
           TextSpan(
@@ -255,6 +257,131 @@ Widget _block(
     }
   }
   return Text(node.textContent, style: base);
+}
+
+/// GFM 表格横向可滚渲染，各单元格独立解析内联节点与 `k_[0-9a-f]{8}` 芯片，避免单元格文本粘连或误判边界。
+Widget _tableBlock(
+  BuildContext context,
+  md.Element tableNode,
+  TextStyle base,
+  _LinkGesture? links,
+  ValueChanged<String>? onTapTaskId,
+) {
+  final c = PosseColors.of(context);
+  final headerRows = <List<md.Element>>[];
+  final bodyRows = <List<md.Element>>[];
+
+  void collectRows(md.Element container, List<List<md.Element>> target) {
+    for (final child in container.children ?? const <md.Node>[]) {
+      if (child is! md.Element || child.tag != 'tr') continue;
+      final cells = <md.Element>[
+        for (final cell in child.children ?? const <md.Node>[])
+          if (cell is md.Element && (cell.tag == 'th' || cell.tag == 'td'))
+            cell,
+      ];
+      if (cells.isNotEmpty) target.add(cells);
+    }
+  }
+
+  for (final section in tableNode.children ?? const <md.Node>[]) {
+    if (section is! md.Element) continue;
+    if (section.tag == 'thead') {
+      collectRows(section, headerRows);
+    } else if (section.tag == 'tbody') {
+      collectRows(section, bodyRows);
+    } else if (section.tag == 'tr') {
+      collectRows(tableNode, bodyRows);
+      break;
+    }
+  }
+  final allRows = [...headerRows, ...bodyRows];
+  if (allRows.isEmpty) {
+    return Text(tableNode.textContent, style: base);
+  }
+  var colCount = 0;
+  for (final r in allRows) {
+    if (r.length > colCount) colCount = r.length;
+  }
+  if (colCount == 0) {
+    return Text(tableNode.textContent, style: base);
+  }
+
+  TableRow buildRow(List<md.Element> cells, {required bool header}) {
+    final cellStyle = header
+        ? base.copyWith(fontSize: Fs.small, fontWeight: Fw.medium, color: c.muted)
+        : base.copyWith(fontSize: Fs.small, color: base.color ?? c.text);
+    return TableRow(
+      decoration: header ? BoxDecoration(color: c.tableHead) : null,
+      children: [
+        for (var i = 0; i < colCount; i++)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: i < cells.length
+                ? Text.rich(
+                    TextSpan(
+                      children: _inline(
+                        context,
+                        cells[i],
+                        cellStyle,
+                        links,
+                        onTapTaskId: onTapTaskId,
+                        prevText: '',
+                        nextText: '',
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+      ],
+    );
+  }
+
+  return Padding(
+    padding: const EdgeInsets.only(top: 4, bottom: 8),
+    child: Container(
+      decoration: BoxDecoration(
+        border: Border.all(color: c.line),
+        borderRadius: BorderRadius.circular(Rd.small),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Table(
+          defaultColumnWidth: const IntrinsicColumnWidth(),
+          border: TableBorder.symmetric(
+            inside: BorderSide(color: c.line),
+          ),
+          children: [
+            for (final r in headerRows) buildRow(r, header: true),
+            for (final r in bodyRows) buildRow(r, header: false),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// 将纯文本中的独立词边界 `k_[0-9a-f]{8}` 转为可点击任务芯片，供 MarkdownView 与飞书卡片表格单元格共用。
+List<InlineSpan> buildTaskChipSpans(
+  BuildContext context,
+  String text,
+  TextStyle style,
+  ValueChanged<String>? onTapTaskId, {
+  GestureRecognizer? gesture,
+  bool inLink = false,
+  String prevText = '',
+  String nextText = '',
+}) {
+  return _textWithTaskChips(
+    context,
+    text,
+    style,
+    gesture,
+    onTapTaskId,
+    inLink: inLink,
+    prevText: prevText,
+    nextText: nextText,
+  );
 }
 
 /// 提取 Markdown 显式链接里的本地文件路径（用于展示文件类型图标），网页或锚点链接返回空。
@@ -436,6 +563,8 @@ List<InlineSpan> _inline(
   final children = node.children;
   final List<InlineSpan> inner;
   if (node.tag == 'code' || children == null || children.isEmpty) {
+    // 反引号本身即词边界分隔符，行内代码不得透传外层邻接英文字符导致误排除（如 任务ID`k_1234abcd`）。
+    final isolated = node.tag == 'code';
     inner = _textWithTaskChips(
       context,
       node.textContent,
@@ -443,8 +572,8 @@ List<InlineSpan> _inline(
       gesture,
       onTapTaskId,
       inLink: childInLink,
-      prevText: prevText,
-      nextText: nextText,
+      prevText: isolated ? '' : prevText,
+      nextText: isolated ? '' : nextText,
     );
   } else {
     inner = <InlineSpan>[

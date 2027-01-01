@@ -26,13 +26,33 @@ class ChatImageData {
   final int height;
 }
 
-/// 会话消息与排队消息共用的 `session.chat.image` 内存缓存：按 `(handle, maxPx)` 去重，保留最近 40 张。
+/// 会话消息与排队消息共用的 `session.chat.image` 内存缓存：
+/// 合并小缩略图档位（256 / 720 / 2048），按条目上限与 28 MiB 字节预算联合 LRU 淘汰。
 class ChatImageCache {
-  ChatImageCache(this._rpc);
+  ChatImageCache(this._rpc, {this.maxBytes = 28 * 1024 * 1024});
 
   final PhoneRpc? Function() _rpc;
   static const _maxEntries = 40;
+  final int maxBytes;
   final _cache = <String, Future<ChatImageData?>>{};
+  final _sizes = <String, int>{};
+  int _totalBytes = 0;
+
+  /// 将请求尺寸归一到 256 / 720 / 2048 三档，避免同一图片在不同位置按多档尺寸重复缓存。
+  static int normalizeMaxPx(int maxPx) {
+    if (maxPx <= 256) return 256;
+    if (maxPx <= 720) return 720;
+    return 2048;
+  }
+
+  void _evictIfNeeded() {
+    while ((_cache.length > _maxEntries || _totalBytes > maxBytes) &&
+        _cache.isNotEmpty) {
+      final oldest = _cache.keys.first;
+      _cache.remove(oldest);
+      _totalBytes -= _sizes.remove(oldest) ?? 0;
+    }
+  }
 
   Future<ChatImageData?> load({
     required String handle,
@@ -43,24 +63,33 @@ class ChatImageCache {
   }) {
     final cleanHandle = handle.trim();
     if (cleanHandle.isEmpty) return Future.value(null);
-    final key = '$cleanHandle:$maxPx';
+    final bucketPx = normalizeMaxPx(maxPx);
+    final key = '$cleanHandle:$bucketPx';
     final hit = _cache.remove(key);
-    if (hit != null) return _cache[key] = hit;
+    if (hit != null) {
+      _cache[key] = hit;
+      return hit;
+    }
     final next = _fetch(
       handle: cleanHandle,
       terminal: terminal,
       agent: agent,
       sessionId: sessionId,
-      maxPx: maxPx,
+      maxPx: bucketPx,
     );
     _cache[key] = next;
-    while (_cache.length > _maxEntries) {
-      _cache.remove(_cache.keys.first);
-    }
+    _evictIfNeeded();
     next.then((val) {
-      if (val == null && identical(_cache[key], next)) {
+      if (!identical(_cache[key], next)) return;
+      if (val == null) {
         _cache.remove(key);
+        _totalBytes -= _sizes.remove(key) ?? 0;
+        return;
       }
+      final prev = _sizes[key] ?? 0;
+      _sizes[key] = val.bytes.length;
+      _totalBytes += val.bytes.length - prev;
+      _evictIfNeeded();
     });
     return next;
   }
@@ -205,6 +234,9 @@ class _ChatImageRefViewState extends State<ChatImageRefView> {
                         data.bytes,
                         width: w,
                         height: h,
+                        cacheWidth: (w * MediaQuery.devicePixelRatioOf(context))
+                            .round()
+                            .clamp(64, 1440),
                         fit: BoxFit.cover,
                         gaplessPlayback: true,
                       ),
