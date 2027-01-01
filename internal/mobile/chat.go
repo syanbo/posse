@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"time"
@@ -21,6 +22,7 @@ type chatSub struct {
 	Agent          string `json:"agent"`
 	SessionID      string `json:"sessionId"`
 	TranscriptPath string `json:"transcriptPath"`
+	Terminal       string `json:"terminal"`
 	Limit          int    `json:"limit"`
 	Units          int    `json:"units"`
 	MaxRaw         int    `json:"maxRaw"`
@@ -66,6 +68,10 @@ func (c *conn) readNativeChat(id string, p json.RawMessage) error {
 	}
 	if page.Messages == nil {
 		page.Messages = []history.ChatMessage{}
+	} else if c.hasCapability(capChatExtras) {
+		if ep, ok := c.srv.host.(SessionChatExtrasProvider); ok {
+			ep.SignChatMessages(a.Agent, a.SessionID, a.TranscriptPath, page.Messages)
+		}
 	}
 	return c.reply(id, map[string]any{
 		"beforeOffset": page.BeforeOffset, "hasMore": page.HasMore, "messages": page.Messages,
@@ -103,7 +109,7 @@ func (c *conn) unsubscribeNativeChat(id string, p json.RawMessage) error {
 }
 
 // chatStream 不订阅终端画面，所以不会按手机尺寸改桌面 PTY。
-func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string, a chatSub) {
+func (c *conn) chatStream(ctx context.Context, key string, gen uint64, reqID string, a chatSub) {
 	defer func() {
 		c.clearChatWatch(key, gen)
 		c.stream(reqID, map[string]any{"type": "end"})
@@ -122,6 +128,8 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 	timer := time.NewTimer(chatPoll)
 	defer timer.Stop()
 	var wake <-chan struct{}
+	var queueCh <-chan struct{}
+	var taskCh <-chan struct{}
 	var term host.Terminal
 	// 会话页开着且在前台时才算正在看这个终端；退后台由 setBackground 释放 View，避免吞掉完成推送。
 	viewKey := "chat:" + key
@@ -187,10 +195,190 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 		}
 		return true
 	}
+
+	var lastQueueSig, lastTasksSig, lastTodosSig string
+	var hadQueue, hadTasks, hadTodos bool
+
+	sendQueue := func() bool {
+		qp, ok := c.srv.host.(SessionChatQueueProvider)
+		if !ok || !c.hasCapability(capChatQueue) {
+			queueCh = nil
+			return true
+		}
+		if term == nil {
+			queueCh = nil
+			if !hadQueue {
+				return true
+			}
+			empty := ChatQueueState{Items: []ChatQueueItem{}}
+			sigBytes, _ := json.Marshal(empty)
+			sig := "\x00" + string(sigBytes)
+			if sig == lastQueueSig {
+				return true
+			}
+			lastQueueSig = sig
+			hadQueue = false
+			return c.stream(reqID, map[string]any{
+				"type":   "queue",
+				"paused": false,
+				"items":  empty.Items,
+			}) == nil
+		}
+		tid := term.Info().ID
+		q, ch, watchOK := qp.SessionChatQueueWatch(tid)
+		queueCh = ch
+		if !watchOK {
+			if !hadQueue {
+				return true
+			}
+			empty := ChatQueueState{Items: []ChatQueueItem{}}
+			sigBytes, _ := json.Marshal(empty)
+			sig := "\x00" + string(sigBytes)
+			if sig == lastQueueSig {
+				return true
+			}
+			lastQueueSig = sig
+			hadQueue = false
+			return c.stream(reqID, map[string]any{
+				"type":   "queue",
+				"paused": false,
+				"items":  empty.Items,
+			}) == nil
+		}
+		q = normalizeQueueState(q, c.language())
+		sigBytes, _ := json.Marshal(q)
+		sig := tid + "\x00" + string(sigBytes)
+		if sig == lastQueueSig {
+			return true
+		}
+		lastQueueSig = sig
+		hadQueue = q.Paused || len(q.Items) > 0
+		frame := map[string]any{
+			"type":     "queue",
+			"terminal": tid,
+			"paused":   q.Paused,
+			"items":    q.Items,
+		}
+		if q.PauseReason != "" {
+			frame["pauseReason"] = q.PauseReason
+		}
+		if q.PauseError != "" {
+			frame["pauseError"] = q.PauseError
+			if q.PauseErrorText != "" {
+				frame["pauseErrorText"] = q.PauseErrorText
+			}
+		}
+		return c.stream(reqID, frame) == nil
+	}
+
+	sendTasks := func() bool {
+		ep, ok := c.srv.host.(SessionChatExtrasProvider)
+		if !ok || !c.hasCapability(capChatExtras) {
+			taskCh = nil
+			return true
+		}
+		if term == nil {
+			taskCh = nil
+			if !hadTasks {
+				return true
+			}
+			empty := ChatTasksState{Items: []ChatTaskItem{}}
+			sigBytes, _ := json.Marshal(empty)
+			sig := "\x00" + string(sigBytes)
+			if sig == lastTasksSig {
+				return true
+			}
+			lastTasksSig = sig
+			hadTasks = false
+			return c.stream(reqID, map[string]any{
+				"type":         "tasks",
+				"runningCount": 0,
+				"items":        empty.Items,
+			}) == nil
+		}
+		tid := term.Info().ID
+		tasks, ch, watchOK := ep.SessionChatTasksWatch(ctx, tid, a.Agent, a.SessionID, follower.Path())
+		taskCh = ch
+		if !watchOK {
+			return true
+		}
+		tasks = normalizeTasksState(tasks)
+		sigBytes, _ := json.Marshal(tasks)
+		sig := tid + "\x00" + string(sigBytes)
+		if sig == lastTasksSig {
+			return true
+		}
+		lastTasksSig = sig
+		hadTasks = tasks.RunningCount > 0 || len(tasks.Items) > 0
+		return c.stream(reqID, map[string]any{
+			"type":         "tasks",
+			"terminal":     tid,
+			"runningCount": tasks.RunningCount,
+			"items":        tasks.Items,
+		}) == nil
+	}
+
+	sendTodos := func() bool {
+		ep, ok := c.srv.host.(SessionChatExtrasProvider)
+		if !ok || !c.hasCapability(capChatExtras) {
+			return true
+		}
+		if term == nil {
+			if !hadTodos {
+				return true
+			}
+			empty := []history.TodoItem{}
+			sigBytes, _ := json.Marshal(empty)
+			sig := "\x00" + string(sigBytes)
+			if sig == lastTodosSig {
+				return true
+			}
+			lastTodosSig = sig
+			hadTodos = false
+			return c.stream(reqID, map[string]any{
+				"type":  "todos",
+				"todos": empty,
+			}) == nil
+		}
+		tid := term.Info().ID
+		todos, ok := ep.SessionChatTodos(ctx, tid, a.Agent, a.SessionID, follower.Path())
+		if !ok {
+			return true
+		}
+		if todos == nil {
+			todos = []history.TodoItem{}
+		}
+		sigBytes, _ := json.Marshal(todos)
+		sig := tid + "\x00" + string(sigBytes)
+		if sig == lastTodosSig {
+			return true
+		}
+		lastTodosSig = sig
+		hadTodos = len(todos) > 0
+		return c.stream(reqID, map[string]any{
+			"type":     "todos",
+			"terminal": tid,
+			"todos":    todos,
+		}) == nil
+	}
+
+	sendExtras := func() bool {
+		if !sendStatus() {
+			return false
+		}
+		if !sendQueue() {
+			return false
+		}
+		if !sendTasks() {
+			return false
+		}
+		return sendTodos()
+	}
+
 	arm := func(wait time.Duration) {
 		c.noteChat(key, gen, reqID, a)
 		wake = nil
-		term = c.sessionTerminal(a.Agent, a.SessionID)
+		term = c.chatTerminal(a)
 		if term != nil {
 			wake = term.Changed()
 			c.watchView(viewKey, term.Info().ID)
@@ -205,13 +393,13 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 		return
 	}
 	arm(wait)
-	if !sendStatus() {
+	if !sendExtras() {
 		return
 	}
 	for {
 		if c.background.Load() {
-			// 手机在后台时暂停推送增量消息与状态行，避免写满已冻结的 socket 触发写超时断链；
-			// 切回前台由 foregroundSignal 立即唤醒并一次性补齐最新增量，循环重取通道防瞬时切后台击穿。
+			// 手机在后台时暂停推送增量消息、状态行与队列/任务/Todo 扩展帧，避免写满已冻结的 socket 触发写超时断链；
+			// 切回前台由 foregroundSignal 立即唤醒并一次性补齐最新状态，循环重取通道防瞬时切后台击穿。
 			if !c.waitForeground(ctx) {
 				return
 			}
@@ -220,7 +408,7 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 				return
 			}
 			arm(wait)
-			if !sendStatus() {
+			if !sendExtras() {
 				return
 			}
 			continue
@@ -229,6 +417,24 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 		case <-ctx.Done():
 			return
 		case <-wake:
+		case <-queueCh:
+			queueCh = nil
+			if c.background.Load() {
+				continue
+			}
+			if !sendQueue() {
+				return
+			}
+			continue
+		case <-taskCh:
+			taskCh = nil
+			if c.background.Load() {
+				continue
+			}
+			if !sendTasks() {
+				return
+			}
+			continue
 		case <-timer.C:
 		case <-recheck:
 			recheck = nil
@@ -248,10 +454,21 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 			return
 		}
 		arm(wait)
-		if !sendStatus() {
+		if !sendExtras() {
 			return
 		}
 	}
+}
+
+func (c *conn) chatTerminal(a chatSub) host.Terminal {
+	if a.Terminal != "" {
+		if t := c.srv.host.Terminal(a.Terminal); t != nil && t.Running() {
+			if a.SessionID == "" || c.srv.host.TerminalSessionID(a.Terminal) == a.SessionID || t.Agent().SessionID == a.SessionID {
+				return t
+			}
+		}
+	}
+	return c.sessionTerminal(a.Agent, a.SessionID)
 }
 
 func (c *conn) sessionTerminal(agentName, sessionID string) host.Terminal {
@@ -264,6 +481,14 @@ func (c *conn) sessionTerminal(agentName, sessionID string) host.Terminal {
 // chatTick 委托共享的 chatfeed.Follower 读盘并转换成手机端帧格式。
 func (c *conn) chatTick(reqID string, a *chatSub, follower *chatfeed.Follower, seen func([]history.ChatMessage)) (bool, time.Duration) {
 	res := follower.Tick()
+	sign := func(msgs []history.ChatMessage) {
+		if len(msgs) == 0 || !c.hasCapability(capChatExtras) {
+			return
+		}
+		if ep, ok := c.srv.host.(SessionChatExtrasProvider); ok {
+			ep.SignChatMessages(a.Agent, a.SessionID, follower.Path(), msgs)
+		}
+	}
 	switch res.Kind {
 	case chatfeed.KindNone:
 		return true, res.Wait
@@ -275,6 +500,7 @@ func (c *conn) chatTick(reqID string, a *chatSub, follower *chatfeed.Follower, s
 		return c.stream(reqID, frame) == nil, res.Wait
 	case chatfeed.KindSnapshot, chatfeed.KindReplacement:
 		seen(res.Messages)
+		sign(res.Messages)
 		typ := "snapshot"
 		if res.Kind == chatfeed.KindReplacement {
 			typ = "replacement"
@@ -284,6 +510,7 @@ func (c *conn) chatTick(reqID string, a *chatSub, follower *chatfeed.Follower, s
 		}) == nil, res.Wait
 	case chatfeed.KindAppended:
 		seen(res.Messages)
+		sign(res.Messages)
 		return c.stream(reqID, map[string]any{"type": "appended", "messages": res.Messages}) == nil, res.Wait
 	case chatfeed.KindError:
 		return c.stream(reqID, map[string]any{"type": "error", "message": errtext.TextIn(c.language(), res.Err)}) == nil, res.Wait

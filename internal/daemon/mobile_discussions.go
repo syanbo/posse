@@ -229,6 +229,14 @@ func (d *Daemon) mobileDiscOutputKey(v any, parentKey string, wsByID map[string]
 		}
 	case map[string]any:
 		delete(x, "projectPath")
+		delete(x, "nativeTranscriptPath")
+		delete(x, "nativeCwd")
+		delete(x, "transcriptPath")
+		delete(x, "antigravityDir")
+		delete(x, "antigravityDirs")
+		if dir, ok := x["dir"].(string); ok && filepath.IsAbs(dir) {
+			delete(x, "dir")
+		}
 		// 仅保留 deliverable/summary.files 里的相对工作区文件路径，其余对象（如附件磁盘路径）一律剥离 path。
 		if p, ok := x["path"].(string); ok {
 			if parentKey != "files" || filepath.IsAbs(p) {

@@ -92,15 +92,22 @@ func (d *Daemon) scanSessionChatTasksCached(ctx context.Context, s *session, hin
 	return ag, sid, slices.Clone(snap)
 }
 
-// sessionChatTodos 在 s.taskScanMu 保护下轻量读取终端日志尾部最新任务清单（带 750ms TTL 缓存），供 discShow 顶层实时字段使用。
+// sessionChatTodos 在 s.taskScanMu 保护下轻量读取终端日志尾部最新任务清单（带 750ms TTL 缓存），供 discShow 与手机端会话流共享。
 func (d *Daemon) sessionChatTodos(ctx context.Context, s *session) []history.TodoItem {
+	return d.sessionChatTodosWithHint(ctx, s, "", "", "")
+}
+
+func (d *Daemon) sessionChatTodosWithHint(ctx context.Context, s *session, hintAgent, hintSID, hintPath string) []history.TodoItem {
 	if s == nil || !s.Running() {
 		return nil
 	}
 	s.taskScanMu.Lock()
 	defer s.taskScanMu.Unlock()
 
-	ag, sid, tpath := d.terminalChatTarget(ctx, s, true)
+	curAg, curSID, curPath := d.terminalChatTarget(ctx, s, true)
+	ag := cmp.Or(curAg, agent.NormalizeName(hintAgent))
+	sid := cmp.Or(curSID, strings.TrimSpace(hintSID))
+	tpath := cmp.Or(curPath, strings.TrimSpace(hintPath))
 	if tpath == "" && ag != "" && sid != "" {
 		tpath = history.TranscriptPathIn(d.agentDataHome(), ag, sid, "")
 	}

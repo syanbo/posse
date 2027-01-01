@@ -100,7 +100,7 @@ func translateDiscussion(v any, lang errtext.Lang) {
 			translateDiscussion(child, lang)
 		}
 	case map[string]any:
-		for _, key := range []string{"reason", "paused", "error", "listenError"} {
+		for _, key := range []string{"reason", "paused", "error", "listenError", "queuePauseError"} {
 			if msg, ok := x[key].(string); ok && msg != "" {
 				x[key+"Text"] = errtext.MessageIn(lang, msg)
 			}

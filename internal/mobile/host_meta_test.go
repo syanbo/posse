@@ -237,3 +237,39 @@ func TestChatProviderEnsureAndIsChatFlag(t *testing.T) {
 		t.Fatalf("expected conflict for stale chat workspace, got %v", stale)
 	}
 }
+
+func TestStatusAdvertisesChatQueueAndExtrasCapabilities(t *testing.T) {
+	// 普通 fakeHost 未实现可选队列/扩展接口时，不应宣告对应能力。
+	srvBase, err := New(t.TempDir(), &fakeHost{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseCaps, _ := srvBase.status()["capabilities"].([]string)
+	if slices.Contains(baseCaps, capChatQueue) || slices.Contains(baseCaps, capChatExtras) {
+		t.Fatalf("base fakeHost unexpectedly advertised chat queue/extras caps: %v", baseCaps)
+	}
+
+	// 实现 SessionChatQueueProvider 与 SessionChatExtrasProvider 时同时宣告能力与 HostMeta。
+	h := &chatExtrasFakeHost{
+		fakeHost: &fakeHost{},
+		meta: HostMeta{
+			Platform:     "darwin",
+			Arch:         "arm64",
+			Edition:      "full",
+			Capabilities: []string{"desk", "chatQueue", "chatExtras"},
+		},
+	}
+	srv, err := New(t.TempDir(), h, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := srv.status()
+	caps, _ := st["capabilities"].([]string)
+	if !slices.Contains(caps, capChatQueue) || !slices.Contains(caps, capChatExtras) {
+		t.Fatalf("status capabilities missing chatQueue/chatExtras: %v", caps)
+	}
+	hc, _ := st["hostCapabilities"].([]string)
+	if !slices.Contains(hc, "chatQueue") || !slices.Contains(hc, "chatExtras") {
+		t.Fatalf("hostCapabilities missing chatQueue/chatExtras: %v", hc)
+	}
+}

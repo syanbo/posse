@@ -177,6 +177,7 @@ func buildMobileHostMeta(goos, goarch, edition string, managed bool, version, co
 	if isManaged && slices.Contains(features, "autostart.write.v1") {
 		caps = append(caps, "autostartWrite")
 	}
+	caps = append(caps, "chatQueue", "chatExtras")
 	return mobile.HostMeta{
 		Platform:     goos,
 		Arch:         goarch,

@@ -542,6 +542,12 @@ func (s *Server) status() map[string]any {
 	if _, ok := s.host.(SnippetsProvider); ok {
 		caps = append(caps, "posse.snippets.v1")
 	}
+	if _, ok := s.host.(SessionChatQueueProvider); ok {
+		caps = append(caps, capChatQueue)
+	}
+	if _, ok := s.host.(SessionChatExtrasProvider); ok {
+		caps = append(caps, capChatExtras)
+	}
 	caps = append(caps, "posse.cheatsheet.v1", "posse.history.page.v1")
 	out := map[string]any{
 		"runtimeId": s.epoch, "protocolVersion": 3, "minCompatibleMobileVersion": 2,
@@ -1114,6 +1120,9 @@ func (c *conn) dispatch(req request) error {
 	}
 	if IsDiscussionMethod(req.Method) {
 		return c.async(req.ID, func() error { return c.discussion(req.ID, req.Method, p) })
+	}
+	if c.chatExtrasMethod(req, p) {
+		return nil
 	}
 	if c.mediaMethod(req, p) {
 		return nil

@@ -432,28 +432,33 @@ func (d *Daemon) sessionChatImage(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
+	return d.readChatImageByRef(ctx, ref, p.MaxPx)
+}
+
+// readChatImageByRef 执行已验签句柄的路径边界检查、并发解码与缓存复用，供桌面端与手机端共用。
+func (d *Daemon) readChatImageByRef(ctx context.Context, ref chatImageRefPayload, maxPx int) (rpc.SessionChatImageResult, error) {
 	if err := filePath(ref.P); err != nil {
-		return nil, err
+		return rpc.SessionChatImageResult{}, err
 	}
 	if chatImageSensitivePath(ref.P, d.cfg.Home) {
-		return nil, rpc.Errorf(rpc.CodePermissionDenied, "path is not allowed for chat image preview")
+		return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "path is not allowed for chat image preview")
 	}
 	realPath, err := filepath.EvalSymlinks(ref.P)
 	if err != nil {
-		return nil, mediaReadError(ctx, err)
+		return rpc.SessionChatImageResult{}, mediaReadError(ctx, err)
 	}
 	if chatImageSensitivePath(realPath, d.cfg.Home) {
-		return nil, rpc.Errorf(rpc.CodePermissionDenied, "path is not allowed for chat image preview")
+		return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "path is not allowed for chat image preview")
 	}
 	fi, err := os.Stat(realPath)
 	if err != nil {
-		return nil, mediaReadError(ctx, err)
+		return rpc.SessionChatImageResult{}, mediaReadError(ctx, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "chat image target is not a regular file")
+		return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeBadRequest, "chat image target is not a regular file")
 	}
 
-	maxPx := min(max(p.MaxPx, 0), chatImageHardMaxPx)
+	maxPx = min(max(maxPx, 0), chatImageHardMaxPx)
 	if maxPx == 0 {
 		maxPx = chatImageDefaultMaxPx
 	}
@@ -468,7 +473,7 @@ func (d *Daemon) sessionChatImage(ctx context.Context, raw json.RawMessage) (any
 	select {
 	case d.chatImages.sem <- struct{}{}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return rpc.SessionChatImageResult{}, ctx.Err()
 	}
 	defer func() { <-d.chatImages.sem }()
 
@@ -479,7 +484,7 @@ func (d *Daemon) sessionChatImage(ctx context.Context, raw json.RawMessage) (any
 	d.chatImages.loads.Add(1)
 	f, openedFI, err := openVerifiedRegularFile(realPath, fi)
 	if err != nil {
-		return nil, mediaReadError(ctx, err)
+		return rpc.SessionChatImageResult{}, mediaReadError(ctx, err)
 	}
 	defer f.Close()
 
@@ -487,37 +492,37 @@ func (d *Daemon) sessionChatImage(ctx context.Context, raw json.RawMessage) (any
 	switch ref.K {
 	case "disk":
 		if openedFI.Size() > files.MaxSize {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "file exceeds the maximum size of %d bytes", files.MaxSize)
+			return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeBadRequest, "file exceeds the maximum size of %d bytes", files.MaxSize)
 		}
 		data, err = history.ReadMediaBytes(ctx, f, files.MaxSize)
 	case "embed":
 		if ref.Off < 0 || ref.Idx < 0 || ref.Idx > 65536 || ref.LH == "" {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid embedded chat image ref")
+			return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeBadRequest, "invalid embedded chat image ref")
 		}
 		data, err = history.ReadChatImageFileContext(ctx, f, realPath, history.ChatImageEmbed{
 			LineOffset: ref.Off, ImageIndex: ref.Idx, LineHash: ref.LH, Scope: ref.Sc,
 		}, files.MaxSize)
 	default:
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid chat image ref")
+		return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeBadRequest, "invalid chat image ref")
 	}
 	if err != nil {
 		if errors.Is(err, history.ErrImageChanged) {
-			return nil, rpc.Errorf(rpc.CodeConflict, "chat image source changed; reload session")
+			return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeConflict, "chat image source changed; reload session")
 		}
-		return nil, mediaReadError(ctx, err)
+		return rpc.SessionChatImageResult{}, mediaReadError(ctx, err)
 	}
 
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "target is not a supported image")
+		return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeBadRequest, "target is not a supported image")
 	}
 	switch strings.ToLower(format) {
 	case "png", "jpeg", "jpg", "gif", "webp":
 	default:
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "unsupported image format")
+		return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeBadRequest, "unsupported image format")
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > chatImageMaxSide || cfg.Height > chatImageMaxSide || int64(cfg.Width)*int64(cfg.Height) > chatImageMaxPixels {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "image dimensions %dx%d exceed limit", cfg.Width, cfg.Height)
+		return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeBadRequest, "image dimensions %dx%d exceed limit", cfg.Width, cfg.Height)
 	}
 
 	// 全路径解码并重编码以剥离多义文件尾随字节；PNG 未超 maxPx 时保留无损 PNG（<= 2 MiB）。
@@ -525,13 +530,13 @@ func (d *Daemon) sessionChatImage(ctx context.Context, raw json.RawMessage) (any
 	pi, perr := media.FittedPreviewBytes(data, maxPx, maxPx)
 	data = nil
 	if perr != nil {
-		return nil, mediaReadError(ctx, perr)
+		return rpc.SessionChatImageResult{}, mediaReadError(ctx, perr)
 	}
 	preferPNG := strings.EqualFold(format, "png") && cfg.Width <= maxPx && cfg.Height <= maxPx
 	outData, outMime, err := encodePreviewRGBA(pi.Img, preferPNG, chatImageMaxResponseBytes)
 	pi = media.PreviewImage{}
 	if err != nil {
-		return nil, err
+		return rpc.SessionChatImageResult{}, err
 	}
 	if bigSource {
 		debug.FreeOSMemory()
