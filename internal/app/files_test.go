@@ -43,9 +43,48 @@ func loadConfig(home string) (*config, error) {
 `
 
 // filesWorkspace 造一个 git 仓库作为 previewApp 里 w1（以及 w2）的工作区目录，返回它的路径。
+// tempGitDir 创建含临时 Git 仓库的目录；清理前先取消活跃的后台文件检索与仓库扫描并短暂重试 RemoveAll，
+// 避免测试返回瞬间后台 git 子进程仍在遍历 .git 目录导致 macOS unlinkat 偶发 directory not empty。
+func tempGitDir(t *testing.T, a *app) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "posse-git-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if a != nil {
+			if a.quick.text.cancel != nil {
+				a.quick.text.cancel()
+			}
+			for _, v := range a.files {
+				if v == nil {
+					continue
+				}
+				if v.search.cancel != nil {
+					v.search.cancel()
+				}
+				v.repos.read.stop()
+				if v.git.cancel != nil {
+					v.git.cancel()
+				}
+			}
+		}
+		var rmErr error
+		for range 25 {
+			rmErr = os.RemoveAll(dir)
+			if rmErr == nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Errorf("tempGitDir RemoveAll cleanup: %v", rmErr)
+	})
+	return dir
+}
+
 func filesWorkspace(t *testing.T, a *app) string {
 	t.Helper()
-	root := t.TempDir()
+	root := tempGitDir(t, a)
 	put := func(rel, text string) {
 		p := filepath.Join(root, rel)
 		os.MkdirAll(filepath.Dir(p), 0o755)

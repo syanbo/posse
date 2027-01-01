@@ -21,7 +21,7 @@ import (
 // ext 是软链过去的仓库（检出 feat），notes 是普通目录。a/main.go 和 ext/lib.go 各有一处改动。
 func multiRepoWorkspace(t *testing.T, a *app) (root string) {
 	t.Helper()
-	base := t.TempDir()
+	base := tempGitDir(t, a)
 	root = filepath.Join(base, "ws")
 	ext := filepath.Join(base, "ext")
 	put := func(p, text string) {

@@ -195,7 +195,7 @@ func (a *app) scanRepos(v *filesView) {
 				identities[repo.Root] = repo.Identity
 			}
 		} else {
-			d = gitx.Discover(context.Background(), root, !single)
+			d = gitx.Discover(a.windowContext(), root, !single)
 		}
 		a.updateScoped(func() {}, func() {
 			v.repos.scanning = false
