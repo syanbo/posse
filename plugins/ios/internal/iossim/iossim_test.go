@@ -391,7 +391,8 @@ wait
 	}
 
 	tc := Toolchain{SimctlPath: fakeSimctl}
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	// macOS 对新写入临时脚本的首次 execve 扫描可能超过 250ms，留足窗口待子进程落盘后再触发超时。
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 	defer cancel()
 
 	start := time.Now()
@@ -400,7 +401,7 @@ wait
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
-	if elapsed > 3*time.Second {
+	if elapsed > 4*time.Second {
 		t.Fatalf("runSimctl took too long to abort on timeout: %v", elapsed)
 	}
 
