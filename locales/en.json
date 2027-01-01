@@ -10634,10 +10634,6 @@
   "@discSearchPlaceholder": {
     "description": "Discussion search field placeholder."
   },
-  "discSend": "Send",
-  "@discSend": {
-    "description": "Discussion input: send button."
-  },
   "discShowPanel": "Show Details",
   "@discShowPanel": {
     "description": "Discussion header button tooltip."
@@ -10645,19 +10641,6 @@
   "discStop": "Stop",
   "@discStop": {
     "description": "Discussion request card: stop a running request."
-  },
-  "discStopBody": "This closes the member’s worker terminal. Its next request starts a new worker without this conversation.",
-  "@discStopBody": {
-    "description": "Stop request confirmation body."
-  },
-  "discStopConfirm": "Stop {name}’s request?",
-  "@discStopConfirm": {
-    "description": "Stop request confirmation title.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
   },
   "discSummarizeBy": "Have {name} Summarize",
   "@discSummarizeBy": {
@@ -10925,17 +10908,9 @@
   "@discPermRequired": {
     "description": "Discussion execution card: header label for an inline tool permission approval request."
   },
-  "discPermAllow": "Allow once",
-  "@discPermAllow": {
-    "description": "Discussion inline permission card: approve this tool call once."
-  },
   "discPermAllowSession": "Allow similar (session)",
   "@discPermAllowSession": {
     "description": "Discussion inline permission card: approve this and similar tool calls for the rest of this worker session."
-  },
-  "discPermDeny": "Deny",
-  "@discPermDeny": {
-    "description": "Discussion inline permission card: deny this tool call."
   },
   "discAnsweredInline": "Answered: {answer}",
   "@discAnsweredInline": {
@@ -13829,10 +13804,6 @@
   "@discBotStatusIdle": {
     "description": "Bot status badge in right inspector when idle."
   },
-  "discQueueSend": "Queue",
-  "@discQueueSend": {
-    "description": "Send button label when the bot is currently busy and the message will be queued."
-  },
   "discQueuePlaceholder": "Queue a follow-up message for {name}…",
   "@discQueuePlaceholder": {
     "description": "Composer placeholder when the bot is busy.",
@@ -13931,27 +13902,6 @@
       }
     }
   },
-  "discPermFullCommand": "Show full command",
-  "@discPermFullCommand": {
-    "description": "Toggle button on permission card to reveal the full command."
-  },
-  "discPermHideCommand": "Collapse command",
-  "@discPermHideCommand": {
-    "description": "Toggle button on permission card to collapse the full command."
-  },
-  "discPermWorkspaceLabel": "Directory",
-  "@discPermWorkspaceLabel": {
-    "description": "Label showing the working directory on a permission card."
-  },
-  "discPermScopeSession": "Session similar: {rule}",
-  "@discPermScopeSession": {
-    "description": "Hint explaining session-similar approval scope.",
-    "placeholders": {
-      "rule": {
-        "type": "String"
-      }
-    }
-  },
   "discPermResolvedAllow": "Allowed",
   "@discPermResolvedAllow": {
     "description": "Status text for an allowed permission echo."
@@ -13987,15 +13937,6 @@
   "discPermSourceFeishu": "Feishu",
   "@discPermSourceFeishu": {
     "description": "Decision source label when resolved from Feishu."
-  },
-  "discPermErrorRetry": "Decision failed: {err}",
-  "@discPermErrorRetry": {
-    "description": "Error text on permission card when submitting decision failed.",
-    "placeholders": {
-      "err": {
-        "type": "String"
-      }
-    }
   },
   "discRetrySideEffectTitle": "Retry This Round?",
   "@discRetrySideEffectTitle": {

@@ -32789,22 +32789,6 @@ func (msgs Messages) DiscSearchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "discSearchPlaceholder", nil)
 }
 
-// DiscSend says "Send"
-// in the language the app shows.
-//
-// Discussion input: send button.
-func DiscSend() string {
-	return Catalog.Say("discSend", nil)
-}
-
-// DiscSend says "Send"
-// in the language of msgs.
-//
-// Discussion input: send button.
-func (msgs Messages) DiscSend() string {
-	return Catalog.Format(msgs.locale, "discSend", nil)
-}
-
 // DiscShowPanel says "Show Details"
 // in the language the app shows.
 //
@@ -32835,38 +32819,6 @@ func DiscStop() string {
 // Discussion request card: stop a running request.
 func (msgs Messages) DiscStop() string {
 	return Catalog.Format(msgs.locale, "discStop", nil)
-}
-
-// DiscStopBody says "This closes the member’s worker terminal. Its next request starts a new worker without this conversation."
-// in the language the app shows.
-//
-// Stop request confirmation body.
-func DiscStopBody() string {
-	return Catalog.Say("discStopBody", nil)
-}
-
-// DiscStopBody says "This closes the member’s worker terminal. Its next request starts a new worker without this conversation."
-// in the language of msgs.
-//
-// Stop request confirmation body.
-func (msgs Messages) DiscStopBody() string {
-	return Catalog.Format(msgs.locale, "discStopBody", nil)
-}
-
-// DiscStopConfirm says "Stop {name}’s request?"
-// in the language the app shows.
-//
-// Stop request confirmation title.
-func DiscStopConfirm(name string) string {
-	return Catalog.Say("discStopConfirm", map[string]any{"name": name})
-}
-
-// DiscStopConfirm says "Stop {name}’s request?"
-// in the language of msgs.
-//
-// Stop request confirmation title.
-func (msgs Messages) DiscStopConfirm(name string) string {
-	return Catalog.Format(msgs.locale, "discStopConfirm", map[string]any{"name": name})
 }
 
 // DiscSummarizeBy says "Have {name} Summarize"
@@ -33655,22 +33607,6 @@ func (msgs Messages) DiscPermRequired() string {
 	return Catalog.Format(msgs.locale, "discPermRequired", nil)
 }
 
-// DiscPermAllow says "Allow once"
-// in the language the app shows.
-//
-// Discussion inline permission card: approve this tool call once.
-func DiscPermAllow() string {
-	return Catalog.Say("discPermAllow", nil)
-}
-
-// DiscPermAllow says "Allow once"
-// in the language of msgs.
-//
-// Discussion inline permission card: approve this tool call once.
-func (msgs Messages) DiscPermAllow() string {
-	return Catalog.Format(msgs.locale, "discPermAllow", nil)
-}
-
 // DiscPermAllowSession says "Allow similar (session)"
 // in the language the app shows.
 //
@@ -33687,22 +33623,6 @@ func DiscPermAllowSession() string {
 // for the rest of this worker session.
 func (msgs Messages) DiscPermAllowSession() string {
 	return Catalog.Format(msgs.locale, "discPermAllowSession", nil)
-}
-
-// DiscPermDeny says "Deny"
-// in the language the app shows.
-//
-// Discussion inline permission card: deny this tool call.
-func DiscPermDeny() string {
-	return Catalog.Say("discPermDeny", nil)
-}
-
-// DiscPermDeny says "Deny"
-// in the language of msgs.
-//
-// Discussion inline permission card: deny this tool call.
-func (msgs Messages) DiscPermDeny() string {
-	return Catalog.Format(msgs.locale, "discPermDeny", nil)
 }
 
 // DiscAnsweredInline says "Answered: {answer}"
@@ -44431,24 +44351,6 @@ func (msgs Messages) DiscBotStatusIdle() string {
 	return Catalog.Format(msgs.locale, "discBotStatusIdle", nil)
 }
 
-// DiscQueueSend says "Queue"
-// in the language the app shows.
-//
-// Send button label when the bot is currently busy and the message will be
-// queued.
-func DiscQueueSend() string {
-	return Catalog.Say("discQueueSend", nil)
-}
-
-// DiscQueueSend says "Queue"
-// in the language of msgs.
-//
-// Send button label when the bot is currently busy and the message will be
-// queued.
-func (msgs Messages) DiscQueueSend() string {
-	return Catalog.Format(msgs.locale, "discQueueSend", nil)
-}
-
 // DiscQueuePlaceholder says "Queue a follow-up message for {name}…"
 // in the language the app shows.
 //
@@ -44661,70 +44563,6 @@ func (msgs Messages) DiscTraceStatsCmds(count int) string {
 	return Catalog.Format(msgs.locale, "discTraceStatsCmds", map[string]any{"count": count})
 }
 
-// DiscPermFullCommand says "Show full command"
-// in the language the app shows.
-//
-// Toggle button on permission card to reveal the full command.
-func DiscPermFullCommand() string {
-	return Catalog.Say("discPermFullCommand", nil)
-}
-
-// DiscPermFullCommand says "Show full command"
-// in the language of msgs.
-//
-// Toggle button on permission card to reveal the full command.
-func (msgs Messages) DiscPermFullCommand() string {
-	return Catalog.Format(msgs.locale, "discPermFullCommand", nil)
-}
-
-// DiscPermHideCommand says "Collapse command"
-// in the language the app shows.
-//
-// Toggle button on permission card to collapse the full command.
-func DiscPermHideCommand() string {
-	return Catalog.Say("discPermHideCommand", nil)
-}
-
-// DiscPermHideCommand says "Collapse command"
-// in the language of msgs.
-//
-// Toggle button on permission card to collapse the full command.
-func (msgs Messages) DiscPermHideCommand() string {
-	return Catalog.Format(msgs.locale, "discPermHideCommand", nil)
-}
-
-// DiscPermWorkspaceLabel says "Directory"
-// in the language the app shows.
-//
-// Label showing the working directory on a permission card.
-func DiscPermWorkspaceLabel() string {
-	return Catalog.Say("discPermWorkspaceLabel", nil)
-}
-
-// DiscPermWorkspaceLabel says "Directory"
-// in the language of msgs.
-//
-// Label showing the working directory on a permission card.
-func (msgs Messages) DiscPermWorkspaceLabel() string {
-	return Catalog.Format(msgs.locale, "discPermWorkspaceLabel", nil)
-}
-
-// DiscPermScopeSession says "Session similar: {rule}"
-// in the language the app shows.
-//
-// Hint explaining session-similar approval scope.
-func DiscPermScopeSession(rule string) string {
-	return Catalog.Say("discPermScopeSession", map[string]any{"rule": rule})
-}
-
-// DiscPermScopeSession says "Session similar: {rule}"
-// in the language of msgs.
-//
-// Hint explaining session-similar approval scope.
-func (msgs Messages) DiscPermScopeSession(rule string) string {
-	return Catalog.Format(msgs.locale, "discPermScopeSession", map[string]any{"rule": rule})
-}
-
 // DiscPermResolvedAllow says "Allowed"
 // in the language the app shows.
 //
@@ -44869,22 +44707,6 @@ func DiscPermSourceFeishu() string {
 // Decision source label when resolved from Feishu.
 func (msgs Messages) DiscPermSourceFeishu() string {
 	return Catalog.Format(msgs.locale, "discPermSourceFeishu", nil)
-}
-
-// DiscPermErrorRetry says "Decision failed: {err}"
-// in the language the app shows.
-//
-// Error text on permission card when submitting decision failed.
-func DiscPermErrorRetry(err string) string {
-	return Catalog.Say("discPermErrorRetry", map[string]any{"err": err})
-}
-
-// DiscPermErrorRetry says "Decision failed: {err}"
-// in the language of msgs.
-//
-// Error text on permission card when submitting decision failed.
-func (msgs Messages) DiscPermErrorRetry(err string) string {
-	return Catalog.Format(msgs.locale, "discPermErrorRetry", map[string]any{"err": err})
 }
 
 // DiscRetrySideEffectTitle says "Retry This Round?"
