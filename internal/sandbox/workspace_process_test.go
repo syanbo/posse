@@ -99,8 +99,8 @@ func TestProfileSeatbeltWorkspaceProcessParameterizedAndStrict(t *testing.T) {
 		}
 	}
 
-	// 新受管根目录 ~/posse-worktrees 与自定义非默认 POSSE_HOME/worktrees/<proj>/<wt> 正常放行，且默认 ~/.posse 仍严格禁写
-	managedWT := filepath.Join(fakeHome, "posse-worktrees", "proj", "feat")
+	// 新受管根目录 ~/Posse/worktrees 与自定义非默认 POSSE_HOME/worktrees/<proj>/<wt> 正常放行，且默认 ~/.posse 仍严格禁写
+	managedWT := filepath.Join(fakeHome, "Posse", "worktrees", "proj", "feat")
 	customPosseHome := filepath.Join(root, "custom-posse")
 	customWT := filepath.Join(customPosseHome, "worktrees", "proj", "feat")
 	for _, d := range []string{managedWT, customWT} {

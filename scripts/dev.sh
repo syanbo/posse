@@ -15,7 +15,7 @@ Commands:
   stop                     Quit PosseDev window and stop ~/.posse-dev daemon (closes dev terminals)
   clean [--reset-home] [--force-reset-worktrees]
                            Stop dev processes and prune idle PosseDev runtime copies;
-                           --reset-home also deletes ~/.posse-dev and ~/posse-worktrees-dev
+                           --reset-home also deletes ~/.posse-dev and ~/Posse/worktrees-dev
                            (refuses if worktrees exist unless --force-reset-worktrees is passed)
 EOF
 }
@@ -41,7 +41,7 @@ dev_dir=$main/build/dev
 dev_app=$dev_dir/PosseDev.app
 dev_bin=$dev_app/Contents/MacOS/Posse
 dev_home=$HOME/.posse-dev
-dev_worktrees=$HOME/posse-worktrees-dev
+dev_worktrees=$HOME/Posse/worktrees-dev
 export POSSE_HOME="$dev_home"
 
 acquire_dev_lock() {

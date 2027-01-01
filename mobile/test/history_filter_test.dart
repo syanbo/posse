@@ -45,7 +45,7 @@ class _Rpc implements PhoneRpc {
 
 const _rows = [
   ('修登录', 'claude', '/Users/x/posse/mobile', 26),
-  ('换图标', 'codex', '/Users/x/posse-worktrees/posse/icon', 25),
+  ('换图标', 'codex', '/Users/x/Posse/worktrees/posse/icon', 25),
   ('读日志', 'codex', '/tmp/scratch', 24),
 ];
 
@@ -78,12 +78,12 @@ void main() {
         at('b', '/Users/x/posse/mobile', 25),
         at('c', '/Users/x/posse/third_party/mygo', 27),
         at('d', '', 20),
-        at('e', '/Users/x/posse-worktrees/posse/icon', 24),
+        at('e', '/Users/x/Posse/worktrees/posse/icon', 24),
       ],
       [
         ('/Users/x/posse', 'posse'),
         ('/Users/x/posse/third_party/mygo', 'mygo'),
-        ('/Users/x/posse-worktrees/posse/icon', 'posse'),
+        ('/Users/x/Posse/worktrees/posse/icon', 'posse'),
       ],
     );
     // 组按其中最近的会话排；/Users/x/posse-old 不算 posse 里面
@@ -114,7 +114,7 @@ void main() {
         'worktreeId': 'p::icon',
         'repo': 'posse',
         'displayName': 'icon',
-        'path': '/Users/x/posse-worktrees/posse/icon',
+        'path': '/Users/x/Posse/worktrees/posse/icon',
       },
     ]);
     await tester.pumpWidget(

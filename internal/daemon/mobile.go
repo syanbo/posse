@@ -282,7 +282,7 @@ func (h mobileHost) State() mobile.State {
 			}
 		}
 	}
-	chatDir := agent.ChatDir(d.cfg.Home)
+	chatDir := resolveChatLocation(d.cfg.Home, ws).Path
 	for _, w := range ws {
 		// 数据库里的分支只在建工作区时记一次，main 工作区切分支后就过时了；和界面一样以 HEAD 为准
 		// 多仓库的 worktree 工作区根目录不是仓库（HeadRef 会往上找到别的仓库），分支用记下的那个

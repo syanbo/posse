@@ -59,6 +59,7 @@ func (a *app) settingsServicePage() {
 func (a *app) settingsGeneralPage() {
 	a.languageGrouped()
 	a.chatDirGrouped()
+	a.worktreeDirGrouped()
 	a.cliGrouped()
 	a.sessionBehaviorGrouped()
 }
@@ -104,6 +105,24 @@ func (a *app) chatDirGrouped() {
 			}
 			pressable(textButton(m.ChatChangeFolderButton()).Key("chat-change")).OnClick(func() {
 				go a.pickChatDir(m)
+			})
+		})
+	})
+}
+
+func (a *app) worktreeDirGrouped() {
+	m := L()
+	def := agent.DefaultWorktreeDir(a.home)
+	settingsSection(m.WorktreeDirTitle(), m.WorktreeDirSettingsNote(), nil, func() {
+		settingsFormRow(shortPath(a.worktreePath()), "", func() {
+			if a.worktreePath() != def {
+				pressable(textButton(m.CommonResetToDefault()).Key("worktree-dir-reset")).OnClick(func() {
+					a.setWorktreeDir("")
+					a.markDirty()
+				})
+			}
+			pressable(textButton(m.ChatChangeFolderButton()).Key("worktree-dir-change")).OnClick(func() {
+				go a.pickWorktreeDir(m)
 			})
 		})
 	})

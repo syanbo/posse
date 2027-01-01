@@ -327,7 +327,8 @@ type app struct {
 	agentOrder    []string      // 设置里拖动排序后的 agent 顺序，也在 agents.json
 	restoreAll    bool          // 常驻进程启动时恢复全部终端，也在 agents.json
 	historyRecall bool          // 允许个人终端回溯近期会话与调用 history read，也在 agents.json（默认关闭）
-	chatDir       string        // 聊天磁贴的目录，也在 agents.json（chat.go）
+	chatDir       string        // 草稿目录，也在 agents.json（chat.go）
+	worktreeDir   string        // 托管 worktree 根目录，也在 agents.json（chat.go）
 	chatAdding    *appRequest   // 正在登记聊天项目的固定请求，旧结果不清掉后来的请求。
 	chatPicker    *chatLaunchPicker
 	home          string          // $POSSE_HOME，ui.json 所在目录；为空时不保存
@@ -1139,7 +1140,7 @@ func (a *app) refreshRequest(q appRequest) {
 		info.FootprintKB, info.Running, info.Awake, info.Usage = r.daemonKB, r.running, r.awake, r.usage
 		a.daemon, a.termKB = info, r.termKB
 		a.setSelfKB(r.selfKB)
-		if q.client.Remote && info.Chat != nil {
+		if info.Chat != nil && info.Chat.Path != "" && (q.client.Remote || !agent.HasCustomChatDir(a.home)) {
 			a.chatDir = info.Chat.Path
 		}
 		// 先建 task 索引再 apply，确保 noticeStatus 与 badgeCount 能准确识别定时任务 worker（避免首轮误弹终端完成通知）

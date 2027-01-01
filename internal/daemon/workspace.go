@@ -1145,26 +1145,41 @@ func projectGone(proj store.Project, ws []store.Workspace) bool {
 }
 
 // worktreeRoot 返回新建 Posse 托管 git worktree 的根目录：
-// 日常数据目录（~/.posse）与开发数据目录（~/.posse-dev）存放数据库和凭据，为避免用户代码工作区
-// 与敏感点目录共用前缀，新建 worktree 默认分别落到 ~/posse-worktrees 与 ~/posse-worktrees-dev；
-// 其他显式指定的 POSSE_HOME（如隔离测试或服务端自定义目录）仍落在 $POSSE_HOME/worktrees。
+// 优先读用户在 agents.json 中自定义的 worktreeDir，未设置时日常默认 ~/Posse/worktrees、
+// 开发默认 ~/Posse/worktrees-dev、其他显式 POSSE_HOME 默认 $POSSE_HOME/worktrees。
+// 若老机器仍将 ~/Posse 登记为未迁移的草稿主工作区，则拒绝把 worktree 嵌套进 ~/Posse，
+// 临时回退到 ~/posse-worktrees（开发 ~/posse-worktrees-dev）直至草稿工作区迁出 ~/Posse。
 func (d *Daemon) worktreeRoot() string {
-	home, err := os.UserHomeDir()
-	if err == nil && home != "" {
-		cfgClean := filepath.Clean(d.cfg.Home)
-		if cfgClean == filepath.Clean(filepath.Join(home, ".posse")) {
-			return filepath.Join(home, "posse-worktrees")
-		}
-		if cfgClean == filepath.Clean(filepath.Join(home, devHomeName)) {
-			return filepath.Join(home, "posse-worktrees-dev")
+	dir := agent.WorktreeDir(d.cfg.Home)
+	if d.store == nil || agent.HasCustomWorktreeDir(d.cfg.Home) {
+		return dir
+	}
+	legacyChat := agent.LegacyDefaultChatDir()
+	if legacyChat == "" || !within(dir, legacyChat) {
+		return dir
+	}
+	ws, err := d.store.Workspaces("")
+	if err != nil {
+		return dir
+	}
+	for _, w := range ws {
+		if w.Kind == "main" && samePath(w.Path, legacyChat) {
+			home, herr := os.UserHomeDir()
+			if herr == nil && home != "" {
+				if filepath.Clean(d.cfg.Home) == filepath.Clean(filepath.Join(home, devHomeName)) {
+					return filepath.Join(home, "posse-worktrees-dev")
+				}
+				return filepath.Join(home, "posse-worktrees")
+			}
+			break
 		}
 	}
-	return filepath.Join(d.cfg.Home, "worktrees")
+	return dir
 }
 
 // removeLeftover 处理仓库已经不在的 worktree 工作区留下的目录，返回删完还在的目录（没有就是空）。
 // 仓库不在可能只是磁盘没挂载，目录里没提交的改动又没法用 git 查，discard 为真才删；不存在或是空目录直接当清理掉了。
-// 只删受管 worktree 根目录（d.worktreeRoot()，日常默认 ~/posse-worktrees）里面的，记录里的路径指到别处（attach 进来的、被改过的）就不碰。
+// 只删受管 worktree 根目录（d.worktreeRoot()，日常默认 ~/Posse/worktrees）里面的，记录里的路径指到别处（attach 进来的、被改过的）就不碰。
 func (d *Daemon) removeLeftover(path string, discard bool) string {
 	entries, err := os.ReadDir(path)
 	if errors.Is(err, fs.ErrNotExist) {

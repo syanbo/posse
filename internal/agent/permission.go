@@ -272,8 +272,10 @@ type agentSettings struct {
 	Order       []string `json:"order,omitempty"`    // 设置里拖动排序后的 agent 展示与默认优先顺序
 	// RestoreAll 是常驻进程启动时把上次留下的终端全部恢复；默认只列出来，接入时才恢复
 	RestoreAll bool `json:"restoreAll,omitempty"`
-	// ChatDir 是聊天磁贴的目录，空时用 ~/Posse；只由窗口写，见 chat.go
+	// ChatDir 是草稿目录，空时用 ~/Posse/drafts；只由窗口写，见 chat.go
 	ChatDir string `json:"chatDir,omitempty"`
+	// WorktreeDir 是托管 worktree 根目录，空时用默认目录（日常 ~/Posse/worktrees，开发 ~/Posse/worktrees-dev，自定义 $POSSE_HOME/worktrees）
+	WorktreeDir string `json:"worktreeDir,omitempty"`
 	// WorkerIdleMinutes 是群聊空闲 Worker 自动回收阈值（分钟）；nil 表示默认 30 分钟，0 表示关闭自动回收。
 	WorkerIdleMinutes *int `json:"workerIdleMinutes,omitempty"`
 	// InlineImages 控制终端内联图片（Kitty 图形协议）与 agy 图形注入；nil 表示默认开启，确保旧配置升级后不静默关闭。

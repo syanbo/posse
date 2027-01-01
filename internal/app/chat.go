@@ -39,6 +39,13 @@ func (a *app) chatPath() string {
 	return a.chatDir
 }
 
+func (a *app) worktreePath() string {
+	if a.worktreeDir == "" && !a.remoteHost() {
+		a.worktreeDir = agent.WorktreeDir(a.home)
+	}
+	return a.worktreeDir
+}
+
 func (a *app) remoteHost() bool {
 	return a.viewID != "" && a.viewID != localHostID || a.c != nil && a.c.Remote || a.host != nil && a.host.id != localHostID
 }
@@ -649,5 +656,27 @@ func (a *app) setChatDir(dir string) {
 	a.chatDir = agent.DefaultChatDir()
 	if dir != "" {
 		a.chatDir = filepath.Clean(dir)
+	}
+}
+
+func (a *app) pickWorktreeDir(l locales.Messages) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.settingsDialogParent(), Title: l.WorktreeDirChooseTitle(), ButtonLabel: l.ChatChooseButton(),
+		DefaultPath: nearestDir(a.worktreePath()), Directory: true})
+	if err != nil || len(paths) == 0 {
+		return
+	}
+	a.update(func() { a.setWorktreeDir(paths[0]) })
+}
+
+func (a *app) setWorktreeDir(dir string) {
+	if a.home != "" {
+		if err := agent.SetWorktreeDir(a.home, dir); err != nil {
+			a.err = errtext.Text(err)
+			return
+		}
+	}
+	a.worktreeDir = agent.DefaultWorktreeDir(a.home)
+	if dir != "" {
+		a.worktreeDir = filepath.Clean(dir)
 	}
 }

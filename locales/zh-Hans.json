@@ -3653,5 +3653,8 @@
   "chatLightboxOpenInTab": "在文件标签中打开",
   "chatLightboxRemoveImage": "从该条移出此图",
   "chatLightboxLoading": "正在加载图片…",
-  "chatLightboxLoadError": "无法加载图片预览。"
+  "chatLightboxLoadError": "无法加载图片预览。",
+  "worktreeDirTitle": "Worktree 目录",
+  "worktreeDirSettingsNote": "Posse 托管 Git worktree 的默认目录，修改后仅对新建 worktree 生效。",
+  "worktreeDirChooseTitle": "选择 Worktree 目录"
 }

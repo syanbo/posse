@@ -1,38 +1,182 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
-// 聊天磁贴：一个固定的项目目录，每次在里面启动 agent 都新建一个子文件夹，临时的对话各自放各自的文件。
-// 目录存在 agents.json，窗口改、常驻进程每次启动 agent 时读：手机和 CLI 在这个工作区里开的 agent 也一样分文件夹。
+// 聊天磁贴与托管 worktree 目录：统一默认落在 ~/Posse/{drafts,worktrees}（开发版 worktrees-dev），
+// 与存放凭据和数据库的 ~/.posse / ~/.posse-dev 物理隔离，且草稿与 worktree 互不为父子目录。
+// 自定义路径存在 agents.json，窗口改、常驻进程每次启动 agent 或创建 worktree 时读。
 
-// ChatDir 是聊天目录：设置里改过的，否则是 ~/Posse（开发包和测试的 home 也用它）。
+// ChatDir 是草稿目录：设置里改过的，否则是 ~/Posse/drafts。
 func ChatDir(home string) string {
-	if d := loadSettings(home).ChatDir; d != "" {
-		return d
+	if d := strings.TrimSpace(loadSettings(home).ChatDir); d != "" {
+		return filepath.Clean(d)
 	}
 	return DefaultChatDir()
 }
 
-// DefaultChatDir 是 ~/Posse：放在看得见的地方，访达和聚焦能找到聊天里生成的文件；home 根目录不用系统授权。
+// HasCustomChatDir 报告用户是否在 agents.json 中显式自定义了草稿目录。
+func HasCustomChatDir(home string) bool {
+	return strings.TrimSpace(loadSettings(home).ChatDir) != ""
+}
+
+// DefaultChatDir 是 ~/Posse/drafts：与 ~/Posse/worktrees 同级隔离，访达和聚焦可直接访问，且不触发点目录拦截。
 func DefaultChatDir() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Posse", "drafts")
+}
+
+// LegacyDefaultChatDir 是历史默认草稿目录 ~/Posse，仅用于兼容尚未迁移的旧工作区。
+func LegacyDefaultChatDir() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, "Posse")
 }
 
-// SetChatDir 改聊天目录，dir 为空时恢复默认。
+// DefaultWorktreeDir 返回指定 Posse home 对应的默认托管 worktree 根目录：
+// 日常 ~/.posse → ~/Posse/worktrees；开发 ~/.posse-dev → ~/Posse/worktrees-dev；
+// 其他显式指定的自定义 POSSE_HOME（如隔离测试或服务端目录）→ $POSSE_HOME/worktrees。
+func DefaultWorktreeDir(home string) string {
+	userHome, err := os.UserHomeDir()
+	if err == nil && userHome != "" && strings.TrimSpace(home) != "" {
+		cfgClean := filepath.Clean(home)
+		if cfgClean == filepath.Clean(filepath.Join(userHome, ".posse")) {
+			return filepath.Join(userHome, "Posse", "worktrees")
+		}
+		if cfgClean == filepath.Clean(filepath.Join(userHome, ".posse-dev")) {
+			return filepath.Join(userHome, "Posse", "worktrees-dev")
+		}
+	}
+	return filepath.Join(home, "worktrees")
+}
+
+// HasCustomWorktreeDir 报告用户是否在 agents.json 中显式自定义了 worktree 根目录。
+func HasCustomWorktreeDir(home string) bool {
+	return strings.TrimSpace(loadSettings(home).WorktreeDir) != ""
+}
+
+// WorktreeDir 返回当前生效的托管 worktree 根目录；配置缺失或非法时回退默认目录。
+func WorktreeDir(home string) string {
+	if d := strings.TrimSpace(loadSettings(home).WorktreeDir); d != "" {
+		clean := filepath.Clean(d)
+		if validateManagedDir(clean, ChatDir(home)) == nil {
+			return clean
+		}
+	}
+	return DefaultWorktreeDir(home)
+}
+
+// SetChatDir 改草稿目录，dir 为空或等于默认目录时恢复默认；拒绝根目录、home、~/.posse* 以及与 worktree 目录重叠。
 func SetChatDir(home, dir string) error {
+	clean := strings.TrimSpace(dir)
+	target := DefaultChatDir()
+	if clean != "" {
+		target = filepath.Clean(clean)
+	}
+	if err := validateManagedDir(target, WorktreeDir(home)); err != nil {
+		return err
+	}
 	s := loadSettings(home)
-	s.ChatDir = dir
-	if dir != "" && filepath.Clean(dir) == DefaultChatDir() {
+	s.ChatDir = target
+	if clean == "" || sameResolvedPath(target, DefaultChatDir()) {
 		s.ChatDir = ""
 	}
 	return saveSettings(home, s)
+}
+
+// SetWorktreeDir 改托管 worktree 根目录，dir 为空或等于默认目录时恢复默认；拒绝根目录、home、~/.posse* 以及与草稿目录重叠。
+func SetWorktreeDir(home, dir string) error {
+	clean := strings.TrimSpace(dir)
+	def := DefaultWorktreeDir(home)
+	target := def
+	if clean != "" {
+		target = filepath.Clean(clean)
+	}
+	if err := validateManagedDir(target, ChatDir(home)); err != nil {
+		return err
+	}
+	s := loadSettings(home)
+	s.WorktreeDir = target
+	if clean == "" || sameResolvedPath(target, def) {
+		s.WorktreeDir = ""
+	}
+	return saveSettings(home, s)
+}
+
+func validateManagedDir(target, other string) error {
+	if target == "" || !filepath.IsAbs(target) {
+		return errors.New("managed folder path must be absolute")
+	}
+	resolved := resolvePathWithAncestors(target)
+	userHome, _ := os.UserHomeDir()
+	resolvedHome := ""
+	if userHome != "" {
+		resolvedHome = resolvePathWithAncestors(userHome)
+	}
+	if resolved == "/" || (resolvedHome != "" && resolved == resolvedHome) {
+		return errors.New("managed folder cannot be root or home directory")
+	}
+	if resolvedHome != "" {
+		for _, dot := range []string{".posse", ".posse-dev"} {
+			protected := resolvePathWithAncestors(filepath.Join(resolvedHome, dot))
+			if pathWithinOrEqual(resolved, protected) {
+				return errors.New("managed folder cannot be inside ~/.posse or ~/.posse-dev")
+			}
+		}
+	}
+	if strings.TrimSpace(other) != "" {
+		resolvedOther := resolvePathWithAncestors(other)
+		if pathWithinOrEqual(resolved, resolvedOther) || pathWithinOrEqual(resolvedOther, resolved) {
+			return errors.New("drafts folder and worktrees folder cannot overlap")
+		}
+	}
+	return nil
+}
+
+func resolvePathWithAncestors(p string) string {
+	clean := filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(real)
+	}
+	cur := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, real)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
+}
+
+func sameResolvedPath(a, b string) bool {
+	return resolvePathWithAncestors(a) == resolvePathWithAncestors(b)
+}
+
+func pathWithinOrEqual(p, base string) bool {
+	if p == "" || base == "" {
+		return false
+	}
+	rel, err := filepath.Rel(base, p)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." && !filepath.IsAbs(rel))
 }
 
 // chatFolderRe 是 NewChatFolder 起的名字；退出时只清理这种名字的空文件夹，不碰用户自己建的。

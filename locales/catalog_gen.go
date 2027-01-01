@@ -60750,3 +60750,53 @@ func ChatLightboxLoadError() string {
 func (msgs Messages) ChatLightboxLoadError() string {
 	return Catalog.Format(msgs.locale, "chatLightboxLoadError", nil)
 }
+
+// WorktreeDirTitle says "Worktrees"
+// in the language the app shows.
+//
+// Settings section heading for the default managed Git worktrees folder.
+func WorktreeDirTitle() string {
+	return Catalog.Say("worktreeDirTitle", nil)
+}
+
+// WorktreeDirTitle says "Worktrees"
+// in the language of msgs.
+//
+// Settings section heading for the default managed Git worktrees folder.
+func (msgs Messages) WorktreeDirTitle() string {
+	return Catalog.Format(msgs.locale, "worktreeDirTitle", nil)
+}
+
+// WorktreeDirSettingsNote says "Default folder for Posse-managed Git worktrees. Changes apply to new worktrees."
+// in the language the app shows.
+//
+// Settings section footnote explaining the managed Git worktrees folder.
+func WorktreeDirSettingsNote() string {
+	return Catalog.Say("worktreeDirSettingsNote", nil)
+}
+
+// WorktreeDirSettingsNote says "Default folder for Posse-managed Git worktrees. Changes apply to new worktrees."
+// in the language of msgs.
+//
+// Settings section footnote explaining the managed Git worktrees folder.
+func (msgs Messages) WorktreeDirSettingsNote() string {
+	return Catalog.Format(msgs.locale, "worktreeDirSettingsNote", nil)
+}
+
+// WorktreeDirChooseTitle says "Choose Worktrees Folder"
+// in the language the app shows.
+//
+// Folder picker dialog title when changing the managed Git worktrees
+// folder.
+func WorktreeDirChooseTitle() string {
+	return Catalog.Say("worktreeDirChooseTitle", nil)
+}
+
+// WorktreeDirChooseTitle says "Choose Worktrees Folder"
+// in the language of msgs.
+//
+// Folder picker dialog title when changing the managed Git worktrees
+// folder.
+func (msgs Messages) WorktreeDirChooseTitle() string {
+	return Catalog.Format(msgs.locale, "worktreeDirChooseTitle", nil)
+}

@@ -22,18 +22,41 @@ func (d *Daemon) chatLocation() (rpc.ChatLocation, error) {
 }
 
 func (d *Daemon) chatLocationContext(ctx context.Context) (rpc.ChatLocation, error) {
-	location := rpc.ChatLocation{Path: agent.ChatDir(d.cfg.Home)}
 	ws, err := d.store.WorkspacesContext(ctx, "")
 	if err != nil {
-		return location, err
+		return rpc.ChatLocation{Path: agent.ChatDir(d.cfg.Home)}, err
 	}
+	return resolveChatLocation(d.cfg.Home, ws), nil
+}
+
+// resolveChatLocation 计算当前生效的草稿目录与对应工作区：
+// 未自定义且尚未登记默认 ~/Posse/drafts，但库里仍有历史 ~/Posse 主工作区时，沿用历史 ~/Posse 避免静默分裂。
+func resolveChatLocation(home string, ws []store.Workspace) rpc.ChatLocation {
+	want := agent.ChatDir(home)
 	for _, w := range ws {
-		if w.Kind == "main" && samePath(w.Path, location.Path) {
-			location.Path, location.WorkspaceID = w.Path, w.ID
-			break
+		if w.Kind == "main" && samePath(w.Path, want) {
+			return rpc.ChatLocation{Path: w.Path, WorkspaceID: w.ID}
 		}
 	}
-	return location, nil
+	if !agent.HasCustomChatDir(home) {
+		legacy := agent.LegacyDefaultChatDir()
+		if legacy != "" && !samePath(legacy, want) {
+			for _, w := range ws {
+				if w.Kind == "main" && samePath(w.Path, legacy) {
+					return rpc.ChatLocation{Path: w.Path, WorkspaceID: w.ID}
+				}
+			}
+		}
+	}
+	return rpc.ChatLocation{Path: want}
+}
+
+func (d *Daemon) chatDir() string {
+	loc, err := d.chatLocation()
+	if err != nil || loc.Path == "" {
+		return agent.ChatDir(d.cfg.Home)
+	}
+	return loc.Path
 }
 
 // chatEnsure 的目录只从目标配置取；客户端的路径用于核对，不能指定新的草稿目录。
@@ -119,7 +142,7 @@ func (d *Daemon) startUserAgentWithBot(w store.Workspace, name string, model age
 
 // chatFolder 是在聊天工作区里启动 agent 时新建的子文件夹，别的工作区是空串（在工作区目录启动）。
 func (d *Daemon) chatFolder(w store.Workspace) (string, error) {
-	if w.Kind != "main" || !samePath(w.Path, agent.ChatDir(d.cfg.Home)) {
+	if w.Kind != "main" || !samePath(w.Path, d.chatDir()) {
 		return "", nil
 	}
 	dir, err := agent.NewChatFolder(w.Path, time.Now())

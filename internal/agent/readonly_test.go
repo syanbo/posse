@@ -1120,7 +1120,7 @@ func TestReadOnlyAllowsManagedWorktreeRootAndBlocksLegacyPosseWorktrees(t *testi
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	posseHome := filepath.Join(home, ".posse")
-	wt := filepath.Join(home, "posse-worktrees", "heguangzhe-review")
+	wt := filepath.Join(home, "Posse", "worktrees", "heguangzhe-review")
 	legacyWT := filepath.Join(posseHome, "worktrees", "heguangzhe-review")
 	for _, dir := range []string{wt, legacyWT} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1139,7 +1139,7 @@ func TestReadOnlyAllowsManagedWorktreeRootAndBlocksLegacyPosseWorktrees(t *testi
 	t.Setenv("POSSE_SCHEDULE_ID", "sc_review_1")
 	roots := DefaultScratchRoots()
 
-	// 在 ~/posse-worktrees/<name> 下执行的定时任务收尾与只读查看命令必须正常放行
+	// 在 ~/Posse/worktrees/<name> 下执行的定时任务收尾与只读查看命令必须正常放行
 	for _, okCmd := range []string{
 		`posse task done k_1 --summary "review done"`,
 		`posse schedule memory-write --body "2026-12-25 review done"`,
@@ -1148,20 +1148,20 @@ func TestReadOnlyAllowsManagedWorktreeRootAndBlocksLegacyPosseWorktrees(t *testi
 		`grep -rn "foo" .`,
 	} {
 		if !IsSafeReadOnlyCommandLineWithBaseDir(okCmd, wt, roots) {
-			t.Errorf("expected command inside ~/posse-worktrees to be allowed: %s", okCmd)
+			t.Errorf("expected command inside ~/Posse/worktrees to be allowed: %s", okCmd)
 		}
 	}
 
 	// 借 ../、软链或显式路径逃逸到 ~/.posse 凭据/数据库目录，以及访问已废弃的 ~/.posse/worktrees 均必须拦截
 	for _, badCmd := range []string{
-		`cat ../../.posse/posse.db`,
-		`cat < ../../.posse/posse.db`,
+		`cat ../../../.posse/posse.db`,
+		`cat < ../../../.posse/posse.db`,
 		`cat escape.db`,
 		`cat ~/.posse/lark-bots.json`,
 		`cat ~/.posse/worktrees/heguangzhe-review/a.txt`,
-		`cd ../../.posse && ls`,
+		`cd ../../../.posse && ls`,
 		`cd ~/.posse && ls`,
-		`grep -r "" ../../.posse`,
+		`grep -r "" ../../../.posse`,
 	} {
 		if IsSafeReadOnlyCommandLineWithBaseDir(badCmd, wt, roots) {
 			t.Errorf("expected escape or legacy ~/.posse/worktrees access to be blocked: %s", badCmd)

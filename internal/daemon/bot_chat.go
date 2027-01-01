@@ -437,7 +437,7 @@ func (d *Daemon) pickBotChatWorkspace(ctx context.Context, explicitWS string, r 
 	if err != nil {
 		return store.Workspace{}, err
 	}
-	chatDir := agent.ChatDir(d.cfg.Home)
+	chatDir := d.chatDir()
 	for _, w := range ws {
 		if !samePath(w.Path, chatDir) {
 			return w, nil

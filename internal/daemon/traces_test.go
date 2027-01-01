@@ -107,7 +107,7 @@ func TestTraceGitIgnoresWorktreeRootAndRecordsExternalWorktree(t *testing.T) {
 	t.Cleanup(func() { st.Close() })
 
 	projDir := filepath.Join(home, "proj")
-	managedWT := filepath.Join(home, "posse-worktrees", "proj", "feat-managed")
+	managedWT := filepath.Join(home, "Posse", "worktrees", "proj", "feat-managed")
 	agentWT := filepath.Join(projDir, ".claude", "worktrees", "wt-agent")
 	for _, dir := range []string{projDir, managedWT, agentWT} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -136,7 +136,7 @@ func TestTraceGitIgnoresWorktreeRootAndRecordsExternalWorktree(t *testing.T) {
 		terms: map[string]*session{s.ID: s},
 	}
 
-	// Posse 受管根目录 ~/posse-worktrees 下的 worktree 不记入外部痕迹
+	// Posse 受管根目录 ~/Posse/worktrees 下的 worktree 不记入外部痕迹
 	d.traceGit(gitTraceRecord{Terminal: s.ID, Dir: projDir, Args: []string{"worktree", "add", managedWT, "-b", "feat-managed"}, Code: 0})
 	// agent 在工作区内部自建的 .claude/worktrees 必须记入痕迹
 	d.traceGit(gitTraceRecord{Terminal: s.ID, Dir: projDir, Args: []string{"worktree", "add", agentWT, "-b", "wt-agent"}, Code: 0})

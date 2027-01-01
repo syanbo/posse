@@ -855,7 +855,7 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, err
 	}
-	if p.RequireChat && (w.Kind != "main" || !samePath(w.Path, agent.ChatDir(d.cfg.Home))) {
+	if p.RequireChat && (w.Kind != "main" || !samePath(w.Path, d.chatDir())) {
 		return nil, rpc.Errorf(rpc.CodeConflict, "chat directory changed; refresh before starting a chat")
 	}
 	var s *session

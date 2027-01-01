@@ -18581,5 +18581,17 @@
   "chatLightboxLoadError": "Unable to load image preview.",
   "@chatLightboxLoadError": {
     "description": "Error text shown inside the image lightbox when the image file cannot be read or decoded."
+  },
+  "worktreeDirTitle": "Worktrees",
+  "@worktreeDirTitle": {
+    "description": "Settings section heading for the default managed Git worktrees folder."
+  },
+  "worktreeDirSettingsNote": "Default folder for Posse-managed Git worktrees. Changes apply to new worktrees.",
+  "@worktreeDirSettingsNote": {
+    "description": "Settings section footnote explaining the managed Git worktrees folder."
+  },
+  "worktreeDirChooseTitle": "Choose Worktrees Folder",
+  "@worktreeDirChooseTitle": {
+    "description": "Folder picker dialog title when changing the managed Git worktrees folder."
   }
 }

@@ -1364,5 +1364,9 @@ var zh = [][2]string{
 	{"bind at least one Feishu chat before sampling your messages", "请先绑定至少一个飞书群或私聊会话，再采样本人发言"},
 	{"automatic stop-slop installation is not supported on %s/%s", "暂不支持在 {1}/{2} 上自动安装 stop-slop"},
 	{"stop-slop sha256 checksum mismatch (got %s, want %s)", "stop-slop 下载包 SHA-256 校验失败，已中止安装（实际 {1}，期望 {2}）"},
+	{"managed folder path must be absolute", "目录路径必须是绝对路径"},
+	{"managed folder cannot be root or home directory", "不能把根目录或用户主目录设为托管目录"},
+	{"managed folder cannot be inside ~/.posse or ~/.posse-dev", "托管目录不能放在 ~/.posse 或 ~/.posse-dev 内"},
+	{"drafts folder and worktrees folder cannot overlap", "草稿目录与 Worktree 目录不能相同或互相包含"},
 	{"not found", "找不到"},
 }

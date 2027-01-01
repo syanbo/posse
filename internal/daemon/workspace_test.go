@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/store"
 )
 
@@ -139,11 +140,11 @@ func TestWorktreeRootSeparationAndLegacyCleanup(t *testing.T) {
 	customHome := filepath.Join(home, "custom-home")
 
 	dDaily := &Daemon{cfg: Config{Home: dailyHome}}
-	if got, want := dDaily.worktreeRoot(), filepath.Join(home, "posse-worktrees"); got != want {
+	if got, want := dDaily.worktreeRoot(), filepath.Join(home, "Posse", "worktrees"); got != want {
 		t.Fatalf("daily worktreeRoot() = %q, want %q", got, want)
 	}
 	dDev := &Daemon{cfg: Config{Home: devHome}}
-	if got, want := dDev.worktreeRoot(), filepath.Join(home, "posse-worktrees-dev"); got != want {
+	if got, want := dDev.worktreeRoot(), filepath.Join(home, "Posse", "worktrees-dev"); got != want {
 		t.Fatalf("dev worktreeRoot() = %q, want %q", got, want)
 	}
 	dCustom := &Daemon{cfg: Config{Home: customHome}}
@@ -151,8 +152,23 @@ func TestWorktreeRootSeparationAndLegacyCleanup(t *testing.T) {
 		t.Fatalf("custom worktreeRoot() = %q, want %q", got, want)
 	}
 
-	// removeLeftover 只清理受管根目录 ~/posse-worktrees，不删历史 ~/.posse/worktrees 或外部目录
-	newWT := filepath.Join(home, "posse-worktrees", "proj", "feat-new")
+	// 支持在 agents.json 中自定义 worktreeDir
+	if err := os.MkdirAll(dailyHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	customWT := filepath.Join(home, "custom-worktrees")
+	if err := agent.SetWorktreeDir(dailyHome, customWT); err != nil {
+		t.Fatal(err)
+	}
+	if got := dDaily.worktreeRoot(); got != customWT {
+		t.Fatalf("custom worktreeRoot() = %q, want %q", got, customWT)
+	}
+	if err := agent.SetWorktreeDir(dailyHome, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// removeLeftover 只清理受管根目录 ~/Posse/worktrees，不删历史 ~/.posse/worktrees 或外部目录
+	newWT := filepath.Join(home, "Posse", "worktrees", "proj", "feat-new")
 	legacyWT := filepath.Join(dailyHome, "worktrees", "proj", "feat-old")
 	outside := filepath.Join(home, "other-dir", "keep")
 	for _, dir := range []string{newWT, legacyWT, outside} {
@@ -177,6 +193,30 @@ func TestWorktreeRootSeparationAndLegacyCleanup(t *testing.T) {
 	}
 	if _, err := os.Stat(outside); err != nil {
 		t.Fatalf("outside directory unexpectedly removed: %v", err)
+	}
+
+	// 若老机器仍把 ~/Posse 登记为未迁移的草稿主工作区，resolveChatLocation 保持沿用，且 worktreeRoot 自动避开嵌套回退到 ~/posse-worktrees
+	st, err := store.Open(filepath.Join(dailyHome, "posse.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	legacyChatDir := filepath.Join(home, "Posse")
+	if err := os.MkdirAll(legacyChatDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddProject(store.Project{ID: "p_chat", Name: "聊天", Path: legacyChatDir, Kind: "folder", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddWorkspace(store.Workspace{ID: "w_chat", ProjectID: "p_chat", Name: "main", Path: legacyChatDir, Kind: "main", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	dLegacy := &Daemon{cfg: Config{Home: dailyHome}, store: st}
+	if loc, err := dLegacy.chatLocation(); err != nil || loc.WorkspaceID != "w_chat" || !samePath(loc.Path, legacyChatDir) {
+		t.Fatalf("legacy chatLocation = %+v (err=%v), want w_chat at %s", loc, err, legacyChatDir)
+	}
+	if got, want := dLegacy.worktreeRoot(), filepath.Join(home, "posse-worktrees"); got != want {
+		t.Fatalf("legacy-chat fallback worktreeRoot() = %q, want %q", got, want)
 	}
 }
 
