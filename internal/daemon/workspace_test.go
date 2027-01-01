@@ -377,8 +377,8 @@ func TestWorktreeCreatedFromDetachedHEADCanDiffAndMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspaceMerge: %v", err)
 	}
-	merged := mergeAny.(map[string]string)
-	if merged["merged"] != w.Branch || merged["into"] != baseSHA {
+	merged := mergeAny.(workspaceMergeResult)
+	if merged.Merged != w.Branch || merged.Into != baseSHA {
 		t.Fatalf("workspaceMerge = %+v", merged)
 	}
 	if _, err := os.Stat(filepath.Join(repo, "feat.txt")); err != nil {

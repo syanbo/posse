@@ -182,6 +182,8 @@ type session struct {
 	chatQueue      sessionChatQueue
 
 	hookSeq                uint64    // 收到的 hook 事件计数：本轮结束时交了提醒，靠它看 agent 之后有没有接着做
+	agentStartHookSeq      uint64    // 当前 agent 实例启动时的 hookSeq 基线，用来界定「尚未收到任何 hook 的启动期」
+	agentWorked            bool      // 当前 agent 实例是否已进入过工作态，用于永久关闭启动期信任弹窗扫描
 	turnAt                 time.Time // 这一轮开始工作的时间，痕迹账本凭它判断文件是不是这一轮新建的
 	turnSnap               turnSnapState
 	lastBusyAt             time.Time // 最近一次进入 working/waiting 的时间，供讨论 worker 退回空闲时核对是否已在本轮开始工作
@@ -605,6 +607,7 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 		s.resetClaudeTransientLocked()
 		s.discussionTurn = discussionTurn{}
 		s.resetDiscTrackingLocked()
+		s.agentStartHookSeq, s.agentWorked = s.hookSeq, false
 		s.resetActiveTurnSnapLocked()
 		// 切到新 agent 实例时清空上个实例残留的退出态、会话 ID 与标题（session.mu → Terminal.mu）。
 		s.ResetAgent(host.AgentState{SessionID: sessionID, At: time.Now()})
@@ -659,6 +662,7 @@ func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID stri
 	s.resetActiveTurnSnapLocked()
 	s.resetAntigravityTransientLocked()
 	s.resetClaudeTransientLocked()
+	s.agentStartHookSeq, s.agentWorked = s.hookSeq, false
 	s.discussionTurn = discussionTurn{}
 	return s.UpdateAgent(func(host.AgentState) (host.AgentState, bool) { return st, true })
 }
@@ -889,6 +893,7 @@ func (s *session) detectAgent() (name string, hooked, changed bool, sid string, 
 		s.resetClaudeTransientLocked()
 		s.discussionTurn = discussionTurn{}
 		s.resetDiscTrackingLocked()
+		s.agentStartHookSeq, s.agentWorked = s.hookSeq, false
 		sid = agent.SessionFromArgs(found, args)
 		// 切换 agent 与重置终端状态放进同一临界区，避免旧退出在两者之间覆盖新实例状态。
 		s.ResetAgent(host.AgentState{Status: agent.StatusIdle, Event: "process", SessionID: sid, At: time.Now()})

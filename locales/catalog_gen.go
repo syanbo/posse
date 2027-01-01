@@ -4525,6 +4525,24 @@ func (msgs Messages) BranchLocal() string {
 	return Catalog.Format(msgs.locale, "branchLocal", nil)
 }
 
+// BranchMergeAndClean says "Merge & Clean Up"
+// in the language the app shows.
+//
+// Secondary button in the merge-workspace confirmation dialog: merge the
+// branch and remove the worktree and branch if idle and clean.
+func BranchMergeAndClean() string {
+	return Catalog.Say("branchMergeAndClean", nil)
+}
+
+// BranchMergeAndClean says "Merge & Clean Up"
+// in the language of msgs.
+//
+// Secondary button in the merge-workspace confirmation dialog: merge the
+// branch and remove the worktree and branch if idle and clean.
+func (msgs Messages) BranchMergeAndClean() string {
+	return Catalog.Format(msgs.locale, "branchMergeAndClean", nil)
+}
+
 // BranchMergeConflicts says "Merge Would Cause Conflicts"
 // in the language the app shows.
 //
@@ -4683,6 +4701,42 @@ func (msgs Messages) BranchMerged(base string) string {
 	return Catalog.Format(msgs.locale, "branchMerged", map[string]any{"base": base})
 }
 
+// BranchMergedAndCleaned says "Merged into {base} and cleaned up worktree"
+// in the language the app shows.
+//
+// Notification after a worktree workspace was merged into its base branch
+// and cleaned up.
+func BranchMergedAndCleaned(base string) string {
+	return Catalog.Say("branchMergedAndCleaned", map[string]any{"base": base})
+}
+
+// BranchMergedAndCleaned says "Merged into {base} and cleaned up worktree"
+// in the language of msgs.
+//
+// Notification after a worktree workspace was merged into its base branch
+// and cleaned up.
+func (msgs Messages) BranchMergedAndCleaned(base string) string {
+	return Catalog.Format(msgs.locale, "branchMergedAndCleaned", map[string]any{"base": base})
+}
+
+// BranchMergedAndCleanedLeft says "Merged and removed worktree and branch {branch}; non-empty directory kept at {dir}"
+// in the language the app shows.
+//
+// Notification after a multi-repository worktree workspace was merged and
+// cleaned up, leaving extra non-repo files in the directory.
+func BranchMergedAndCleanedLeft(branch string, dir string) string {
+	return Catalog.Say("branchMergedAndCleanedLeft", map[string]any{"branch": branch, "dir": dir})
+}
+
+// BranchMergedAndCleanedLeft says "Merged and removed worktree and branch {branch}; non-empty directory kept at {dir}"
+// in the language of msgs.
+//
+// Notification after a multi-repository worktree workspace was merged and
+// cleaned up, leaving extra non-repo files in the directory.
+func (msgs Messages) BranchMergedAndCleanedLeft(branch string, dir string) string {
+	return Catalog.Format(msgs.locale, "branchMergedAndCleanedLeft", map[string]any{"branch": branch, "dir": dir})
+}
+
 // BranchMergedBody says "The worktree and branch {branch} still exist. Delete them if you no longer need them."
 // in the language the app shows.
 //
@@ -4719,6 +4773,24 @@ func (msgs Messages) BranchMergedBodyUntracked(branch string, files string) stri
 	return Catalog.Format(msgs.locale, "branchMergedBodyUntracked", map[string]any{"branch": branch, "files": files})
 }
 
+// BranchMergedCleanupSkipped says "The worktree and branch {branch} were kept: {reason}. You can still force-delete them below."
+// in the language the app shows.
+//
+// Body of the dialog after a worktree merge succeeded but automatic safe
+// cleanup was skipped.
+func BranchMergedCleanupSkipped(branch string, reason string) string {
+	return Catalog.Say("branchMergedCleanupSkipped", map[string]any{"branch": branch, "reason": reason})
+}
+
+// BranchMergedCleanupSkipped says "The worktree and branch {branch} were kept: {reason}. You can still force-delete them below."
+// in the language of msgs.
+//
+// Body of the dialog after a worktree merge succeeded but automatic safe
+// cleanup was skipped.
+func (msgs Messages) BranchMergedCleanupSkipped(branch string, reason string) string {
+	return Catalog.Format(msgs.locale, "branchMergedCleanupSkipped", map[string]any{"branch": branch, "reason": reason})
+}
+
 // BranchMergedRepos says "Merged into {repos}"
 // in the language the app shows.
 //
@@ -4735,6 +4807,24 @@ func BranchMergedRepos(repos string) string {
 // repositories that got the merge.
 func (msgs Messages) BranchMergedRepos(repos string) string {
 	return Catalog.Format(msgs.locale, "branchMergedRepos", map[string]any{"repos": repos})
+}
+
+// BranchMergedReposAndCleaned says "Merged into {repos} and cleaned up worktree"
+// in the language the app shows.
+//
+// Notification after a multi-repository worktree workspace was merged and
+// cleaned up.
+func BranchMergedReposAndCleaned(repos string) string {
+	return Catalog.Say("branchMergedReposAndCleaned", map[string]any{"repos": repos})
+}
+
+// BranchMergedReposAndCleaned says "Merged into {repos} and cleaned up worktree"
+// in the language of msgs.
+//
+// Notification after a multi-repository worktree workspace was merged and
+// cleaned up.
+func (msgs Messages) BranchMergedReposAndCleaned(repos string) string {
+	return Catalog.Format(msgs.locale, "branchMergedReposAndCleaned", map[string]any{"repos": repos})
 }
 
 // BranchMergedTo says "Merged into {base}"

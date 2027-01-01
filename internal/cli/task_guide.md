@@ -68,7 +68,7 @@ A wait that times out or returns nothing is a checkpoint, not a failure. After t
 
 ```sh
 posse workspace diff <workspace>     # what a worktree worker changed
-posse workspace merge <workspace>    # merge its branch into the project directory (both sides must be clean)
+posse workspace merge <workspace> [--cleanup]  # merge its branch into the project directory (both sides must be clean; --cleanup removes the worktree and branch if idle and clean)
 posse task retry <task>              # start a new worker with the same spec, agent, model, effort, fast mode and workspace
 posse task close <task>              # close the worker terminal; stops the task if it is still running
 posse task list                      # your tasks and their state

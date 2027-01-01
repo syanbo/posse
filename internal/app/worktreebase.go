@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -237,32 +238,50 @@ func (a *app) askMergeWorkspace(m locales.Messages, wsID string) {
 			return
 		}
 		q.update(func() {
-			a.confirm(m.BranchMergeWorkspaceConfirm(branch, base), m.BranchMergeWorkspaceBody(base), m.GitMerge(), func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-				defer cancel()
-				err := q.invoke(ctx, "workspace.merge", map[string]any{"workspace": wsID}, nil)
-				var files, untracked []string
-				if err != nil {
-					files = conflicts()
-				} else {
-					untracked = untrackedFiles(ctx, ws.Path)
-				}
-				q.update(func() {
-					a.refsChanged(ws.ProjectID)
-					switch {
-					case err != nil && len(files) > 0:
-						toSync(true, files)
-					case err != nil:
-						a.err = errtext.Text(err)
-					default:
-						a.confirm(m.BranchMergedTo(base), mergedBody(m, branch, untracked), m.BranchDeleteWorkspace(), func() {
-							q.call("workspace.rm", map[string]any{"workspace": wsID, "force": true, "deleteBranch": true}, nil, 30*time.Second)
-							q.refresh()
-						})
+			run := func(cleanup bool) func() {
+				return func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+					defer cancel()
+					params := map[string]any{"workspace": wsID}
+					if cleanup {
+						params["cleanup"] = true
 					}
-				})
-				q.refresh()
-			})
+					var out workspaceMergeResult
+					err := q.invoke(ctx, "workspace.merge", params, &out)
+					var files, untracked []string
+					if err != nil {
+						files = conflicts()
+					} else if !out.Cleaned {
+						untracked = untrackedFiles(ctx, ws.Path)
+					}
+					q.update(func() {
+						a.refsChanged(ws.ProjectID)
+						switch {
+						case err != nil && len(files) > 0:
+							toSync(true, files)
+						case err != nil:
+							a.err = errtext.Text(err)
+						case out.Cleaned:
+							notice := m.BranchMergedAndCleaned(base)
+							if out.Left != "" {
+								notice = m.BranchMergedAndCleanedLeft(branch, out.Left)
+							}
+							a.notify(notice, "", nil)
+						default:
+							body := mergedBody(m, branch, untracked)
+							if out.CleanupError != "" {
+								body = m.BranchMergedCleanupSkipped(branch, errtext.Text(errors.New(out.CleanupError)))
+							}
+							a.confirm(m.BranchMergedTo(base), body, m.BranchDeleteWorkspace(), func() {
+								q.call("workspace.rm", map[string]any{"workspace": wsID, "force": true, "deleteBranch": true}, nil, 30*time.Second)
+								q.refresh()
+							})
+						}
+					})
+					q.refresh()
+				}
+			}
+			a.confirmChoice(m.BranchMergeWorkspaceConfirm(branch, base), m.BranchMergeWorkspaceBody(base), m.GitMerge(), run(false), m.BranchMergeAndClean(), run(true))
 		})
 	}()
 }
@@ -313,28 +332,48 @@ func (a *app) askMergeRepos(m locales.Messages, wsID string) {
 		return
 	}
 	branch, n, projectID, path, repos := w.Branch, len(w.Repos), w.ProjectID, w.Path, w.Repos
-	a.confirm(m.BranchMergeReposConfirm(branch, n), m.BranchMergeReposBody(), m.GitMerge(), func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		var r struct{ Repos []string }
-		err := q.invoke(ctx, "workspace.merge", map[string]any{"workspace": wsID}, &r)
-		var untracked []string
-		if err == nil {
-			untracked = reposUntracked(ctx, path, repos)
-		}
-		q.update(func() {
-			a.refsChanged(projectID)
-			if err != nil {
-				a.err = errtext.Text(err)
-				return
+	run := func(cleanup bool) func() {
+		return func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			params := map[string]any{"workspace": wsID}
+			if cleanup {
+				params["cleanup"] = true
 			}
-			a.confirm(m.BranchMergedRepos(strings.Join(r.Repos, m.BranchFileListSeparator())), mergedBody(m, branch, untracked), m.BranchDeleteWorkspace(), func() {
-				q.call("workspace.rm", map[string]any{"workspace": wsID, "force": true, "deleteBranch": true}, nil, 30*time.Second)
-				q.refresh()
+			var out workspaceMergeResult
+			err := q.invoke(ctx, "workspace.merge", params, &out)
+			var untracked []string
+			if err == nil && !out.Cleaned {
+				untracked = reposUntracked(ctx, path, repos)
+			}
+			q.update(func() {
+				a.refsChanged(projectID)
+				if err != nil {
+					a.err = errtext.Text(err)
+					return
+				}
+				reposText := strings.Join(out.Repos, m.BranchFileListSeparator())
+				if out.Cleaned {
+					notice := m.BranchMergedReposAndCleaned(reposText)
+					if out.Left != "" {
+						notice = m.BranchMergedAndCleanedLeft(branch, out.Left)
+					}
+					a.notify(notice, "", nil)
+					return
+				}
+				body := mergedBody(m, branch, untracked)
+				if out.CleanupError != "" {
+					body = m.BranchMergedCleanupSkipped(branch, errtext.Text(errors.New(out.CleanupError)))
+				}
+				a.confirm(m.BranchMergedRepos(reposText), body, m.BranchDeleteWorkspace(), func() {
+					q.call("workspace.rm", map[string]any{"workspace": wsID, "force": true, "deleteBranch": true}, nil, 30*time.Second)
+					q.refresh()
+				})
 			})
-		})
-		q.refresh()
-	})
+			q.refresh()
+		}
+	}
+	a.confirmChoice(m.BranchMergeReposConfirm(branch, n), m.BranchMergeReposBody(), m.GitMerge(), run(false), m.BranchMergeAndClean(), run(true))
 }
 
 // reposUntracked 是多仓库工作区里各仓库没提交的文件（工作区里的路径），放在外层里的内层仓库不算：

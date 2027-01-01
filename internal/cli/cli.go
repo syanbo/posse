@@ -96,7 +96,7 @@ func init() {
 		{"workspace relocate", "Update the directory path of a moved workspace", "<workspace> <path>", cmdWorkspaceRelocate},
 		{"workspace rm", "Remove a workspace (and its git worktree)", "<workspace> [--force] [--delete-branch] [--discard-files]", cmdWorkspaceRm},
 		{"workspace diff", "Show what a worktree changed since its base", "<workspace>", cmdWorkspaceDiff},
-		{"workspace merge", "Merge a worktree's branch into the project directory", "<workspace>", cmdWorkspaceMerge},
+		{"workspace merge", "Merge a worktree's branch into the project directory", "<workspace> [--cleanup]", cmdWorkspaceMerge},
 		{"trace list", "List files agents left outside their workspaces", "[--workspace W] [--project P]", cmdTraceList},
 		{"trace forget", "Forget trace records by path (does not delete files on disk)", "<path>...", cmdTraceForget},
 		{"terminal create", "Start a terminal", "<workspace> [--agent " + agentList + " [--model M] [--effort E] [--fast|--no-fast]] [--prompt P] [--cols N --rows N] [-- command args...]", cmdTerminalCreate},

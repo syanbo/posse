@@ -26,15 +26,15 @@ type taskMessage struct {
 
 type taskInfo struct {
 	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, BotID, BotName, Permission, Model, Effort, Group, Status, Summary, Report string
-	Fast                                                                                                                                 *bool
-	DiscussionID                                                                                                                         string
-	Workspace, WorkspaceKind, Branch, BaseRef                                                                                            string
-	CreatedAt                                                                                                                            time.Time
-	EndedAt                                                                                                                              *time.Time
-	Terminal                                                                                                                             *terminalInfo
-	Questions                                                                                                                            int
-	Messages                                                                                                                             []taskMessage
-	Screen                                                                                                                               []string
+	Fast                                                                                                                                *bool
+	DiscussionID                                                                                                                        string
+	Workspace, WorkspaceKind, Branch, BaseRef                                                                                           string
+	CreatedAt                                                                                                                           time.Time
+	EndedAt                                                                                                                             *time.Time
+	Terminal                                                                                                                            *terminalInfo
+	Questions                                                                                                                           int
+	Messages                                                                                                                            []taskMessage
+	Screen                                                                                                                              []string
 }
 
 type inboxItem struct {
@@ -682,6 +682,7 @@ func cmdWorkspaceDiff(e *env, args []string) error {
 
 func cmdWorkspaceMerge(e *env, args []string) error {
 	fs := flag.NewFlagSet("workspace merge", flag.ContinueOnError)
+	cleanup := fs.Bool("cleanup", false, "remove the worktree and its merged branch after merging when clean and idle")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -689,15 +690,30 @@ func cmdWorkspaceMerge(e *env, args []string) error {
 	if err := need(pos, 1, "workspace merge"); err != nil {
 		return err
 	}
+	params := map[string]any{"workspace": pos[0]}
+	if *cleanup {
+		params["cleanup"] = true
+	}
 	var r struct {
 		Merged, Into string
 		Repos        []string
+		Cleaned      bool
+		CleanupError string
+		Left         string
 	}
-	return e.do("workspace.merge", map[string]any{"workspace": pos[0]}, &r, func() {
+	return e.do("workspace.merge", params, &r, func() {
 		if len(r.Repos) > 0 {
 			fmt.Fprintf(e.out, "merged %s in %s\n", r.Merged, strings.Join(r.Repos, ", "))
-			return
+		} else {
+			fmt.Fprintf(e.out, "merged %s into %s\n", r.Merged, r.Into)
 		}
-		fmt.Fprintf(e.out, "merged %s into %s\n", r.Merged, r.Into)
+		if r.Cleaned {
+			fmt.Fprintf(e.out, "removed worktree and branch %s\n", r.Merged)
+			if r.Left != "" {
+				fmt.Fprintf(e.out, "left non-empty directory %s\n", r.Left)
+			}
+		} else if r.CleanupError != "" {
+			fmt.Fprintf(e.out, "cleanup skipped: %s\n", r.CleanupError)
+		}
 	})
 }

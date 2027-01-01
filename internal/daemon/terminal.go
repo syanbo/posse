@@ -2253,6 +2253,7 @@ func (d *Daemon) agentLoop(ctx context.Context) {
 		for _, s := range ss {
 			d.checkAgentGone(s)
 			d.syncAntigravity(s)
+			d.checkTrustPrompt(s)
 			d.checkAntigravityApprovePlanIdle(s)
 			d.checkAntigravityStopDelivery(s, 0)
 			// 标题和进程检查发现的 agent 变化、shell 里换的目录在这里记下

@@ -20,6 +20,7 @@ func (s *session) noteStatus(prev, next string) {
 	now := time.Now()
 	if next == agent.StatusWorking && prev != agent.StatusWorking {
 		s.turnAt = now
+		s.agentWorked = true
 	}
 	switch {
 	case next != agent.StatusIdle:

@@ -19,22 +19,25 @@ import (
 )
 
 type workspaceMergeResult struct {
-	Merged string   `json:"merged"`
-	Into   string   `json:"into"`
-	Repos  []string `json:"repos"`
+	Merged       string   `json:"merged"`
+	Into         string   `json:"into"`
+	Repos        []string `json:"repos"`
+	Cleaned      bool     `json:"cleaned,omitempty"`
+	CleanupError string   `json:"cleanupError,omitempty"`
+	Left         string   `json:"left,omitempty"`
 }
 
 type targetWorkspaceMerge struct {
-	request                                                                  appRequest
-	workspace                                                                workspace
-	identities                                                               []rpc.GitRepositoryIdentity
-	prediction                                                               *rpc.GitDivergenceResult
-	ref                                                                      rpc.DesktopOperationRef
-	repos                                                                    []*gitState
-	at                                                                       time.Time
-	result                                                                   *workspaceMergeResult
-	err                                                                      string
-	multi, done, unknown, acknowledged, checking, canceling, cancelRequested bool
+	request                                                                           appRequest
+	workspace                                                                         workspace
+	identities                                                                        []rpc.GitRepositoryIdentity
+	prediction                                                                        *rpc.GitDivergenceResult
+	ref                                                                               rpc.DesktopOperationRef
+	repos                                                                             []*gitState
+	at                                                                                time.Time
+	result                                                                            *workspaceMergeResult
+	err                                                                               string
+	multi, cleanup, done, unknown, acknowledged, checking, canceling, cancelRequested bool
 }
 
 func (s *targetWorkspaceMerge) pending() bool { return !s.done && !s.acknowledged }
@@ -188,13 +191,17 @@ func (a *app) predictWorkspaceMerge(m locales.Messages, s *targetWorkspaceMerge)
 		if s.multi {
 			title, body = m.BranchMergeReposConfirm(s.workspace.Branch, len(s.workspace.Repos)), m.BranchMergeReposBody()
 		}
-		a.confirm(title, body, m.GitMerge(), func() {
-			a.update(func() {
-				if a.mergeCurrent(s) && a.mergeBusy(s) == nil {
-					a.executeWorkspaceMerge(m, s)
-				}
-			})
-		})
+		run := func(cleanup bool) func() {
+			return func() {
+				a.update(func() {
+					if a.mergeCurrent(s) && a.mergeBusy(s) == nil {
+						s.cleanup = cleanup
+						a.executeWorkspaceMerge(m, s)
+					}
+				})
+			}
+		}
+		a.confirmChoice(title, body, m.GitMerge(), run(false), m.BranchMergeAndClean(), run(true))
 	}
 	if s.multi {
 		confirm()
@@ -270,7 +277,11 @@ func (a *app) executeWorkspaceMerge(m locales.Messages, s *targetWorkspaceMerge)
 		}
 		a.targetWorkspaceMerges = slices.Delete(a.targetWorkspaceMerges, i, i+1)
 	}
-	op, err := s.request.client.PrepareDesktopOperation("workspace.merge", map[string]any{"workspace": s.workspace.ID})
+	params := map[string]any{"workspace": s.workspace.ID}
+	if s.cleanup {
+		params["cleanup"] = true
+	}
+	op, err := s.request.client.PrepareDesktopOperation("workspace.merge", params)
 	if err != nil {
 		a.err = errtext.Text(err)
 		return
@@ -341,7 +352,8 @@ func (a *app) finishWorkspaceMerge(m locales.Messages, s *targetWorkspaceMerge, 
 		s.result = &out
 		s.err = ""
 	}
-	if s.acknowledged || !a.mergeCurrent(s) {
+	cleanedGone := err == nil && out.Cleaned && a.pathsControls() && s.request.current() && a.workspace(s.workspace.ID) == nil
+	if s.acknowledged || (!a.mergeCurrent(s) && !cleanedGone) {
 		return
 	}
 	if err != nil {
@@ -350,11 +362,28 @@ func (a *app) finishWorkspaceMerge(m locales.Messages, s *targetWorkspaceMerge, 
 	}
 	a.refsChanged(s.workspace.ProjectID)
 	s.request.refresh()
+	if out.Cleaned {
+		var notice string
+		switch {
+		case out.Left != "":
+			notice = m.BranchMergedAndCleanedLeft(s.workspace.Branch, out.Left)
+		case s.multi:
+			notice = m.BranchMergedReposAndCleaned(strings.Join(out.Repos, m.BranchFileListSeparator()))
+		default:
+			notice = m.BranchMergedAndCleaned(s.workspace.BaseRef)
+		}
+		a.notify(notice, "", nil)
+		return
+	}
 	title := m.BranchMergedTo(s.workspace.BaseRef)
 	if s.multi {
 		title = m.BranchMergedRepos(strings.Join(out.Repos, m.BranchFileListSeparator()))
 	}
-	a.confirm(title, mergedBody(m, s.workspace.Branch, nil), m.BranchDeleteWorkspace(), func() {
+	body := mergedBody(m, s.workspace.Branch, nil)
+	if out.CleanupError != "" {
+		body = m.BranchMergedCleanupSkipped(s.workspace.Branch, errtext.Text(errors.New(out.CleanupError)))
+	}
+	a.confirm(title, body, m.BranchDeleteWorkspace(), func() {
 		a.update(func() {
 			// 删除确认只属于原连接；不能由重连后的新控制身份承接。
 			if !s.request.current() || !a.pathsControls() {

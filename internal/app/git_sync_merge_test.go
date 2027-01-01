@@ -315,3 +315,80 @@ func TestTargetWorkspaceMergeStaleConfirmation(t *testing.T) {
 		})
 	}
 }
+
+func TestTargetWorkspaceMergeCleanup(t *testing.T) {
+	t.Run("cleaned_notifies_without_delete_dialog", func(t *testing.T) {
+		var sawCleanup atomic.Bool
+		a, f, v := syncMergeFixture(t, true, func(rpc.GitIntegrateParams) (any, error) { t.Error("unexpected sync"); return nil, nil })
+		f.mu.Lock()
+		normal := f.desktopCall
+		f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+			switch p.Method {
+			case "git.divergence":
+				return mergePrediction(v, "clear"), nil
+			case "workspace.merge":
+				var req struct {
+					Workspace string `json:"workspace"`
+					Cleanup   bool   `json:"cleanup"`
+				}
+				_ = json.Unmarshal(p.Params, &req)
+				sawCleanup.Store(req.Cleanup)
+				return workspaceMergeResult{Merged: "main", Into: "base", Cleaned: true}, nil
+			}
+			return normal(ctx, p)
+		}
+		f.mu.Unlock()
+
+		a.askMergeWorkspace(appL(), v.wsID)
+		pumpSaves(t, []*app{a}, func() bool { return a.confirmAltDo != nil })
+		if a.confirmAltVerb != appL().BranchMergeAndClean() {
+			t.Fatalf("confirmAltVerb = %q, want %q", a.confirmAltVerb, appL().BranchMergeAndClean())
+		}
+		a.confirmDo = nil
+		a.confirmAltDo()
+		a.runPending()
+		pumpSaves(t, []*app{a}, func() bool { return len(a.targetWorkspaceMerges) == 1 && a.targetWorkspaceMerges[0].done })
+		if !sawCleanup.Load() {
+			t.Fatal("expected cleanup=true in workspace.merge params")
+		}
+		if a.confirmDo != nil {
+			t.Fatalf("cleaned merge must not open second delete dialog, got title=%q", a.confirmTitle)
+		}
+		if len(a.toasts) == 0 || a.toasts[len(a.toasts)-1].Title != appL().BranchMergedAndCleaned("base") {
+			t.Fatalf("expected cleaned toast, got %+v", a.toasts)
+		}
+	})
+
+	t.Run("cleanup_skipped_explains_reason_and_offers_force_delete", func(t *testing.T) {
+		a, f, v := syncMergeFixture(t, true, func(rpc.GitIntegrateParams) (any, error) { t.Error("unexpected sync"); return nil, nil })
+		f.mu.Lock()
+		normal := f.desktopCall
+		f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+			switch p.Method {
+			case "git.divergence":
+				return mergePrediction(v, "clear"), nil
+			case "workspace.merge":
+				return workspaceMergeResult{
+					Merged:       "main",
+					Into:         "base",
+					Cleaned:      false,
+					CleanupError: "workspace has 1 running terminals; pass force to close them",
+				}, nil
+			}
+			return normal(ctx, p)
+		}
+		f.mu.Unlock()
+
+		a.askMergeWorkspace(appL(), v.wsID)
+		pumpSaves(t, []*app{a}, func() bool { return a.confirmAltDo != nil })
+		a.confirmAltDo()
+		a.runPending()
+		pumpSaves(t, []*app{a}, func() bool { return len(a.targetWorkspaceMerges) == 1 && a.targetWorkspaceMerges[0].done })
+		if a.confirmDo == nil || a.confirmVerb != appL().BranchDeleteWorkspace() {
+			t.Fatalf("expected follow-up force-delete dialog, got verb=%q", a.confirmVerb)
+		}
+		if !strings.Contains(a.confirmBody, "1") || a.confirmBody == mergedBody(appL(), "main", nil) {
+			t.Fatalf("expected cleanup-skipped reason in body, got %q", a.confirmBody)
+		}
+	})
+}

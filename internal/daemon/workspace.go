@@ -859,87 +859,91 @@ func (d *Daemon) workspaceRm(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p workspaceRmParams) (any, error) {
-		w, err := d.workspace(p.Workspace)
+		return d.workspaceRmRun(ctx, p)
+	})
+}
+
+func (d *Daemon) workspaceRmRun(ctx context.Context, p workspaceRmParams) (map[string]any, error) {
+	w, err := d.workspace(p.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	state, release, err := d.lockProjectWrite(ctx, w.ProjectID, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	w, err = state.workspace(w.ID)
+	if err != nil {
+		return nil, err
+	}
+	if w.Kind == "main" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "main workspace is the project directory; remove the project instead")
+	}
+	if running := d.runningIn(w.ID); running > 0 && !p.Force && !p.CloseTerminals {
+		return nil, rpc.Errorf(rpc.CodeConflict, "workspace has %d running terminals; pass force to close them", running)
+	}
+	left, repoGone := "", false
+	if w.Kind == "worktree" && len(w.Repos) > 0 {
+		if left, repoGone, err = d.removeRepoWorktrees(ctx, w, p.Force, p.DeleteBranch, p.DiscardFiles); err != nil {
+			return nil, err
+		}
+	} else if w.Kind == "worktree" {
+		proj, err := d.store.FindProject(w.ProjectID)
 		if err != nil {
 			return nil, err
 		}
-		state, release, err := d.lockProjectWrite(ctx, w.ProjectID, nil, true)
-		if err != nil {
-			return nil, err
+		gone := isRepoGone(proj.Path)
+		if gone && !p.Force {
+			return nil, rpc.Errorf(rpc.CodeConflict, "project directory %s no longer exists; pass force to remove the workspace anyway", proj.Path)
 		}
-		defer release()
-		w, err = state.workspace(w.ID)
-		if err != nil {
-			return nil, err
+		if out, err := gitx.Dirty(ctx, w.Path); err == nil && out != "" && !p.Force {
+			return nil, rpc.Errorf(rpc.CodeConflict, "worktree has uncommitted changes; pass force to discard:\n%s", out)
 		}
-		if w.Kind == "main" {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "main workspace is the project directory; remove the project instead")
+		if p.DeleteBranch && w.Branch != "" && !gone {
+			if err := gitx.CanDeleteBranch(ctx, proj.Path, w.Branch, w.Path, p.Force); err != nil {
+				return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
+			}
 		}
-		if running := d.runningIn(w.ID); running > 0 && !p.Force && !p.CloseTerminals {
-			return nil, rpc.Errorf(rpc.CodeConflict, "workspace has %d running terminals; pass force to close them", running)
-		}
-		left, repoGone := "", false
-		if w.Kind == "worktree" && len(w.Repos) > 0 {
-			if left, repoGone, err = d.removeRepoWorktrees(ctx, w, p.Force, p.DeleteBranch, p.DiscardFiles); err != nil {
-				return nil, err
-			}
-		} else if w.Kind == "worktree" {
-			proj, err := d.store.FindProject(w.ProjectID)
-			if err != nil {
-				return nil, err
-			}
-			gone := isRepoGone(proj.Path)
-			if gone && !p.Force {
-				return nil, rpc.Errorf(rpc.CodeConflict, "project directory %s no longer exists; pass force to remove the workspace anyway", proj.Path)
-			}
-			if out, err := gitx.Dirty(ctx, w.Path); err == nil && out != "" && !p.Force {
-				return nil, rpc.Errorf(rpc.CodeConflict, "worktree has uncommitted changes; pass force to discard:\n%s", out)
-			}
-			if p.DeleteBranch && w.Branch != "" && !gone {
-				if err := gitx.CanDeleteBranch(ctx, proj.Path, w.Branch, w.Path, p.Force); err != nil {
-					return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
-				}
-			}
-			d.closeWorkspaceTerminals(w.ID)
-			if gone {
-				// 仓库没了，git worktree remove 和删分支都做不了：只删记录；留下的目录要 DiscardFiles 才删
-				left, repoGone = d.removeLeftover(w.Path, p.DiscardFiles), true
-			} else if _, statErr := os.Stat(w.Path); statErr == nil {
-				if err := gitx.RemoveWorktree(ctx, proj.Path, w.Path, p.Force); err != nil {
-					return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
-				}
-			} else {
-				// 目录已被外部删除时先修剪 prunable worktree 记录，避免后续 git branch -d/-D 因残留引用失败。
-				gitx.PruneWorktrees(ctx, proj.Path)
-			}
-			if p.DeleteBranch && w.Branch != "" && !gone && gitx.BranchExists(ctx, proj.Path, w.Branch) {
-				if err := gitx.DeleteBranch(ctx, proj.Path, w.Branch, p.Force); err != nil {
-					// worktree 已从磁盘移除，同步清理数据库记录防止残留僵尸工作区。
-					d.store.DeleteEndedTerminals(w.ID)
-					if delErr := d.store.DeleteWorkspace(w.ID); delErr != nil {
-						return nil, rpc.Errorf(rpc.CodeConflict, "worktree removed, delete workspace failed (%v), and %v", delErr, err)
-					}
-					return nil, rpc.Errorf(rpc.CodeConflict, "worktree removed but %v", err)
-				}
+		d.closeWorkspaceTerminals(w.ID)
+		if gone {
+			// 仓库没了，git worktree remove 和删分支都做不了：只删记录；留下的目录要 DiscardFiles 才删
+			left, repoGone = d.removeLeftover(w.Path, p.DiscardFiles), true
+		} else if _, statErr := os.Stat(w.Path); statErr == nil {
+			if err := gitx.RemoveWorktree(ctx, proj.Path, w.Path, p.Force); err != nil {
+				return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
 			}
 		} else {
-			d.closeWorkspaceTerminals(w.ID)
+			// 目录已被外部删除时先修剪 prunable worktree 记录，避免后续 git branch -d/-D 因残留引用失败。
+			gitx.PruneWorktrees(ctx, proj.Path)
 		}
-		d.store.DeleteEndedTerminals(w.ID)
-		if err := d.store.DeleteWorkspace(w.ID); err != nil {
-			return nil, err
-		}
-		out := map[string]any{"removed": w.ID}
-		if left != "" {
-			// 留下的目录：多仓库的除了各仓库的 worktree 还有别的文件（不带 force 时不删），
-			// 或者仓库不在了、没带 DiscardFiles（repoGone）
-			out["left"] = left
-			if repoGone {
-				out["repoGone"] = true
+		if p.DeleteBranch && w.Branch != "" && !gone && gitx.BranchExists(ctx, proj.Path, w.Branch) {
+			if err := gitx.DeleteBranch(ctx, proj.Path, w.Branch, p.Force); err != nil {
+				// worktree 已从磁盘移除，同步清理数据库记录防止残留僵尸工作区。
+				d.store.DeleteEndedTerminals(w.ID)
+				if delErr := d.store.DeleteWorkspace(w.ID); delErr != nil {
+					return nil, rpc.Errorf(rpc.CodeConflict, "worktree removed, delete workspace failed (%v), and %v", delErr, err)
+				}
+				return nil, rpc.Errorf(rpc.CodeConflict, "worktree removed but %v", err)
 			}
 		}
-		return out, nil
-	})
+	} else {
+		d.closeWorkspaceTerminals(w.ID)
+	}
+	d.store.DeleteEndedTerminals(w.ID)
+	if err := d.store.DeleteWorkspace(w.ID); err != nil {
+		return nil, err
+	}
+	out := map[string]any{"removed": w.ID}
+	if left != "" {
+		// 留下的目录：多仓库的除了各仓库的 worktree 还有别的文件（不带 force 时不删），
+		// 或者仓库不在了、没带 DiscardFiles（repoGone）
+		out["left"] = left
+		if repoGone {
+			out["repoGone"] = true
+		}
+	}
+	return out, nil
 }
 
 type workspaceRelocateParams struct {

@@ -22,6 +22,11 @@ const (
 	// 满足屏幕与静默条件时降回空闲，单独记事件名以便与正常 OSC 区分。
 	antigravityApprovePlanMsg       = "Approve plan"
 	eventAntigravityApprovePlanIdle = "antigravity-approve-plan-idle"
+
+	// 新工作区启动期（尚未收到 hook 且未开聊）屏幕卡在交互式目录信任确认框时的状态事件。
+	eventTrustPrompt      = "trust-prompt"
+	eventTrustPromptClear = "trust-prompt-clear"
+	trustPromptMessage    = "Trust this workspace"
 )
 
 // antigravityApprovePlanQuiet 是未挂载 Stop hook 的 Antigravity 会话报 OSC blocked ("Approve plan") 后，
@@ -210,7 +215,8 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 	}
 
 	prev, next, ok = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
-		if cur.Status == status && cur.BackgroundWait == wantBG && !(crossBlockedKind && status == agent.StatusWaiting) {
+		replacingTrustPrompt := cur.Status == agent.StatusWaiting && cur.Event == eventTrustPrompt && status == agent.StatusWaiting
+		if cur.Status == status && cur.BackgroundWait == wantBG && !((crossBlockedKind || replacingTrustPrompt) && status == agent.StatusWaiting) {
 			return cur, false
 		}
 		st := cur
@@ -364,6 +370,104 @@ func (d *Daemon) checkAntigravityApprovePlanIdle(s *session) {
 	}
 	log.Printf("terminal %s: antigravity approve-plan idle fallback", s.ID)
 	d.afterAgent(s, prev, next)
+}
+
+func isTrustPromptEligibleStatus(cur host.AgentState) bool {
+	switch cur.Status {
+	case "", agent.StatusStarting:
+		return true
+	case agent.StatusIdle:
+		return cur.Event == "" || cur.Event == "process" || cur.Event == eventOSCStopped || cur.Event == eventTrustPromptClear
+	}
+	return false
+}
+
+// checkTrustPrompt 在启动期（尚未收到当前实例的 hook 且尚未进入工作态）检测交互式工作区信任弹窗，
+// 让卡在首次信任确认的 Antigravity / Claude / Grok / Codex 立即进入 StatusWaiting 触发侧栏徽标与通知，
+// 并在弹窗消失后自动恢复空闲（交由后续 deliver 投递排队消息）。
+func (d *Daemon) checkTrustPrompt(s *session) {
+	if s == nil || d.stopping.Load() || d.handoff.active() || !s.Running() {
+		return
+	}
+	name, gen := d.foregroundGen(s)
+	if !agent.SupportsTrustPrompt(name) {
+		return
+	}
+
+	s.mu.Lock()
+	if s.agent != name || s.agentGen != gen {
+		s.mu.Unlock()
+		return
+	}
+	cur := s.Agent()
+	isTrustWaiting := cur.Status == agent.StatusWaiting && cur.Event == eventTrustPrompt
+	if !isTrustWaiting {
+		// 一旦当前实例已收到 hook、已开启回合、曾进入工作/繁忙态，或 OSC 7501 自己已报阻塞，就不再扫描屏幕，
+		// 彻底杜绝正常对话正文提及信任字样引发误报，也避免活跃会话产生多余读屏开销。
+		if s.hookSeq != s.agentStartHookSeq || s.agentWorked || s.oscTurn || !s.lastBusyAt.IsZero() ||
+			(s.osc == name && s.oscStatus == agent.StatusWaiting) || !isTrustPromptEligibleStatus(cur) {
+			s.mu.Unlock()
+			return
+		}
+	}
+	s.mu.Unlock()
+
+	shown := agent.WorkspaceTrustPrompt(name, s.Screen())
+	if shown == isTrustWaiting {
+		return
+	}
+
+	var prev, next host.AgentState
+	var ok bool
+	at := time.Now()
+	s.mu.Lock()
+	if s.agent == name && s.agentGen == gen && !d.handoff.active() {
+		if shown {
+			if s.hookSeq == s.agentStartHookSeq && !s.agentWorked && !s.oscTurn && s.lastBusyAt.IsZero() &&
+				!(s.osc == name && s.oscStatus == agent.StatusWaiting) {
+				prev, next, ok = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+					if !isTrustPromptEligibleStatus(cur) {
+						return cur, false
+					}
+					st := cur
+					st.Status = agent.StatusWaiting
+					st.Event = eventTrustPrompt
+					st.Message = trustPromptMessage
+					st.ToolName, st.ToolInput, st.Prompt = "", "", ""
+					st.At = at
+					return st, true
+				})
+			}
+		} else {
+			oscActive := s.osc == name && s.oscStatus != ""
+			oscSt, oscMsg := s.oscStatus, s.oscMsg
+			oscTurnBegun := s.oscTurnBegunLocked()
+			prev, next, ok = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+				if cur.Status != agent.StatusWaiting || cur.Event != eventTrustPrompt {
+					return cur, false
+				}
+				st := cur
+				st.Message, st.ToolName, st.ToolInput, st.Prompt = "", "", "", ""
+				st.At = at
+				switch {
+				case oscActive && oscSt == agent.StatusWaiting:
+					st.Status, st.Event, st.Message = agent.StatusWaiting, eventOSC, oscMsg
+				case oscActive && oscSt == agent.StatusWorking && oscTurnBegun:
+					st.Status, st.Event = agent.StatusWorking, eventOSC
+				case oscActive:
+					st.Status, st.Event = agent.StatusIdle, eventOSCStopped
+				default:
+					st.Status, st.Event = agent.StatusIdle, eventTrustPromptClear
+				}
+				return keepWorking(st, cur), true
+			})
+		}
+	}
+	s.mu.Unlock()
+	if ok {
+		// 启动期信任确认不计入 lastBusyAt，避免讨论/任务 worker 信任完成后被误判为「未汇报就停止」。
+		d.afterAgentWithBusy(s, prev, next, false)
+	}
 }
 
 // titleWaiting 是报过 7501 之后对标题仅剩的用处：Codex、Grok 等批准时标题含 Action Required，

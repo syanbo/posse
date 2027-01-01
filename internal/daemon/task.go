@@ -3113,27 +3113,70 @@ func (d *Daemon) workspaceDiff(ctx context.Context, raw json.RawMessage) (any, e
 	return workspaceDiffResult{Workspace: d.workspaceLabel(w), Branch: w.Branch, Base: w.BaseRef, Changes: c}, nil
 }
 
+type workspaceMergeParams struct {
+	Workspace string `json:"workspace"`
+	Cleanup   bool   `json:"cleanup,omitempty"`
+}
+
+type workspaceMergeResult struct {
+	Merged       string   `json:"merged"`
+	Into         string   `json:"into,omitempty"`
+	Repos        []string `json:"repos,omitempty"`
+	Cleaned      bool     `json:"cleaned,omitempty"`
+	CleanupError string   `json:"cleanupError,omitempty"`
+	Left         string   `json:"left,omitempty"`
+}
+
 // workspaceMerge 把 worktree 的分支合进项目目录；要求两边已跟踪的文件都没有未提交的改动、
-// 分支有新提交、项目目录正好在基准分支上。
+// 分支有新提交、项目目录正好在基准分支上。传 cleanup=true 时在合入后以非强制方式清理
+// worktree 与已合入分支，清理受阻（运行中终端、未跟踪文件、未合入保护）只跳过并回报原因，绝不回滚合入。
 func (d *Daemon) workspaceMerge(ctx context.Context, raw json.RawMessage) (any, error) {
-	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p workspaceSel) (any, error) {
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p workspaceMergeParams) (any, error) {
 		return d.workspaceMergeRun(ctx, p)
 	})
 }
 
-func (d *Daemon) workspaceMergeRun(ctx context.Context, p workspaceSel) (any, error) {
-	w, proj, err := d.worktreeOf(p.Workspace)
+func (d *Daemon) workspaceMergeRun(ctx context.Context, p workspaceMergeParams) (any, error) {
+	res, wsID, err := d.mergeWorktreeLocked(ctx, p.Workspace)
 	if err != nil {
 		return nil, err
 	}
+	if !p.Cleanup {
+		return res, nil
+	}
+	if err := d.rejectReadOnlyPeer(ctx, "workspace.rm"); err != nil {
+		res.CleanupError = rpcErrorMessage(err)
+		return res, nil
+	}
+	rmOut, rmErr := d.workspaceRmRun(ctx, workspaceRmParams{
+		Workspace:    wsID,
+		Force:        false,
+		DeleteBranch: true,
+	})
+	if rmErr != nil {
+		res.CleanupError = rpcErrorMessage(rmErr)
+		return res, nil
+	}
+	res.Cleaned = true
+	if left, _ := rmOut["left"].(string); left != "" {
+		res.Left = left
+	}
+	return res, nil
+}
+
+func (d *Daemon) mergeWorktreeLocked(ctx context.Context, sel string) (workspaceMergeResult, string, error) {
+	w, proj, err := d.worktreeOf(sel)
+	if err != nil {
+		return workspaceMergeResult{}, "", err
+	}
 	state, release, err := d.lockProjectWrite(ctx, proj.ID, nil, false)
 	if err != nil {
-		return nil, err
+		return workspaceMergeResult{}, "", err
 	}
 	defer release()
 	w, err = state.workspace(w.ID)
 	if err != nil {
-		return nil, err
+		return workspaceMergeResult{}, "", err
 	}
 	proj = state.project
 	if len(w.Repos) > 0 {
@@ -3141,32 +3184,32 @@ func (d *Daemon) workspaceMergeRun(ctx context.Context, p workspaceSel) (any, er
 		if err == nil {
 			d.markOwnedScheduleRunReadByWorkspace(w.ID)
 		}
-		return res, err
+		return res, w.ID, err
 	}
 	c, err := gitx.DiffSummary(ctx, w.Path, w.BaseRef)
 	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
+		return workspaceMergeResult{}, "", rpc.Errorf(rpc.CodeConflict, "%v", err)
 	}
 	if c.Dirty {
-		return nil, rpc.Errorf(rpc.CodeConflict, "worktree %s has uncommitted changes; commit them first", w.Name)
+		return workspaceMergeResult{}, "", rpc.Errorf(rpc.CodeConflict, "worktree %s has uncommitted changes; commit them first", w.Name)
 	}
 	if c.Commits == 0 {
 		msg := fmt.Sprintf("nothing to merge: %s has no commits since %s", w.Branch, w.BaseRef)
 		if c.Untracked > 0 {
 			msg += fmt.Sprintf(" (%d untracked files are not committed)", c.Untracked)
 		}
-		return nil, rpc.Errorf(rpc.CodeConflict, "%s", msg)
+		return workspaceMergeResult{}, "", rpc.Errorf(rpc.CodeConflict, "%s", msg)
 	}
 	if cur, ok := gitx.HeadMatchesRef(ctx, proj.Path, w.BaseRef); !ok {
-		return nil, rpc.Errorf(rpc.CodeConflict, "project directory is on branch %s, not %s; switch it before merging", cur, w.BaseRef)
+		return workspaceMergeResult{}, "", rpc.Errorf(rpc.CodeConflict, "project directory is on branch %s, not %s; switch it before merging", cur, w.BaseRef)
 	}
 	// 未跟踪文件和合入的文件撞名时 git 会拒绝合并，由下面的还原兜底
 	if out, err := gitx.DirtyTracked(ctx, proj.Path); err != nil || out != "" {
-		return nil, rpc.Errorf(rpc.CodeConflict, "project directory has uncommitted changes; commit or stash them first")
+		return workspaceMergeResult{}, "", rpc.Errorf(rpc.CodeConflict, "project directory has uncommitted changes; commit or stash them first")
 	}
 	if err := gitx.Merge(ctx, proj.Path, w.Branch); err != nil {
-		return nil, rpc.Errorf(rpc.CodeConflict, "merge failed and was rolled back: %v", err)
+		return workspaceMergeResult{}, "", rpc.Errorf(rpc.CodeConflict, "merge failed and was rolled back: %v", err)
 	}
 	d.markOwnedScheduleRunReadByWorkspace(w.ID)
-	return map[string]string{"merged": w.Branch, "into": w.BaseRef}, nil
+	return workspaceMergeResult{Merged: w.Branch, Into: w.BaseRef}, w.ID, nil
 }

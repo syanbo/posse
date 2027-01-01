@@ -1524,6 +1524,10 @@
   "@branchLocal": {
     "description": "Group header for local branches in the branches popup and the branch list of the Git Log panel."
   },
+  "branchMergeAndClean": "Merge & Clean Up",
+  "@branchMergeAndClean": {
+    "description": "Secondary button in the merge-workspace confirmation dialog: merge the branch and remove the worktree and branch if idle and clean."
+  },
   "branchMergeConflicts": "Merge Would Cause Conflicts",
   "@branchMergeConflicts": {
     "description": "Title of the confirmation in a worktree workspace when merging the base branch into it would cause conflicts."
@@ -1604,6 +1608,27 @@
       }
     }
   },
+  "branchMergedAndCleaned": "Merged into {base} and cleaned up worktree",
+  "@branchMergedAndCleaned": {
+    "description": "Notification after a worktree workspace was merged into its base branch and cleaned up.",
+    "placeholders": {
+      "base": {
+        "type": "String"
+      }
+    }
+  },
+  "branchMergedAndCleanedLeft": "Merged and removed worktree and branch {branch}; non-empty directory kept at {dir}",
+  "@branchMergedAndCleanedLeft": {
+    "description": "Notification after a multi-repository worktree workspace was merged and cleaned up, leaving extra non-repo files in the directory.",
+    "placeholders": {
+      "branch": {
+        "type": "String"
+      },
+      "dir": {
+        "type": "String"
+      }
+    }
+  },
   "branchMergedBody": "The worktree and branch {branch} still exist. Delete them if you no longer need them.",
   "@branchMergedBody": {
     "description": "Body of the dialog after a worktree workspace was merged into the project directory; the button deletes the workspace.",
@@ -1625,9 +1650,30 @@
       }
     }
   },
+  "branchMergedCleanupSkipped": "The worktree and branch {branch} were kept: {reason}. You can still force-delete them below.",
+  "@branchMergedCleanupSkipped": {
+    "description": "Body of the dialog after a worktree merge succeeded but automatic safe cleanup was skipped.",
+    "placeholders": {
+      "branch": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
   "branchMergedRepos": "Merged into {repos}",
   "@branchMergedRepos": {
     "description": "Title after a multi-repository workspace was merged; repos lists the repositories that got the merge.",
+    "placeholders": {
+      "repos": {
+        "type": "String"
+      }
+    }
+  },
+  "branchMergedReposAndCleaned": "Merged into {repos} and cleaned up worktree",
+  "@branchMergedReposAndCleaned": {
+    "description": "Notification after a multi-repository worktree workspace was merged and cleaned up.",
     "placeholders": {
       "repos": {
         "type": "String"

@@ -372,7 +372,7 @@ func (d *Daemon) targetDirDirtyTracked(ctx context.Context, dir string) (bool, e
 // mergeRepos 把各仓库的分支合回各自的基准分支：合进检出了基准分支的那个 worktree
 // （一般是项目里的仓库；从多仓库 worktree 派出去的 worker，基准是派发方的分支，合进派发方的 worktree）。
 // 先查完所有仓库再动手：有一个不能合（没提交的改动、没有哪里检出了基准分支）就一个都不合；没有新提交的仓库跳过。
-func (d *Daemon) mergeRepos(ctx context.Context, w store.Workspace) (map[string]any, error) {
+func (d *Daemon) mergeRepos(ctx context.Context, w store.Workspace) (workspaceMergeResult, error) {
 	type target struct {
 		repo store.WorkspaceRepo
 		dir  string
@@ -419,23 +419,23 @@ func (d *Daemon) mergeRepos(ctx context.Context, w store.Workspace) (map[string]
 		todo = append(todo, target{r, dir})
 	}
 	if len(problems) > 0 {
-		return nil, rpc.Errorf(rpc.CodeConflict, "nothing merged:\n%v", strings.Join(problems, "\n"))
+		return workspaceMergeResult{}, rpc.Errorf(rpc.CodeConflict, "nothing merged:\n%v", strings.Join(problems, "\n"))
 	}
 	if len(todo) == 0 {
 		if untracked > 0 {
-			return nil, rpc.Errorf(rpc.CodeConflict, "nothing to merge: %s has no commits in any repository (%d untracked files are not committed)", w.Branch, untracked)
+			return workspaceMergeResult{}, rpc.Errorf(rpc.CodeConflict, "nothing to merge: %s has no commits in any repository (%d untracked files are not committed)", w.Branch, untracked)
 		}
-		return nil, rpc.Errorf(rpc.CodeConflict, "nothing to merge: %s has no commits in any repository", w.Branch)
+		return workspaceMergeResult{}, rpc.Errorf(rpc.CodeConflict, "nothing to merge: %s has no commits in any repository", w.Branch)
 	}
 	var merged []string
 	for _, t := range todo {
 		if err := gitx.Merge(ctx, t.dir, w.Branch); err != nil {
 			if len(merged) > 0 {
-				return nil, rpc.Errorf(rpc.CodeConflict, "merge into %s failed and was rolled back (already merged: %s): %v", t.repo.Path, strings.Join(merged, ", "), err)
+				return workspaceMergeResult{}, rpc.Errorf(rpc.CodeConflict, "merge into %s failed and was rolled back (already merged: %s): %v", t.repo.Path, strings.Join(merged, ", "), err)
 			}
-			return nil, rpc.Errorf(rpc.CodeConflict, "merge into %s failed and was rolled back: %v", t.repo.Path, err)
+			return workspaceMergeResult{}, rpc.Errorf(rpc.CodeConflict, "merge into %s failed and was rolled back: %v", t.repo.Path, err)
 		}
 		merged = append(merged, t.repo.Path)
 	}
-	return map[string]any{"merged": w.Branch, "repos": merged}, nil
+	return workspaceMergeResult{Merged: w.Branch, Repos: merged}, nil
 }
