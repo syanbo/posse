@@ -605,9 +605,9 @@ func TestRefreshRequestSkipsSelfDropAndRefreshesWhenPopoverOpen(t *testing.T) {
 		t.Fatal("expected lastPoll after initial refreshRequest")
 	}
 
-	// 模拟刚完成活跃绘制时的未 trim 高水位（比当前真实 footprint 高 78MB），
+	// 模拟刚完成活跃绘制时的未 trim 高水位（+256MB，确保 >=1GB 时也必然跨越 mb() 的 0.1GB 展示档位），
 	// 下一次轮询读到较低的实时 selfKB 应被判定为 trim 回落而跳过，不推进 memSig 且保留高水位。
-	highSelf := a.lastPoll.selfKB + (78 << 10)
+	highSelf := a.lastPoll.selfKB + (256 << 10)
 	a.lastPoll.selfKB = highSelf
 	a.lastPoll.selfMB = mb(highSelf)
 	a.lastPoll.totalMB = mb(a.lastPoll.daemonKB + highSelf + a.lastPoll.termKB)
@@ -682,8 +682,9 @@ func TestRemoteMemoryPollUpdatesOwnerSelfKBAndSkipsHoverOnly(t *testing.T) {
 		t.Fatal("expected remoteApp.lastPoll after initial poll")
 	}
 
-	// 模拟本机旧高水位（+78MB）：浮窗关闭仅悬停远端底栏芯片时，跳过本机 selfMB 变化且不推进 memSig。
-	highSelf := remoteApp.lastPoll.selfKB + (78 << 10)
+	// 模拟本机旧高水位（+256MB，确保进程 footprint >=1GB 时仍跨越 mb() 的 0.1GB 展示档位）：
+	// 浮窗关闭仅悬停远端底栏芯片时，跳过本机 selfMB 变化且不推进 memSig。
+	highSelf := remoteApp.lastPoll.selfKB + (256 << 10)
 	remoteApp.lastPoll.selfKB = highSelf
 	remoteApp.lastPoll.selfMB = mb(highSelf)
 	remoteApp.setSelfKB(highSelf)
@@ -757,7 +758,7 @@ func TestShortOpenCloseMemoryPopoverSyncsLastPollBaselineAndLoadGen(t *testing.T
 	a.refreshRequest(a.request())
 	a.runPending()
 	realSelf := a.lastPoll.selfKB
-	highSelf := realSelf + (78 << 10)
+	highSelf := realSelf + (256 << 10)
 	a.lastPoll.selfKB = highSelf
 	a.lastPoll.selfMB = mb(highSelf)
 	a.lastPoll.totalMB = mb(a.lastPoll.daemonKB + highSelf + a.lastPoll.termKB)
