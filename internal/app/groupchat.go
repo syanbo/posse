@@ -164,15 +164,33 @@ func (a *app) closeDiscTabsForRoom(roomKey string) {
 	}
 }
 
+// activateLocalOwnerView 将窗口从远端主机视图切回本机宿主，确保本机讨论任务跳转、终端切入与内置预览生效。
+func (a *app) activateLocalOwnerView() *app {
+	owner := a.windowOwner()
+	if owner == nil {
+		owner = a
+	}
+	if owner.views != nil && (owner.views.active.Load() != owner || owner.views.target != owner) {
+		if owner.host != nil {
+			owner.host.prepareLocalReturn()
+		}
+		owner.views.activate(localHostID)
+	}
+	return owner
+}
+
 // openDiscWorkerTerminal 从群聊/机器人会话点「打开终端」时：
 // 若当前正在会话页内，直接在该会话的顶部 Tab 栏中打开并切入对应终端 Tab（不跳离当前会话）；
 // 否则退回工作区打开终端，保持跨入口兼容。
 func (a *app) openDiscWorkerTerminal(workspaceID, terminalID string) {
-	if roomKey := a.activeDiscKey(); roomKey != "" {
-		a.openDiscTabTerm(roomKey, workspaceID, terminalID)
+	owner := a.activateLocalOwnerView()
+	if roomKey := owner.activeDiscKey(); roomKey != "" {
+		owner.openDiscTabTerm(roomKey, workspaceID, terminalID)
+		owner.markDirty()
 		return
 	}
-	a.openTerminal(workspaceID, terminalID)
+	owner.openTerminal(workspaceID, terminalID)
+	owner.markDirty()
 }
 
 // --- 工作区侧栏「群聊」置顶分组 ---

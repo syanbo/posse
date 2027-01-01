@@ -354,6 +354,7 @@ func (ds *discDockState) closeLightbox() {
 	if ds == nil {
 		return
 	}
+	wasOpen := ds.lightbox.open || (ds.lightbox.openSig != nil && ds.lightbox.openSig.Peek())
 	ds.lightbox.open = false
 	ds.lightbox.source = discLightboxNone
 	ds.lightbox.itemID = ""
@@ -365,6 +366,9 @@ func (ds *discDockState) closeLightbox() {
 	ds.lightbox.fullInfo = imageInfo{}
 	ds.lightbox.fullErr = ""
 	ds.lightbox.mediaDoc = nil
+	if !wasOpen {
+		return
+	}
 	if ds.lightbox.openSig != nil {
 		ds.lightbox.openSig.Set(false)
 	}
@@ -409,7 +413,46 @@ func (ds *discDockState) toggleContextPop() bool {
 	return true
 }
 
-func (ds *discDockState) cancelTimers() {
+func (ds *discDockState) closeTermPeekNoFocus() {
+	if ds == nil {
+		return
+	}
+	wasOpen := ds.termPeekOpen || (ds.termPeekOpenSig != nil && ds.termPeekOpenSig.Peek())
+	ds.termPeekOpen = false
+	ds.termPeekLoading = false
+	ds.termPeekLines = nil
+	ds.termPeekErr = ""
+	ds.termPeekSeq++
+	if !wasOpen {
+		return
+	}
+	if ds.termPeekOpenSig != nil {
+		ds.termPeekOpenSig.Set(false)
+	}
+	ds.bumpTermPeek()
+}
+
+func (ds *discDockState) closeTransientOverlays() {
+	if ds == nil {
+		return
+	}
+	ds.closeContextPop()
+	ds.closeTermPeekNoFocus()
+	ds.closeLightbox()
+}
+
+func (ds *discDockState) hasTransientOverlaysOpen() bool {
+	if ds == nil {
+		return false
+	}
+	return ds.ctxOpen || ds.termPeekOpen || ds.lightbox.open ||
+		(ds.ctxOpenSig != nil && ds.ctxOpenSig.Peek()) ||
+		(ds.termPeekOpenSig != nil && ds.termPeekOpenSig.Peek()) ||
+		(ds.lightbox.openSig != nil && ds.lightbox.openSig.Peek())
+}
+
+// stopTimersOnly 仅停表与释放位图缓存，不写任何 Signal，可在构建作用域内安全调用。
+func (ds *discDockState) stopTimersOnly() {
 	if ds == nil {
 		return
 	}
@@ -423,21 +466,19 @@ func (ds *discDockState) cancelTimers() {
 		ds.copiedStop()
 		ds.copiedStop = nil
 	}
-	ds.closeLightbox()
-	ds.closeContextPop()
-	ds.termPeekOpen = false
-	ds.termPeekLoading = false
-	ds.termPeekLines = nil
-	ds.termPeekErr = ""
-	ds.termPeekSeq++
-	if ds.termPeekOpenSig != nil {
-		ds.termPeekOpenSig.Set(false)
-	}
 	ds.queueThumbs = nil
 	ds.queueThumbPending = nil
 	ds.draftThumbs = nil
 	ds.draftThumbPending = nil
 	ds.queueBusy = nil
+}
+
+func (ds *discDockState) cancelTimers() {
+	if ds == nil {
+		return
+	}
+	ds.stopTimersOnly()
+	ds.closeTransientOverlays()
 }
 
 // --- 辅助：路径、图片判定、活跃执行、热升级降级判定
@@ -525,22 +566,70 @@ func discSelectMemberTodos(d *discDetail) []history.TodoItem {
 			return todos
 		}
 	}
+	hasIncomplete := func(todos []history.TodoItem) bool {
+		for _, it := range todos {
+			if it.Status != "completed" {
+				return true
+			}
+		}
+		return false
+	}
+	// 多成员讨论室按优先级择优，避免保活暖 worker 的已完成旧 Todo 遮蔽其他正在运行成员的活跃 Todo：
+	// 1) 有未完成 Todo 且成员有活跃执行 -> 2) 有未完成 Todo -> 3) 成员有活跃执行 -> 4) 首个非空 Todo。
+	order := make([]string, 0, len(members)+len(d.memberTodos))
+	seen := make(map[string]bool, len(members)+len(d.memberTodos))
 	for _, mem := range members {
-		if todos := d.memberTodos[mem.ID]; len(todos) > 0 {
-			return todos
+		if !seen[mem.ID] {
+			seen[mem.ID] = true
+			order = append(order, mem.ID)
 		}
 	}
-	keys := make([]string, 0, len(d.memberTodos))
+	extraKeys := make([]string, 0, len(d.memberTodos))
 	for k := range d.memberTodos {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		if todos := d.memberTodos[k]; len(todos) > 0 {
-			return todos
+		if !seen[k] {
+			extraKeys = append(extraKeys, k)
 		}
 	}
-	return nil
+	slices.Sort(extraKeys)
+	order = append(order, extraKeys...)
+
+	var tier1, tier2, tier3, tier4 []history.TodoItem
+	for _, memID := range order {
+		todos := d.memberTodos[memID]
+		if len(todos) == 0 {
+			continue
+		}
+		incomplete := hasIncomplete(todos)
+		active := d.activeExecForMember(memID, "") != nil
+		switch {
+		case incomplete && active:
+			if tier1 == nil {
+				tier1 = todos
+			}
+		case incomplete:
+			if tier2 == nil {
+				tier2 = todos
+			}
+		case active:
+			if tier3 == nil {
+				tier3 = todos
+			}
+		default:
+			if tier4 == nil {
+				tier4 = todos
+			}
+		}
+	}
+	switch {
+	case len(tier1) > 0:
+		return tier1
+	case len(tier2) > 0:
+		return tier2
+	case len(tier3) > 0:
+		return tier3
+	default:
+		return tier4
+	}
 }
 
 func (a *app) scheduleDiscTodoAutoHide(c *ui.Context, ds *discDockState, sig uint64) {
@@ -792,6 +881,7 @@ func (a *app) openDiscTaskItem(c *ui.Context, roomKey string, it chatTaskItemVie
 	}
 	if it.TerminalID != "" {
 		if w, term := owner.findTerminal(it.TerminalID); w != nil && term != nil && term.Running {
+			owner = a.activateLocalOwnerView()
 			owner.openTerminal(w.ID, term.ID)
 			owner.markDirty()
 			return
@@ -799,6 +889,7 @@ func (a *app) openDiscTaskItem(c *ui.Context, roomKey string, it chatTaskItemVie
 	}
 	if it.Kind == "worker" {
 		if tid := extractTaskIDFromTaskItem(it.ID); tid != "" {
+			owner = a.activateLocalOwnerView()
 			q := owner.discussionRequest()
 			owner.openChatTaskWith(tid, chatTaskOpenOptions{
 				LocalFS: true,
@@ -1043,9 +1134,10 @@ func (a *app) decideDiscPermission(roomKey string, ds *discDockState, permID, be
 	}()
 }
 
-// handleDiscPermKey 在挂起权限审批卡存在且输入区纯空、无 IME 组合态时，承接 ↑/↓/←/→、Enter 与 1–4 快捷审批。
+// handleDiscPermKey 在挂起权限审批卡存在且输入区纯空、无浮层遮挡、无 IME 组合态时，承接 ↑/↓/←/→、Enter 与 1–4 快捷审批。
 func (a *app) handleDiscPermKey(roomKey string, d *discDetail, ds *discDockState, key ui.Key, mods ui.Modifiers) bool {
-	if mods != 0 || d == nil || ds == nil || !d.writable() || len(d.perms) == 0 || ds.termPeekOpen {
+	if mods != 0 || d == nil || ds == nil || !d.writable() || len(d.perms) == 0 ||
+		ds.termPeekOpen || ds.lightbox.open || ds.ctxOpen {
 		return false
 	}
 	b := &a.disc
@@ -1304,111 +1396,130 @@ func (a *app) refreshDiscTermPeek(roomKey string, ds *discDockState) {
 	}()
 }
 
-func (a *app) discTermPeekOverlay(roomKey string, ds *discDockState) {
+func (a *app) discTermPeekOverlay(c *ui.Context, roomKey string, ds *discDockState) {
 	ui.Show(func() bool {
 		return ds.termPeekOpenSig != nil && ds.termPeekOpenSig.Get()
 	}, func() {
-		_, p := curPalette()
-		m := L()
 		ui.Shortcut(0, ui.KeyEscape, func() {
 			if ds.termPeekOpen {
 				a.closeDiscTermPeek(ds)
 			}
 		})
-		ui.Box().Key("disc-term-peek-backdrop").Style(
-			style.Position(style.Absolute),
-			style.Top(0),
-			style.Right(0),
-			style.Bottom(0),
-			style.Left(0),
-			style.Align(style.Center),
-			style.Justify(style.Center),
-			style.Padding(20),
-		).PassThrough(true).Children(func() {
-			panel := floatingStatic(ui.Column().Key("disc-term-peek-card").Style(
-				style.Width(style.Fill),
-				style.MaxWidth(chatTermPeekWidth),
-				style.MaxHeight(chatTermPeekMaxH),
-				style.Padding(12),
-				style.Gap(8),
-				style.Overflow(style.Clip),
-			)).Role(ui.RoleDialog).Label(m.ChatPeekTerminalTitle()).Focusable().FocusRing(false)
-			panel.AutoFocus()
-			panel.OnKey(func(ev ui.KeyEvent) bool {
-				if ev.Mods == 0 && ev.Key == ui.KeyEscape {
-					a.closeDiscTermPeek(ds)
-					return true
-				}
-				return false
-			})
-			panel.Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-					styledIcon(iconTerminal, smallIcon(), p.faint)
-					smallText(m.ChatPeekTerminalTitle(), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					ui.DynamicOn(func() bool {
-						ds.termPeekSig.Get()
-						return ds.termPeekLoading
-					}, func(loading bool) {
-						if loading {
-							hexSpinner(fsSmall, style.Palette.Accent, m.ChatPeekTerminalLoading())
-						}
-						pressable(iconButtonSized(iconRefresh, m.ChatPeekTerminalRefresh(), compactBox(), smallIcon()).Disabled(loading)).
-							Key("disc-peek-refresh").KeepFocus().OnClick(func() {
-							if !loading {
-								a.refreshDiscTermPeek(roomKey, ds)
-							}
-						})
-					})
-					pressable(compactButton(m.CardHandleInTerminal())).Key("disc-peek-switch").OnClick(func() {
-						wsID, wid := ds.termPeekWSID, ds.termPeekWorker
+		type peekChromeKey struct {
+			theme  *ui.Theme
+			locale string
+		}
+		ui.DynamicOn(func() peekChromeKey {
+			return peekChromeKey{
+				theme:  currentTheme(c),
+				locale: clockLocale(c.Locale(), c.Region().Get().HourCycle),
+			}
+		}, func(ck peekChromeKey) {
+			p := colors(ck.theme)
+			m := locales.In(ck.locale)
+			ui.Box().Key("disc-term-peek-backdrop").Style(
+				style.Position(style.Absolute),
+				style.Top(0),
+				style.Right(0),
+				style.Bottom(0),
+				style.Left(0),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Padding(20),
+			).PassThrough(true).Children(func() {
+				panel := floatingStatic(ui.Column().Key("disc-term-peek-card").Style(
+					style.Width(style.Fill),
+					style.MaxWidth(chatTermPeekWidth),
+					style.MaxHeight(chatTermPeekMaxH),
+					style.Padding(12),
+					style.Gap(8),
+					style.Overflow(style.Clip),
+				)).Role(ui.RoleDialog).Label(m.ChatPeekTerminalTitle()).Focusable().FocusRing(false)
+				panel.AutoFocus()
+				panel.OnKey(func(ev ui.KeyEvent) bool {
+					if ev.Mods == 0 && ev.Key == ui.KeyEscape {
 						a.closeDiscTermPeek(ds)
-						if wid != "" {
-							a.openDiscWorkerTerminal(wsID, wid)
-							a.markDirty()
-						}
-					})
-					pressable(iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon())).Key("disc-peek-close").OnClick(func() {
-						a.closeDiscTermPeek(ds)
-					})
+						return true
+					}
+					return false
 				})
-				hline()
-				ui.DynamicOn(func() uint64 {
-					return ds.termPeekSig.Get()
-				}, func(_ uint64) {
-					_, pal := curPalette()
-					msg := L()
-					switch {
-					case ds.termPeekLoading && len(ds.termPeekLines) == 0:
-						ui.Row().Style(style.Padding(12), style.Gap(8), style.Align(style.Center)).Children(func() {
-							hexSpinner(fsSmall, style.Palette.Accent, msg.ChatPeekTerminalLoading())
-							smallText(msg.ChatPeekTerminalLoading(), style.Palette.TextMuted)
-						})
-					case ds.termPeekErr != "":
-						smallText(ds.termPeekErr, style.Palette.Danger, style.Padding(8))
-					case len(ds.termPeekLines) == 0:
-						smallText(msg.ChatPeekTerminalEmpty(), style.Palette.TextMuted, style.Padding(8))
-					default:
-						body := strings.Join(ds.termPeekLines, "\n")
-						ui.ScrollView().Style(
-							style.Width(style.Fill),
-							style.Grow(1),
-							style.MinHeight(sz(120)),
-							style.MaxHeight(sz(290)),
-							style.Radius(rControl),
-							style.Background(pal.code),
-							style.BorderWidth(hairline),
-							style.BorderColor(pal.line),
-						).Children(func() {
-							ui.Box().Style(style.Padding(8, 12)).Children(func() {
-								ui.Text(body).Style(
-									style.Font(monoFont),
-									style.FontSize(fsSmall),
-									style.TextColor(style.Palette.Text),
-									style.LineHeight(1.45),
-								).Selectable()
+				panel.Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+						styledIcon(iconTerminal, smallIcon(), p.faint)
+						smallText(m.ChatPeekTerminalTitle(), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						ui.DynamicOn(func() bool {
+							ds.termPeekSig.Get()
+							return ds.termPeekLoading
+						}, func(loading bool) {
+							if loading {
+								hexSpinner(fsSmall, style.Palette.Accent, m.ChatPeekTerminalLoading())
+							}
+							pressable(iconButtonSized(iconRefresh, m.ChatPeekTerminalRefresh(), compactBox(), smallIcon()).Disabled(loading)).
+								Key("disc-peek-refresh").KeepFocus().OnClick(func() {
+								if !loading {
+									a.refreshDiscTermPeek(roomKey, ds)
+								}
 							})
 						})
+						pressable(compactButton(m.CardHandleInTerminal())).Key("disc-peek-switch").OnClick(func() {
+							wsID, wid := ds.termPeekWSID, ds.termPeekWorker
+							a.closeDiscTermPeek(ds)
+							if wid != "" {
+								a.openDiscWorkerTerminal(wsID, wid)
+							}
+						})
+						pressable(iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon())).Key("disc-peek-close").OnClick(func() {
+							a.closeDiscTermPeek(ds)
+						})
+					})
+					hline()
+					type peekBodyKey struct {
+						rev    uint64
+						theme  *ui.Theme
+						locale string
 					}
+					ui.DynamicOn(func() peekBodyKey {
+						return peekBodyKey{
+							rev:    ds.termPeekSig.Get(),
+							theme:  currentTheme(c),
+							locale: clockLocale(c.Locale(), c.Region().Get().HourCycle),
+						}
+					}, func(bk peekBodyKey) {
+						pal := colors(bk.theme)
+						msg := locales.In(bk.locale)
+						switch {
+						case ds.termPeekLoading && len(ds.termPeekLines) == 0:
+							ui.Row().Style(style.Padding(12), style.Gap(8), style.Align(style.Center)).Children(func() {
+								hexSpinner(fsSmall, style.Palette.Accent, msg.ChatPeekTerminalLoading())
+								smallText(msg.ChatPeekTerminalLoading(), style.Palette.TextMuted)
+							})
+						case ds.termPeekErr != "":
+							smallText(ds.termPeekErr, style.Palette.Danger, style.Padding(8))
+						case len(ds.termPeekLines) == 0:
+							smallText(msg.ChatPeekTerminalEmpty(), style.Palette.TextMuted, style.Padding(8))
+						default:
+							body := strings.Join(ds.termPeekLines, "\n")
+							ui.ScrollView().Style(
+								style.Width(style.Fill),
+								style.Grow(1),
+								style.MinHeight(sz(120)),
+								style.MaxHeight(sz(290)),
+								style.Radius(rControl),
+								style.Background(pal.code),
+								style.BorderWidth(hairline),
+								style.BorderColor(pal.line),
+							).Children(func() {
+								ui.Box().Style(style.Padding(8, 12)).Children(func() {
+									ui.Text(body).Style(
+										style.Font(monoFont),
+										style.FontSize(fsSmall),
+										style.TextColor(style.Palette.Text),
+										style.LineHeight(1.45),
+									).Selectable()
+								})
+							})
+						}
+					})
 				})
 			})
 		})
@@ -1455,6 +1566,17 @@ func (ds *discDockState) pruneDiscQueueThumbs(keepPaths map[string]struct{}) {
 	for p := range ds.queueThumbs {
 		if _, ok := keepPaths[p]; !ok {
 			delete(ds.queueThumbs, p)
+		}
+	}
+}
+
+func (ds *discDockState) pruneDiscDraftThumbs(keepPaths map[string]struct{}) {
+	if ds == nil || len(ds.draftThumbs) == 0 {
+		return
+	}
+	for p := range ds.draftThumbs {
+		if _, ok := keepPaths[p]; !ok {
+			delete(ds.draftThumbs, p)
 		}
 	}
 }
@@ -1545,7 +1667,98 @@ func (a *app) ensureDiscDraftThumb(roomKey string, ds *discDockState, absPath st
 	return nil
 }
 
-func discQueueTrayFingerprint(d *discDetail, queuedExecs []discExec, busy map[string]bool) uint64 {
+type discMergedQueueEntry struct {
+	draft      *store.DiscQueuedMessage
+	exec       *discExec
+	canPreempt bool
+}
+
+// discMergedQueueEntries 按服务端 dispatchMember 的真实调度顺序归并本地 queuedDrafts 与外部 ExecQueued：
+// 1) queuePaused == true 时，外部 ExecQueued 不受本地草稿暂停阻塞，排在已暂停的本地草稿之前；
+// 2) queuePaused == false 时，按同一时间轴稳定归并（dq.CreatedAt.UnixMilli() < discExecOrderKey(qx) 时草稿在前）；
+// 3) 仅位于全局未暂停队首（前方无更早未暂停本地草稿）且为成员首条待执行的 ExecQueued 才允许插队。
+func discMergedQueueEntries(d *discDetail) []discMergedQueueEntry {
+	if d == nil {
+		return nil
+	}
+	_, _, queuedExecs := discSortedPendingExecs(d)
+	if len(d.queuedDrafts) == 0 && len(queuedExecs) == 0 {
+		return nil
+	}
+	out := make([]discMergedQueueEntry, 0, len(d.queuedDrafts)+len(queuedExecs))
+	var earlierDraftAll bool
+	var earlierDraftByMember map[string]bool
+	recordDraft := func(dq store.DiscQueuedMessage) {
+		if d.queuePaused {
+			return
+		}
+		if dq.Target == "" {
+			earlierDraftAll = true
+			return
+		}
+		if earlierDraftByMember == nil {
+			earlierDraftByMember = map[string]bool{}
+		}
+		earlierDraftByMember[dq.Target] = true
+	}
+	execCanPreempt := func(qx discExec) bool {
+		if !d.queuePaused && (earlierDraftAll || earlierDraftByMember[qx.Member]) {
+			return false
+		}
+		if !d.isFirstPendingForMember(qx.Member, qx.ID) {
+			return false
+		}
+		prev := d.activeExecForMember(qx.Member, qx.ID)
+		return prev != nil && prev.State != "starting"
+	}
+
+	if d.queuePaused {
+		for i := range queuedExecs {
+			qx := queuedExecs[i]
+			out = append(out, discMergedQueueEntry{
+				exec:       &qx,
+				canPreempt: execCanPreempt(qx),
+			})
+		}
+		for i := range d.queuedDrafts {
+			dq := d.queuedDrafts[i]
+			out = append(out, discMergedQueueEntry{draft: &dq})
+		}
+		return out
+	}
+
+	di, ei := 0, 0
+	for di < len(d.queuedDrafts) && ei < len(queuedExecs) {
+		dq := d.queuedDrafts[di]
+		qx := queuedExecs[ei]
+		if dq.CreatedAt.UnixMilli() < discExecOrderKey(qx) {
+			recordDraft(dq)
+			out = append(out, discMergedQueueEntry{draft: &dq})
+			di++
+		} else {
+			out = append(out, discMergedQueueEntry{
+				exec:       &qx,
+				canPreempt: execCanPreempt(qx),
+			})
+			ei++
+		}
+	}
+	for ; di < len(d.queuedDrafts); di++ {
+		dq := d.queuedDrafts[di]
+		recordDraft(dq)
+		out = append(out, discMergedQueueEntry{draft: &dq})
+	}
+	for ; ei < len(queuedExecs); ei++ {
+		qx := queuedExecs[ei]
+		out = append(out, discMergedQueueEntry{
+			exec:       &qx,
+			canPreempt: execCanPreempt(qx),
+		})
+	}
+	return out
+}
+
+func discQueueTrayFingerprint(d *discDetail, entries []discMergedQueueEntry, busy map[string]bool) uint64 {
 	h := fnv.New64a()
 	write := func(s string) {
 		_, _ = h.Write([]byte(s))
@@ -1559,28 +1772,33 @@ func discQueueTrayFingerprint(d *discDetail, queuedExecs []discExec, busy map[st
 	}
 	write(d.queuePauseReason)
 	write(d.queuePauseError)
-	for _, dq := range d.queuedDrafts {
-		write(dq.ID)
-		write(dq.Body)
-		if busy[dq.ID] {
-			write("B")
-		}
-		for _, att := range dq.Attachments {
-			write(att.ID)
-			write(att.Path)
-			write(att.Name)
-		}
-	}
-	for _, x := range queuedExecs {
-		write(discQueueExecIDPrefix + x.ID)
-		write(x.Message)
-		if d.isFirstPendingForMember(x.Member, x.ID) {
-			if prev := d.activeExecForMember(x.Member, x.ID); prev != nil && prev.State != "starting" {
-				write("PRE:" + prev.ID)
+	for _, entry := range entries {
+		if entry.draft != nil {
+			dq := *entry.draft
+			write("D:" + dq.ID)
+			write(dq.Body)
+			if busy[dq.ID] {
+				write("B")
 			}
+			for _, att := range dq.Attachments {
+				write(att.ID)
+				write(att.Path)
+				write(att.Name)
+			}
+			continue
 		}
-		if busy[discQueueExecIDPrefix+x.ID] {
-			write("B")
+		if entry.exec != nil {
+			x := *entry.exec
+			write(discQueueExecIDPrefix + x.ID)
+			write(x.Message)
+			if entry.canPreempt {
+				if prev := d.activeExecForMember(x.Member, x.ID); prev != nil {
+					write("PRE:" + prev.ID)
+				}
+			}
+			if busy[discQueueExecIDPrefix+x.ID] {
+				write("B")
+			}
 		}
 	}
 	if busy["resume"] {
@@ -1616,16 +1834,15 @@ func (a *app) discQueueTray(c *ui.Context, roomKey string, ds *discDockState) {
 		if d == nil || !d.writable() {
 			return k
 		}
-		_, _, queuedExecs := discSortedPendingExecs(d)
-		total := len(d.queuedDrafts) + len(queuedExecs)
-		if total == 0 {
+		entries := discMergedQueueEntries(d)
+		if len(entries) == 0 {
 			return k
 		}
 		k.show = true
-		k.count = total
+		k.count = len(entries)
 		k.paused = d.queuePaused
 		k.waiting = len(d.perms) > 0 || d.hasLiveWaiting()
-		k.sig = discQueueTrayFingerprint(d, queuedExecs, ds.queueBusy)
+		k.sig = discQueueTrayFingerprint(d, entries, ds.queueBusy)
 		return k
 	}, func(k queueTrayKey) {
 		d := a.discDetailFor(roomKey)
@@ -1633,74 +1850,26 @@ func (a *app) discQueueTray(c *ui.Context, roomKey string, ds *discDockState) {
 			ds.pruneDiscQueueThumbs(nil)
 			return
 		}
-		_, _, queuedExecs := discSortedPendingExecs(d)
-		if len(d.queuedDrafts) == 0 && len(queuedExecs) == 0 {
+		entries := discMergedQueueEntries(d)
+		if len(entries) == 0 {
 			ds.pruneDiscQueueThumbs(nil)
 			return
 		}
 		m := locales.In(k.locale)
 		keepThumbs := map[string]struct{}{}
-		items := make([]chatQueueTrayItem, 0, len(d.queuedDrafts)+len(queuedExecs))
+		items := make([]chatQueueTrayItem, 0, len(entries))
+		execMap := make(map[string]discExec)
 
-		// 1. 持久化预发送队列项（d.queuedDrafts）：完整支持 → sendNow / ✎ recall / 🗑 remove 与大图预览删图
-		for _, dq := range d.queuedDrafts {
-			var imgAtts []store.Attachment
-			for _, att := range dq.Attachments {
-				if isDiscAttachmentImage(att.Name, att.Type) {
-					imgAtts = append(imgAtts, att)
-				}
-			}
-			thumbs := make([]chatQueueTrayThumb, len(imgAtts))
-			for ti, imgAtt := range imgAtts {
-				abs := a.resolveDiscAttachmentAbsPath(d, imgAtt.Path)
-				if abs != "" {
-					keepThumbs[abs] = struct{}{}
-				}
-				var bm *ui.Bitmap
-				if ti < chatQueueMaxVisibleThumbs && abs != "" {
-					bm = a.ensureDiscQueueThumb(roomKey, ds, abs)
-				}
-				thumbs[ti] = chatQueueTrayThumb{
-					Bitmap: bm,
-					Label:  cmp.Or(imgAtt.Name, m.ChatLightboxTitle()),
-				}
-			}
-			summary := oneLine(dq.Body)
-			muted := false
-			if summary == "" {
-				muted = true
-				if len(imgAtts) > 0 {
-					summary = m.ChatQueueImageOnlyLabel(len(imgAtts))
-				} else if len(dq.Attachments) > 0 {
-					summary = m.ChatQueueAttachmentsCount(len(dq.Attachments))
-				} else {
-					summary = dq.ID
-				}
-			}
-			items = append(items, chatQueueTrayItem{
-				ID:           dq.ID,
-				Summary:      summary,
-				SummaryMuted: muted,
-				Thumbs:       thumbs,
-				Busy:         ds.isQueueBusy(dq.ID),
-			})
-		}
-
-		// 2. 兼容既有外部飞书 / 已落库 ExecQueued 排队项：带来源轻标、隐藏 ✎ 召回钮，保留取消与队首插队能力
-		execMap := make(map[string]discExec, len(queuedExecs))
-		for _, qx := range queuedExecs {
-			itemID := discQueueExecIDPrefix + qx.ID
-			execMap[itemID] = qx
-			pm := d.msg(qx.Message)
-			var thumbs []chatQueueTrayThumb
-			var imgAtts []discAttachment
-			if pm != nil {
-				for _, att := range pm.Attachments {
+		for _, entry := range entries {
+			if entry.draft != nil {
+				dq := *entry.draft
+				var imgAtts []store.Attachment
+				for _, att := range dq.Attachments {
 					if isDiscAttachmentImage(att.Name, att.Type) {
 						imgAtts = append(imgAtts, att)
 					}
 				}
-				thumbs = make([]chatQueueTrayThumb, len(imgAtts))
+				thumbs := make([]chatQueueTrayThumb, len(imgAtts))
 				for ti, imgAtt := range imgAtts {
 					abs := a.resolveDiscAttachmentAbsPath(d, imgAtt.Path)
 					if abs != "" {
@@ -1715,51 +1884,95 @@ func (a *app) discQueueTray(c *ui.Context, roomKey string, ds *discDockState) {
 						Label:  cmp.Or(imgAtt.Name, m.ChatLightboxTitle()),
 					}
 				}
-			}
-			summary := ""
-			if pm != nil {
-				summary = oneLine(pm.Body)
-			}
-			muted := false
-			if summary == "" {
-				muted = true
-				if len(imgAtts) > 0 {
-					summary = m.ChatQueueImageOnlyLabel(len(imgAtts))
-				} else if pm != nil && len(pm.Attachments) > 0 {
-					summary = m.ChatQueueAttachmentsCount(len(pm.Attachments))
-				} else {
-					summary = qx.ID
+				summary := oneLine(dq.Body)
+				muted := false
+				if summary == "" {
+					muted = true
+					if len(imgAtts) > 0 {
+						summary = m.ChatQueueImageOnlyLabel(len(imgAtts))
+					} else if len(dq.Attachments) > 0 {
+						summary = m.ChatQueueAttachmentsCount(len(dq.Attachments))
+					} else {
+						summary = dq.ID
+					}
 				}
+				items = append(items, chatQueueTrayItem{
+					ID:           dq.ID,
+					Summary:      summary,
+					SummaryMuted: muted,
+					Thumbs:       thumbs,
+					Busy:         ds.isQueueBusy(dq.ID),
+				})
+				continue
 			}
-			sourceTag := ""
-			if d.info.Lark {
-				switch d.info.LarkChatType {
-				case "task":
-					sourceTag = m.BotsLarkTaskBadge()
-				case "group":
-					sourceTag = m.DiscLarkSource()
-				default:
-					sourceTag = m.DiscPermSourceFeishu()
+			if entry.exec != nil {
+				qx := *entry.exec
+				itemID := discQueueExecIDPrefix + qx.ID
+				execMap[itemID] = qx
+				pm := d.msg(qx.Message)
+				var thumbs []chatQueueTrayThumb
+				var imgAtts []discAttachment
+				if pm != nil {
+					for _, att := range pm.Attachments {
+						if isDiscAttachmentImage(att.Name, att.Type) {
+							imgAtts = append(imgAtts, att)
+						}
+					}
+					thumbs = make([]chatQueueTrayThumb, len(imgAtts))
+					for ti, imgAtt := range imgAtts {
+						abs := a.resolveDiscAttachmentAbsPath(d, imgAtt.Path)
+						if abs != "" {
+							keepThumbs[abs] = struct{}{}
+						}
+						var bm *ui.Bitmap
+						if ti < chatQueueMaxVisibleThumbs && abs != "" {
+							bm = a.ensureDiscQueueThumb(roomKey, ds, abs)
+						}
+						thumbs[ti] = chatQueueTrayThumb{
+							Bitmap: bm,
+							Label:  cmp.Or(imgAtt.Name, m.ChatLightboxTitle()),
+						}
+					}
 				}
-			} else if pm != nil && pm.AuthorName != "" && pm.AuthorID != a.selfID(d) {
-				sourceTag = pm.AuthorName
-			}
-			canPreempt := false
-			if d.isFirstPendingForMember(qx.Member, qx.ID) {
-				if prev := d.activeExecForMember(qx.Member, qx.ID); prev != nil && prev.State != "starting" {
-					canPreempt = true
+				summary := ""
+				if pm != nil {
+					summary = oneLine(pm.Body)
 				}
+				muted := false
+				if summary == "" {
+					muted = true
+					if len(imgAtts) > 0 {
+						summary = m.ChatQueueImageOnlyLabel(len(imgAtts))
+					} else if pm != nil && len(pm.Attachments) > 0 {
+						summary = m.ChatQueueAttachmentsCount(len(pm.Attachments))
+					} else {
+						summary = qx.ID
+					}
+				}
+				sourceTag := ""
+				if d.info.Lark {
+					switch d.info.LarkChatType {
+					case "task":
+						sourceTag = m.BotsLarkTaskBadge()
+					case "group":
+						sourceTag = m.DiscLarkSource()
+					default:
+						sourceTag = m.DiscPermSourceFeishu()
+					}
+				} else if pm != nil && pm.AuthorName != "" && pm.AuthorID != a.selfID(d) {
+					sourceTag = pm.AuthorName
+				}
+				items = append(items, chatQueueTrayItem{
+					ID:           itemID,
+					Summary:      summary,
+					SummaryMuted: muted,
+					SourceTag:    sourceTag,
+					Thumbs:       thumbs,
+					Busy:         ds.isQueueBusy(itemID),
+					HideSendNow:  !entry.canPreempt,
+					HideEdit:     true,
+				})
 			}
-			items = append(items, chatQueueTrayItem{
-				ID:           itemID,
-				Summary:      summary,
-				SummaryMuted: muted,
-				SourceTag:    sourceTag,
-				Thumbs:       thumbs,
-				Busy:         ds.isQueueBusy(itemID),
-				HideSendNow:  !canPreempt,
-				HideEdit:     true,
-			})
 		}
 
 		ds.pruneDiscQueueThumbs(keepThumbs)
@@ -2005,6 +2218,10 @@ func (a *app) recallDiscQueueItem(roomKey string, ds *discDockState, itemID stri
 			det := owner.discDetailFor(roomKey)
 			b := &owner.disc
 			recalledText := res.Item.Body
+			ds.composerErr = ""
+			wasFocused := b.sel == roomKey
+			var finalText string
+			var limitErr string
 			b.editDraft(roomKey, func(dr *discDraft) {
 				curText := dr.text
 				if b.sel == roomKey && ds.textSig != nil {
@@ -2018,6 +2235,7 @@ func (a *app) recallDiscQueueItem(roomKey string, ds *discDockState, itemID stri
 						mergedText = curText
 					}
 				}
+				finalText = mergedText
 				dr.text = mergedText
 				if dr.quote == "" && res.Item.Quote != "" {
 					dr.quote = res.Item.Quote
@@ -2030,7 +2248,7 @@ func (a *app) recallDiscQueueItem(roomKey string, ds *discDockState, itemID stri
 						continue
 					}
 					if len(dr.atts)+len(dr.recalledAtts) >= discMaxDraftAttachments {
-						ds.composerErr = appL().DiscTooManyAttachments(discMaxDraftAttachments)
+						limitErr = appL().DiscTooManyAttachments(discMaxDraftAttachments)
 						break
 					}
 					dr.recalledAtts = append(dr.recalledAtts, discRecalledAttachment{
@@ -2058,10 +2276,22 @@ func (a *app) recallDiscQueueItem(roomKey string, ds *discDockState, itemID stri
 					setTextAreaTextAtEnd(ds.inputEl, ds.textSig, mergedText, true)
 				}
 			})
-			if b.sel == roomKey {
+			if wasFocused {
 				b.saveDraft()
+			} else {
+				// 分屏非焦点房间召回成功后主动切焦至该会话并将光标置尾，避免召回内容停在只读输入卡。
+				owner.openDiscTab(roomKey)
+				if ds.inputEl != nil && ds.inputEl.Valid() {
+					ds.inputEl.ReplaceText(0, math.MaxInt, finalText)
+					end := utf8.RuneCountInString(finalText)
+					ds.inputEl.SetTextSelection(end, end)
+					ds.inputEl.Focus()
+				}
 			}
-			ds.composerErr = ""
+			// setTextAreaTextAtEnd / ReplaceText 会同步触发 in.OnChange 清空 composerErr，因此在文本写回后再保留超限告警。
+			if limitErr != "" {
+				ds.composerErr = limitErr
+			}
 			ds.bumpComp()
 			owner.markDiscDirty()
 		})
@@ -2225,6 +2455,16 @@ func discPrimaryContextMember(d *discDetail) (*discMember, *rpc.SessionChatConte
 			return direct, &bc
 		}
 		return direct, nil
+	}
+	// 多成员讨论室优先选择当前有活跃执行且上下文已知的成员，再回退首个已知成员。
+	for i := range members {
+		if d.activeExecForMember(members[i].ID, "") == nil {
+			continue
+		}
+		if b, ok := d.memberContext[members[i].ID]; ok && b.Known {
+			bc := b
+			return &members[i], &bc
+		}
 	}
 	for i := range members {
 		if b, ok := d.memberContext[members[i].ID]; ok && b.Known {
@@ -2504,11 +2744,12 @@ func (a *app) resolveDiscLightboxImages(roomKey string, d *discDetail, ds *discD
 		if d == nil {
 			return nil, 0
 		}
-		for i, dq := range d.queuedDrafts {
-			if dq.ID != ds.lightbox.itemID {
+		entries := discMergedQueueEntries(d)
+		for i, entry := range entries {
+			if entry.draft == nil || entry.draft.ID != ds.lightbox.itemID {
 				continue
 			}
-			for _, att := range dq.Attachments {
+			for _, att := range entry.draft.Attachments {
 				if !isDiscAttachmentImage(att.Name, att.Type) {
 					continue
 				}
@@ -3001,10 +3242,16 @@ func (a *app) discDraftAndQueueLightbox(c *ui.Context, roomKey string, ds *discD
 							style.BorderColor(pal.line),
 						).Children(func() {
 							if cur.Path != "" {
+								openPath := cur.Path
 								pressable(compactButton(msg.ChatLightboxOpenInTab())).
 									Key("disc-lightbox-open-tab").OnClick(func() {
 									ds.closeLightbox()
-									_ = mygo.Shell.OpenPath(cur.Path)
+									owner := a.activateLocalOwnerView()
+									if isImagePath(openPath) || isSVG(openPath) || isVideoPath(openPath) {
+										owner.openChatFileTab("", nil, openPath, 0)
+										return
+									}
+									_ = mygo.Shell.OpenPath(openPath)
 								})
 							}
 							rmBusy := ds.lightbox.source == discLightboxQueue && ds.isQueueBusy(ds.lightbox.itemID)
@@ -3172,6 +3419,7 @@ func (a *app) applyDiscSlashItem(roomKey string, ds *discDockState, item chatSla
 }
 
 func (a *app) discSlashFloatingOverlay(c *ui.Context, anchor ui.Element, roomKey string, fallback *discDetail, ds *discDockState) {
+	ds.initLightbox()
 	hotSig := ds.slashHotSig
 	type slashKey struct {
 		active   bool
@@ -3187,6 +3435,7 @@ func (a *app) discSlashFloatingOverlay(c *ui.Context, anchor ui.Element, roomKey
 		ds.compSig.Get()
 		ctxOpen := ds.ctxOpenSig.Get()
 		peekOpen := ds.termPeekOpenSig.Get()
+		lbOpen := ds.lightbox.openSig.Get()
 		txt := ""
 		if ds.textSig != nil {
 			txt = ds.textSig.Get()
@@ -3196,7 +3445,7 @@ func (a *app) discSlashFloatingOverlay(c *ui.Context, anchor ui.Element, roomKey
 			d = fallback
 		}
 		focused := ds.inputFocused || (ds.inputEl != nil && ds.inputEl.Valid() && ds.inputEl.Focused())
-		blocked := ctxOpen || peekOpen || ds.lightbox.open || a.disc.answerQ != ""
+		blocked := ctxOpen || peekOpen || lbOpen || a.disc.answerQ != ""
 		return slashKey{
 			active:   d != nil && d.writable() && a.disc.sel == roomKey && !blocked,
 			focused:  focused,
@@ -3440,6 +3689,9 @@ func (a *app) discComposerAttachmentsSlot(c *ui.Context, roomKey string, fallbac
 		return k
 	}, func(k attKey) {
 		if k.sig == 0 {
+			if a.disc.sel == roomKey && len(a.disc.recalledAtts) == 0 && len(a.disc.atts) == 0 {
+				ds.pruneDiscDraftThumbs(nil)
+			}
 			return
 		}
 		d := a.discDetailFor(roomKey)
@@ -3452,11 +3704,13 @@ func (a *app) discComposerAttachmentsSlot(c *ui.Context, roomKey string, fallbac
 		b := &a.disc
 		recalledCount := len(b.recalledAtts)
 		items := make([]chatDraftAttachmentItem, 0, recalledCount+len(b.atts))
+		keepThumbs := make(map[string]struct{}, recalledCount+len(b.atts))
 		for _, ra := range b.recalledAtts {
 			abs := a.resolveDiscAttachmentAbsPath(d, ra.Path)
 			isImg := isDiscAttachmentImage(ra.Name, ra.Type)
 			var bm *ui.Bitmap
 			if isImg && abs != "" {
+				keepThumbs[abs] = struct{}{}
 				bm = a.ensureDiscDraftThumb(roomKey, ds, abs)
 			}
 			items = append(items, chatDraftAttachmentItem{
@@ -3471,6 +3725,7 @@ func (a *app) discComposerAttachmentsSlot(c *ui.Context, roomKey string, fallbac
 			isImg := isImagePath(p)
 			var bm *ui.Bitmap
 			if isImg {
+				keepThumbs[p] = struct{}{}
 				bm = a.ensureDiscDraftThumb(roomKey, ds, p)
 			}
 			items = append(items, chatDraftAttachmentItem{
@@ -3481,6 +3736,7 @@ func (a *app) discComposerAttachmentsSlot(c *ui.Context, roomKey string, fallbac
 				Thumb:   bm,
 			})
 		}
+		ds.pruneDiscDraftThumbs(keepThumbs)
 		if len(items) == 0 {
 			return
 		}
@@ -3576,14 +3832,38 @@ func (a *app) discEnvBarHash(d *discDetail, mem *discMember, role *store.Bot) ui
 		if aw, ok := a.disc.pendingWorker[d.key]; ok {
 			discHashStr(&h, aw.Worker)
 			discHashStr(&h, aw.WorkspaceID)
+			discHashStr(&h, aw.WorkspaceLabel)
 			discHashStr(&h, aw.Model)
 			discHashStr(&h, aw.Effort)
+		}
+		var activeExecIDs []string
+		for id, x := range d.execs {
+			if x.Member == mem.ID && store.ExecActive(x.State) {
+				activeExecIDs = append(activeExecIDs, id)
+			}
+		}
+		slices.Sort(activeExecIDs)
+		for _, id := range activeExecIDs {
+			x := d.execs[id]
+			discHashStr(&h, x.ID)
+			discHashStr(&h, x.State)
+			discHashStr(&h, x.WorkspaceID)
+			discHashStr(&h, x.WorkspaceLabel)
+			discHashStr(&h, x.Model)
+			discHashStr(&h, x.Effort)
 		}
 		agName := agent.NormalizeName(mem.Agent)
 		discHashU64(&h, uint64(a.modelCatalogRev))
 		if list, ok := a.modelCatalogs[agName]; ok {
 			discHashStr(&h, list.DefaultModel)
 			discHashU64(&h, uint64(len(list.Models)))
+			for _, mo := range list.Models {
+				discHashStr(&h, mo.ID)
+				discHashStr(&h, mo.Label)
+				for _, ef := range mo.Efforts {
+					discHashStr(&h, ef)
+				}
+			}
 		}
 	}
 	discHashBool(&h, role != nil)
@@ -3593,7 +3873,44 @@ func (a *app) discEnvBarHash(d *discDetail, mem *discMember, role *store.Bot) ui
 		discHashStr(&h, role.Permission)
 		discHashStr(&h, role.Sandbox)
 	}
-	discHashU64(&h, uint64(len(a.workspaces)))
+	if d.info.Lark {
+		effPerm, effSandbox := "", ""
+		if mem != nil {
+			effPerm, effSandbox = mem.Permission, mem.Sandbox
+		}
+		if effPerm == "" && role != nil {
+			effPerm = role.Permission
+		}
+		if effSandbox == "" && role != nil {
+			effSandbox = role.Sandbox
+		}
+		clamped := a.resolveDiscLarkPolicy(d, d.effectiveBotID(), effPerm, effSandbox)
+		discHashStr(&h, clamped.perm)
+		discHashStr(&h, clamped.sandbox)
+		discHashStr(&h, clamped.maxPerm)
+		discHashStr(&h, clamped.minSandbox)
+		discHashStr(&h, clamped.larkLabel)
+	}
+	discHashU64(&h, uint64(a.lark.revision))
 	discHashU64(&h, uint64(len(a.lark.bots)))
+	discHashU64(&h, uint64(len(a.workspaces)))
+	for i := range a.workspaces {
+		w := &a.workspaces[i]
+		discHashStr(&h, w.ID)
+		discHashStr(&h, w.ProjectID)
+		discHashStr(&h, w.Name)
+		discHashStr(&h, w.Shown)
+		discHashStr(&h, w.Label)
+		discHashStr(&h, w.Branch)
+		discHashStr(&h, w.Path)
+		discHashBool(&h, w.Missing)
+	}
+	discHashU64(&h, uint64(len(a.projects)))
+	for i := range a.projects {
+		pr := &a.projects[i]
+		discHashStr(&h, pr.ID)
+		discHashStr(&h, pr.Name)
+		discHashStr(&h, pr.Path)
+	}
 	return h
 }

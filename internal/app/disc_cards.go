@@ -481,6 +481,14 @@ func (a *app) discInspectorKeyMessages(d *discDetail, archived, compact bool) {
 
 // --- 目标 2：动态任务条、排队队列与单会话环境配置 ---
 
+// discExecOrderKey 返回排队执行的调度排序键，与常驻进程 dispatchMember 保持一致（QueueOrder 优先，回退 CreatedAt 毫秒）。
+func discExecOrderKey(x discExec) int64 {
+	if x.QueueOrder > 0 {
+		return x.QueueOrder
+	}
+	return x.CreatedAt.UnixMilli()
+}
+
 func discSortedPendingExecs(d *discDetail) (active []discExec, held []discExec, queued []discExec) {
 	for _, x := range d.execs {
 		switch x.State {
@@ -492,14 +500,8 @@ func discSortedPendingExecs(d *discDetail) (active []discExec, held []discExec, 
 			queued = append(queued, x)
 		}
 	}
-	orderKey := func(x discExec) int64 {
-		if x.QueueOrder > 0 {
-			return x.QueueOrder
-		}
-		return x.CreatedAt.UnixMilli()
-	}
 	cmpExec := func(a, b discExec) int {
-		if c := cmp.Compare(orderKey(a), orderKey(b)); c != 0 {
+		if c := cmp.Compare(discExecOrderKey(a), discExecOrderKey(b)); c != 0 {
 			return c
 		}
 		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {

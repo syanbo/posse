@@ -539,11 +539,13 @@ func (d *discDetail) activeExecForMember(memberID, excludeExecID string) *discEx
 }
 
 // isFirstPendingForMember 报告 execID 是否是该成员待执行队列里的最前一条（排除同成员更早的 queued/held/blocked）。
+// 排序键与 discSortedPendingExecs 及服务端调度一致（QueueOrder 优先，回退 CreatedAt 毫秒）。
 func (d *discDetail) isFirstPendingForMember(memberID, execID string) bool {
 	cur, ok := d.execs[execID]
 	if !ok {
 		return false
 	}
+	curKey := discExecOrderKey(cur)
 	for _, x := range d.execs {
 		if x.Member != memberID || x.ID == execID {
 			continue
@@ -551,7 +553,8 @@ func (d *discDetail) isFirstPendingForMember(memberID, execID string) bool {
 		if x.State != "queued" && x.State != "held" && x.State != "blocked" {
 			continue
 		}
-		if x.CreatedAt.Before(cur.CreatedAt) || (x.CreatedAt.Equal(cur.CreatedAt) && x.ID < cur.ID) {
+		xKey := discExecOrderKey(x)
+		if xKey < curKey || (xKey == curKey && (x.CreatedAt.Before(cur.CreatedAt) || (x.CreatedAt.Equal(cur.CreatedAt) && x.ID < cur.ID))) {
 			return false
 		}
 	}
@@ -895,6 +898,19 @@ func (a *app) applyDiscussions(p *discPoll) {
 		if b.d != nil && !live[b.d.key] {
 			b.pruneRemovedDetailState(b.d)
 		}
+		for k, ds := range b.dockStates {
+			if !live[k] {
+				ds.cancelTimers()
+				delete(b.dockStates, k)
+			}
+		}
+		for _, s := range b.list {
+			if s.Status == "archived" {
+				if ds := b.dockStates[s.Key]; ds != nil {
+					ds.cancelTimers()
+				}
+			}
+		}
 		for k := range b.pendingWorker {
 			if !live[k] {
 				delete(b.pendingWorker, k)
@@ -942,6 +958,11 @@ func (a *app) applyDiscussions(p *discPoll) {
 			b.d.memberTasks = v.MemberTasks
 			b.d.memberTodos = v.MemberTodos
 			b.d.memberContext = v.MemberContext
+			if b.d.info.Status == "archived" {
+				if ds := b.dockStates[b.d.key]; ds != nil {
+					ds.cancelTimers()
+				}
+			}
 		}
 		if b.d != nil {
 			if b.details == nil {
@@ -1154,6 +1175,11 @@ func (a *app) selectDiscussion(key string) {
 		b.details[b.d.key] = b.d
 	}
 	b.saveDraft()
+	if prevSel := b.sel; prevSel != "" && prevSel != key {
+		if prevDS := b.dockStates[prevSel]; prevDS != nil {
+			prevDS.closeTransientOverlays()
+		}
+	}
 	cached := b.details[key]
 	isArchivedKey := func(k string) bool {
 		if k == "" {
@@ -2159,6 +2185,12 @@ func (a *app) discChatPaneView(roomKey string, archived bool, discHold *dragHold
 		if archived {
 			return false
 		}
+		// 对齐 session_card.go:1208：仅当面板自身或输入区 TextArea 获焦时才转发权限快选，
+		// 避免打开 Lightbox / 浮卡或 Tab 聚焦其他按钮时按 ←/→/Enter/1–4 抢键误批权限。
+		permFocusAllowed := col.Focused() || (ds.inputEl != nil && ds.inputEl.Valid() && ds.inputEl.Focused())
+		if !permFocusAllowed {
+			return false
+		}
 		d := a.discDetailFor(roomKey)
 		return a.handleDiscPermKey(roomKey, d, ds, ev.Key, ev.Mods)
 	})
@@ -2212,11 +2244,22 @@ func (a *app) discChatPaneView(roomKey string, archived bool, discHold *dragHold
 					a.discMessagesPersistent(k.detail, func() bool { return !isCovered() }, discHold, discHoldSig)
 				})
 			})
-			a.discTermPeekOverlay(roomKey, ds)
-			a.discDraftAndQueueLightbox(c, roomKey, ds)
+			if !archived {
+				a.discTermPeekOverlay(c, roomKey, ds)
+				a.discDraftAndQueueLightbox(c, roomKey, ds)
+			}
 		})
 
 		if archived {
+			// 归档态立即停掉所有挂起定时器并清理缓存位图；浮层信号收起延后至本帧提交后，避免在构建作用域触发 WriteInOwnedScope。
+			ds.stopTimersOnly()
+			if ds.hasTransientOverlaysOpen() {
+				if c != nil {
+					c.Post(ds.cancelTimers)
+				} else {
+					ds.cancelTimers()
+				}
+			}
 			type bannerKey struct {
 				hash         uint64
 				theme        *ui.Theme
@@ -2352,7 +2395,7 @@ func (a *app) discChatPaneView(roomKey string, archived bool, discHold *dragHold
 						return
 					}
 					withMenuHold(discHold, func() {
-						a.discComposer(d)
+						a.discComposerWithHold(d, discHold, discHoldSig)
 					})
 				})
 			})
@@ -3981,6 +4024,10 @@ func (a *app) discPausedBanner(d *discDetail) {
 // discComposer 是零抖动独立圆角输入卡：引用、待发附件、环境栏、上下文表盘与发送/停止按钮全拆局部 DynamicOn 槽位，
 // 保证 disc-input TextArea 在同一房间全周期只挂载一次，状态切变、增删附件与引用切换绝不打断中文 IME 预编辑。
 func (a *app) discComposer(d0 *discDetail) {
+	a.discComposerWithHold(d0, nil, nil)
+}
+
+func (a *app) discComposerWithHold(d0 *discDetail, discHold *dragHoldState, discHoldSig *ui.Signal[uint64]) {
 	c := ui.Current()
 	b := &a.disc
 	if d0 == nil {
@@ -4152,7 +4199,14 @@ func (a *app) discComposer(d0 *discDetail) {
 			in.OnFocus(func(focused bool) {
 				if ds.inputFocused != focused {
 					ds.inputFocused = focused
-					ds.bumpComp()
+					// 组件挂载自动聚焦或卸载失焦时 OnFocus 会在构建作用域内同步触发，延后到帧尾避免 WriteInOwnedScope。
+					if a.sigs.inBuild > 0 {
+						if ctx := a.uiContext(); ctx != nil {
+							ctx.Post(ds.bumpComp)
+						}
+					} else {
+						ds.bumpComp()
+					}
 				}
 				if focused {
 					b.inputFocusedKey = roomKey
@@ -4174,7 +4228,18 @@ func (a *app) discComposer(d0 *discDetail) {
 			if b.focusInput == roomKey {
 				b.focusInput = ""
 				b.inputFocusedKey = roomKey
-				in.Focus()
+				setTextAreaTextAtEnd(in, textSig, b.text, true)
+				// 新挂载的 TextArea 在首帧提交后才把 textSig 同步进编辑缓冲；通过 Post 补置尾光标避免落在开头。
+				if targetText := b.text; targetText != "" && c != nil {
+					targetIn := in
+					c.Post(func() {
+						if targetIn != nil && targetIn.Valid() && b.sel == roomKey && !targetIn.Composing() && textSig.Peek() == targetText {
+							end := utf8.RuneCountInString(targetText)
+							targetIn.SetTextSelection(end, end)
+							targetIn.Focus()
+						}
+					})
+				}
 			} else if b.inputFocusedKey == roomKey && !ui.Current().ModalOpen() {
 				in.Focus()
 			}
@@ -4186,22 +4251,36 @@ func (a *app) discComposer(d0 *discDetail) {
 			in.OnTextKey(func(k ui.TextKey) bool {
 				txt := k.Text()
 				d := curDisc()
-				if items := a.discSlashItems(c, d, ds, txt); len(items) > 0 {
-					switch k.Key {
-					case ui.KeyUp:
-						if ds.slashHot > 0 {
-							ds.slashHot--
-						} else {
-							ds.slashHot = len(items) - 1
-						}
-						ds.setSlashHot(ds.slashHot)
+				if k.Key == ui.KeyEscape && k.Mods == 0 {
+					if ds.termPeekOpen {
+						a.closeDiscTermPeek(ds)
 						return true
-					case ui.KeyDown:
-						ds.slashHot = (ds.slashHot + 1) % len(items)
-						ds.setSlashHot(ds.slashHot)
+					}
+					if ds.ctxOpen {
+						ds.closeContextPop()
 						return true
-					case ui.KeyTab, ui.KeyEnter:
-						if k.Mods == 0 {
+					}
+					if ds.lightbox.open {
+						ds.closeLightbox()
+						return true
+					}
+				}
+				if !ds.ctxOpen && !ds.termPeekOpen && !ds.lightbox.open && k.Mods == 0 {
+					if items := a.discSlashItems(c, d, ds, txt); len(items) > 0 {
+						switch k.Key {
+						case ui.KeyUp:
+							if ds.slashHot > 0 {
+								ds.slashHot--
+							} else {
+								ds.slashHot = len(items) - 1
+							}
+							ds.setSlashHot(ds.slashHot)
+							return true
+						case ui.KeyDown:
+							ds.slashHot = (ds.slashHot + 1) % len(items)
+							ds.setSlashHot(ds.slashHot)
+							return true
+						case ui.KeyTab, ui.KeyEnter:
 							idx := min(max(ds.slashHot, 0), len(items)-1)
 							item := items[idx]
 							k.Replace(0, utf8.RuneCountInString(txt), item.Insert)
@@ -4211,11 +4290,11 @@ func (a *app) discComposer(d0 *discDetail) {
 							b.saveDraft()
 							ds.bumpComp()
 							return true
+						case ui.KeyEscape:
+							ds.slashSkipText = txt
+							ds.bumpComp()
+							return true
 						}
-					case ui.KeyEscape:
-						ds.slashSkipText = txt
-						ds.bumpComp()
-						return true
 					}
 				}
 				if strings.TrimSpace(txt) == "" && len(b.atts) == 0 && len(b.recalledAtts) == 0 && b.answerQ == "" && d != nil && len(d.perms) > 0 {
@@ -4224,10 +4303,6 @@ func (a *app) discComposer(d0 *discDetail) {
 					}
 				}
 				if k.Key == ui.KeyEscape && k.Mods == 0 {
-					if ds.termPeekOpen {
-						a.closeDiscTermPeek(ds)
-						return true
-					}
 					if strings.TrimSpace(txt) == "" && a.discActiveExec(d) != nil {
 						a.stopDiscActiveExec(roomKey, d, ds)
 						return true
@@ -4235,6 +4310,9 @@ func (a *app) discComposer(d0 *discDetail) {
 					return false
 				}
 				if k.Key == ui.KeyEnter && k.Mods == 0 {
+					if ds.termPeekOpen || ds.ctxOpen || ds.lightbox.open {
+						return false
+					}
 					question := a.sanitizeDiscComposerDraft(d)
 					hasPayload := question == nil && (len(b.atts) > 0 || len(b.recalledAtts) > 0)
 					// OnTextKey 在 IME 组合选词时不触发，中文选词按回车不会误发；Shift+Enter 放行换行。
@@ -4280,27 +4358,42 @@ func (a *app) discComposer(d0 *discDetail) {
 						theme     *ui.Theme
 						locale    string
 					}
+					var lastLeftEnv leftEnvKey
+					var hasLeftEnv bool
 					ui.DynamicOn(func() leftEnvKey {
 						a.sigs.track()
 						a.sigs.discSig().Get()
 						ds.compSig.Get()
+						if discHoldSig != nil {
+							discHoldSig.Get()
+						}
+						th := currentTheme(c)
+						if hasLeftEnv && discHold != nil && discHold.active() && lastLeftEnv.theme == th {
+							return lastLeftEnv
+						}
 						d := curDisc()
 						if d == nil {
-							return leftEnvKey{theme: currentTheme(c), locale: c.Locale()}
+							lastLeftEnv = leftEnvKey{theme: th, locale: c.Locale()}
+							hasLeftEnv = true
+							return lastLeftEnv
 						}
 						if a.sanitizeDiscComposerDraft(d) != nil {
-							return leftEnvKey{answering: true, theme: currentTheme(c), locale: c.Locale()}
+							lastLeftEnv = leftEnvKey{answering: true, theme: th, locale: c.Locale()}
+							hasLeftEnv = true
+							return lastLeftEnv
 						}
 						directBot := singleDirectBotMember(d, activeMembers(d))
 						var role *store.Bot
 						if directBot != nil && d.info.BotID != "" {
 							role = a.findGlobalRole(d.info.BotID)
 						}
-						return leftEnvKey{
+						lastLeftEnv = leftEnvKey{
 							envHash: a.discEnvBarHash(d, directBot, role),
-							theme:   currentTheme(c),
+							theme:   th,
 							locale:  c.Locale(),
 						}
+						hasLeftEnv = true
+						return lastLeftEnv
 					}, func(k leftEnvKey) {
 						if k.answering {
 							return
@@ -4310,15 +4403,17 @@ func (a *app) discComposer(d0 *discDetail) {
 							return
 						}
 						m := locales.In(k.locale)
-						pressable(iconButtonSized(iconPaperclip, m.DiscAttach(), compactBox(), smallIcon())).Key("disc-attach-btn").KeepFocus().OnClick(func() {
-							a.pickAttachments(m)
+						withMenuHold(discHold, func() {
+							pressable(iconButtonSized(iconPaperclip, m.DiscAttach(), compactBox(), smallIcon())).Key("disc-attach-btn").KeepFocus().OnClick(func() {
+								a.pickAttachments(m)
+							})
+							directBot := singleDirectBotMember(d, activeMembers(d))
+							if directBot != nil && d.info.BotID != "" {
+								role := a.findGlobalRole(d.info.BotID)
+								a.discBotEnvBar(d, directBot, role)
+								a.discBotPendingHint(d, directBot)
+							}
 						})
-						directBot := singleDirectBotMember(d, activeMembers(d))
-						if directBot != nil && d.info.BotID != "" {
-							role := a.findGlobalRole(d.info.BotID)
-							a.discBotEnvBar(d, directBot, role)
-							a.discBotPendingHint(d, directBot)
-						}
 					})
 					a.discContextControl(c, roomKey, d0, ds)
 				})
@@ -4498,37 +4593,76 @@ func (a *app) discComposer(d0 *discDetail) {
 }
 
 // discComposerInactive 渲染分屏中非焦点会话格的只读输入区：仅展示该会话自己保存在 drafts[d.key] 中的草稿，
-// 点击任意区域将焦点切到该会话，彻底隔离双会话输入态。
-func (a *app) discComposerInactive(d *discDetail) {
-	m := L()
-	dr := a.disc.drafts[d.key]
-	directBot := singleDirectBotMember(d, activeMembers(d))
+// 点击任意区域将焦点切到该会话，彻底隔离双会话输入态；内部通过局部 DynamicOn 实时刷新后台发送清理与召回变化。
+func (a *app) discComposerInactive(d0 *discDetail) {
+	if d0 == nil {
+		return
+	}
+	c := ui.Current()
+	roomKey := d0.key
+	ds := a.discDockFor(roomKey)
+	type inactiveKey struct {
+		text     string
+		attCount int
+		botName  string
+		theme    *ui.Theme
+		locale   string
+	}
 	chatCenteredColumn(a.transcriptWidth(), func() {
-		card := ui.Column().Key("disc-composer-inactive-"+d.key).Style(style.Width(style.Fill), style.Padding(8, 12, 6, 12), style.Gap(6)).Role(ui.RoleButton)
+		card := ui.Column().Key("disc-composer-inactive-"+roomKey).Style(style.Width(style.Fill), style.Padding(8, 12, 6, 12), style.Gap(6)).Role(ui.RoleButton)
 		chatComposerCardSurface(card)
 		card.Children(func() {
-			preview, fg := dr.text, style.Palette.Text
-			if strings.TrimSpace(preview) == "" {
-				if directBot != nil {
-					preview = m.DiscPlaceholderTo(directBot.Name)
-				} else {
-					preview = m.DiscPlaceholder()
+			ui.DynamicOn(func() inactiveKey {
+				a.sigs.discSig().Get()
+				ds.compSig.Get()
+				d := a.discDetailFor(roomKey)
+				if d == nil {
+					d = d0
 				}
-				fg = style.Palette.TextMuted
-			}
-			ui.Box().Style(style.MinHeight(sz(28))).Children(func() {
-				bodyText(preview, style.TextColor(fg), style.MaxLines(3))
-			})
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Spacer()
-				chatCircleActionButtons(chatCircleActionButtonsConfig{
-					KeyPrefix: "disc-inactive",
-					CanWrite:  false,
-					HasInput:  false,
+				dr := a.disc.drafts[roomKey]
+				botName := ""
+				if directBot := singleDirectBotMember(d, activeMembers(d)); directBot != nil {
+					botName = directBot.Name
+				}
+				return inactiveKey{
+					text:     dr.text,
+					attCount: len(dr.atts) + len(dr.recalledAtts),
+					botName:  botName,
+					theme:    currentTheme(c),
+					locale:   c.Locale(),
+				}
+			}, func(k inactiveKey) {
+				m := locales.In(k.locale)
+				preview, fg := k.text, style.Palette.Text
+				if strings.TrimSpace(preview) == "" {
+					if k.attCount > 0 {
+						preview = m.ChatQueueAttachmentsCount(k.attCount)
+					} else if k.botName != "" {
+						preview = m.DiscPlaceholderTo(k.botName)
+					} else {
+						preview = m.DiscPlaceholder()
+					}
+					fg = style.Palette.TextMuted
+				}
+				ui.Box().Style(style.MinHeight(sz(28))).Children(func() {
+					bodyText(preview, style.TextColor(fg), style.MaxLines(3))
+				})
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					if strings.TrimSpace(k.text) != "" && k.attCount > 0 {
+						mutedText(m.ChatQueueAttachmentsCount(k.attCount), style.SingleLine(true))
+					}
+					ui.Spacer()
+					chatCircleActionButtons(chatCircleActionButtonsConfig{
+						KeyPrefix: "disc-inactive",
+						CanWrite:  false,
+						HasInput:  false,
+						Theme:     k.theme,
+						Msg:       &m,
+					})
 				})
 			})
 		})
-		card.OnClick(func() { a.openDiscTab(d.key); a.markDirty() })
+		card.OnClick(func() { a.openDiscTab(roomKey); a.markDirty() })
 	})
 }
 

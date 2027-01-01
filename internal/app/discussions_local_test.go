@@ -252,6 +252,10 @@ func TestDiscussionLocalNewPhase3RPCsIgnoreRemoteViewer(t *testing.T) {
 		"task.show",
 		"terminal.read",
 	}
+	reportPath := filepath.Join(t.TempDir(), "remote-return-report.md")
+	if err := os.WriteFile(reportPath, []byte("# 远端切回子任务报告\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	handlers := map[string]rpc.Handler{}
 	for _, method := range methods {
 		m := method
@@ -260,7 +264,7 @@ func TestDiscussionLocalNewPhase3RPCsIgnoreRemoteViewer(t *testing.T) {
 			case "session.chat.context":
 				return rpc.SessionChatContextResult{Known: true, TotalTokens: 12000, MaxTokens: 200000}, nil
 			case "task.show":
-				return map[string]any{"id": "k_11223344", "status": "done"}, nil
+				return map[string]any{"id": "k_11223344", "workspaceId": "w_local", "status": "done", "report": reportPath}, nil
 			case "terminal.read":
 				return map[string]any{"lines": []string{"ok"}}, nil
 			case "discussion.queue.recall":
@@ -270,7 +274,15 @@ func TestDiscussionLocalNewPhase3RPCsIgnoreRemoteViewer(t *testing.T) {
 			}
 		}
 	}
-	_, a, b, local, remote := localDiscussionFixture(t, handlers)
+	v, a, b, local, remote := localDiscussionFixture(t, handlers)
+	a.workspaces = []workspace{{
+		ID:        "w_local",
+		ProjectID: "p_local",
+		Name:      "main",
+		Path:      t.TempDir(),
+		Terminals: []terminalInfo{{ID: "t_sub_live", WorkspaceID: "w_local", Agent: "codex", Running: true}},
+	}}
+	a.indexWorkspaces()
 	a.disc.sel = "room"
 	a.disc.d = &discDetail{
 		key:  "room",
@@ -318,11 +330,43 @@ func TestDiscussionLocalNewPhase3RPCsIgnoreRemoteViewer(t *testing.T) {
 	b.fetchDiscContextBreakdown("room", "mb1", "", ds, false)
 	waitDraftUpdate(t, a, func() bool { _, ok := local.find("session.chat.context"); return ok })
 
-	b.openDiscTaskItem(nil, "room", chatTaskItemView{ID: "worker:k_11223344", Kind: "worker", Status: "completed"})
-	waitDraftUpdate(t, a, func() bool { _, ok := local.find("task.show"); return ok })
-
-	b.openDiscTermPeek("room", "w1", "t_local", ds)
+	b.openDiscTermPeek("room", "w_local", "t_local", ds)
 	waitDraftUpdate(t, a, func() bool { _, ok := local.find("terminal.read"); return ok })
+
+	// 普通剪贴板分支（非终端、非 worker）不应切离远端主机视图
+	b.openDiscTaskItem(nil, "room", chatTaskItemView{ID: "bash:cmd_1", Kind: "bash", Command: "echo hi"})
+	if a.displayed() != b {
+		t.Fatalf("clipboard fallback unexpectedly switched host view away from remote")
+	}
+
+	// P1-1：远端主机视图下点击已结束 worker 任务，必须先切回本机视图（a.displayed() == a），
+	// 使 q.update（r.current()）与 openPreviewFile 真正生效并打开目标报告预览 Tab。
+	b.openDiscTaskItem(nil, "room", chatTaskItemView{ID: "worker:k_11223344", Kind: "worker", Status: "completed"})
+	if a.displayed() != a {
+		t.Fatalf("clicking ended worker from remote did not switch back to local host view")
+	}
+	waitDraftUpdate(t, a, func() bool {
+		_, ok := local.find("task.show")
+		return ok && a.selected == previewBoardID && a.preview != nil && a.preview.cur != nil && a.preview.cur.path == filepath.Clean(reportPath)
+	})
+
+	// P1-1：远端主机视图下点击存活外派子 worker 终端，必须切回本机视图并跳转到本机工作区终端
+	v.activate("remote")
+	if a.displayed() != b {
+		t.Fatal("failed to reactivate remote view")
+	}
+	b.openDiscTaskItem(nil, "room", chatTaskItemView{ID: "worker:k_live", Kind: "worker", Status: "running", TerminalID: "t_sub_live"})
+	if a.displayed() != a || a.selected != "w_local" {
+		t.Fatalf("clicking live worker from remote did not return local & open workspace: displayedLocal=%v selected=%q", a.displayed() == a, a.selected)
+	}
+
+	// P1-1：远端主机视图下调用 openDiscWorkerTerminal（终端速览「在终端中处理」入口）同样切回本机视图
+	v.activate("remote")
+	a.selected = ""
+	b.openDiscWorkerTerminal("w_local", "t_sub_live")
+	if a.displayed() != a || a.selected != "w_local" {
+		t.Fatalf("openDiscWorkerTerminal from remote did not return local & open workspace: displayedLocal=%v selected=%q", a.displayed() == a, a.selected)
+	}
 
 	// 核对远端 daemon 未收到任何讨论/队列/上下文/任务/终端速览调用
 	assertNoRemoteDiscussion(t, remote, "")

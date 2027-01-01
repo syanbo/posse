@@ -17,10 +17,12 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
+	"posse/internal/cheatsheet"
 	"posse/internal/history"
 	"posse/internal/lark"
 	"posse/internal/rpc"
 	"posse/internal/store"
+	"posse/locales"
 )
 
 func makeTinyTestPNG(t *testing.T, col color.RGBA) []byte {
@@ -985,5 +987,787 @@ func TestChatStepGroupTaskLinkSigSequentialHash(t *testing.T) {
 	}
 	if !strings.HasPrefix("k_1234abcd", "k_") {
 		t.Fatal("unreachable")
+	}
+}
+
+// TestDiscussionPermKeyGatingLightboxContextAndFocus 回归覆盖 P1-2：
+// 1. 打开排队图片 Lightbox 时按 ←/→ 正常翻图且按 ←/→/Enter/1–4 绝不误批挂起权限；
+// 2. 打开上下文浮卡或终端速览浮层时按 1–4/Enter/↑/↓ 绝不误批权限；
+// 3. 焦点落在非输入区按钮（非 col / 非 disc-input）时按 1–4/Enter 绝不误批权限；
+// 4. 回到空 disc-input 且无浮层时按 1 正常批准权限。
+func TestDiscussionPermKeyGatingLightboxContextAndFocus(t *testing.T) {
+	var mu sync.Mutex
+	var decidedCalls []map[string]any
+	a, tt, f, room, dir := setupPhase3BotFixture(t, map[string]rpc.Handler{
+		"discussion.permission.decide": func(_ context.Context, raw json.RawMessage) (any, error) {
+			var p map[string]any
+			_ = json.Unmarshal(raw, &p)
+			mu.Lock()
+			decidedCalls = append(decidedCalls, p)
+			mu.Unlock()
+			return rpc.PermissionDecideResult{Decided: true}, nil
+		},
+		"session.chat.context": func(_ context.Context, _ json.RawMessage) (any, error) {
+			pct := 30
+			return rpc.SessionChatContextResult{Known: true, TotalTokens: 60000, MaxTokens: 200000, Percent: &pct}, nil
+		},
+		"terminal.read": func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"lines": []string{"ready"}}, nil
+		},
+	})
+
+	imgRel1 := filepath.Join(store.AttachmentDir("d_local_1"), "a_lb1", "lb1.png")
+	imgRel2 := filepath.Join(store.AttachmentDir("d_local_1"), "a_lb2", "lb2.png")
+	for _, rel := range []string{imgRel1, imgRel2} {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, makeTinyTestPNG(t, color.RGBA{R: 120, G: 80, B: 200, A: 255}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pct := 30
+	a.disc.d.perms = []discPerm{{
+		ID:                 "perm_gate_1",
+		ExecID:             "x_run",
+		Worker:             "t_bot_1",
+		Member:             "mb_dev",
+		Agent:              "claude",
+		Tool:               "Bash",
+		Summary:            "rm -rf /tmp/x",
+		AllowRoundEligible: true,
+		CreatedAt:          time.Now(),
+	}}
+	a.disc.d.queuedDrafts = []store.DiscQueuedMessage{{
+		ID:         "dq_lb",
+		Discussion: room,
+		Body:       "带双图排队项",
+		State:      store.DiscQueueStateQueued,
+		Attachments: []store.Attachment{
+			{ID: "a_lb1", Name: "lb1.png", Path: imgRel1, Type: "image/png", Size: 64},
+			{ID: "a_lb2", Name: "lb2.png", Path: imgRel2, Type: "image/png", Size: 64},
+		},
+	}}
+	a.disc.d.memberContext = map[string]rpc.SessionChatContextBrief{
+		"mb_dev": {Known: true, Used: 60000, Window: 200000, Percent: &pct, Agent: "claude"},
+	}
+	a.markDiscDirty()
+	settle(tt)
+
+	ds := a.discDockFor(room)
+	countDecided := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(decidedCalls)
+	}
+
+	// 1. 打开 Lightbox：←/→ 必须驱动图片翻页，1–4 / Enter 绝不能触发权限审批
+	if err := tt.Click("lb1.png"); err != nil {
+		t.Fatalf("open queue lightbox: %v", err)
+	}
+	settle(tt)
+	if !ds.lightbox.open || ds.lightbox.index != 0 {
+		t.Fatalf("expected lightbox open at 0, got open=%v idx=%d", ds.lightbox.open, ds.lightbox.index)
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if ds.lightbox.index != 1 {
+		t.Fatalf("KeyRight in lightbox was hijacked, index=%d want 1", ds.lightbox.index)
+	}
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if ds.lightbox.index != 0 {
+		t.Fatalf("KeyLeft in lightbox was hijacked, index=%d want 0", ds.lightbox.index)
+	}
+	for _, k := range []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4} {
+		tt.Key(0, k)
+		tt.Frame()
+	}
+	// 直接验证 Lightbox 打开态下 Enter / 方向键 / 1–4 均被 handleDiscPermKey 拒绝对话审批
+	for _, k := range []ui.Key{ui.KeyEnter, ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown, ui.Key1} {
+		if a.handleDiscPermKey(room, a.disc.d, ds, k, 0) {
+			t.Fatalf("handleDiscPermKey unexpectedly consumed key %v while lightbox open", k)
+		}
+	}
+	// 若焦点仍在 Lightbox 内按 Enter，也不得误批权限
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	if countDecided() != 0 {
+		t.Fatalf("keys inside lightbox triggered permission decide: %+v", decidedCalls)
+	}
+	ds.closeLightbox()
+	if a.selected != discTabKey(room) {
+		a.openDiscTab(room)
+	}
+	settle(tt)
+
+	// 2. 打开上下文构成浮卡：1–4 / Enter 不得误批权限
+	if err := tt.Click("60K"); err != nil {
+		t.Fatalf("open context popover: %v", err)
+	}
+	settle(tt)
+	if !ds.ctxOpen {
+		t.Fatal("expected context popover open")
+	}
+	for _, k := range []ui.Key{ui.Key1, ui.KeyEnter, ui.KeyDown} {
+		tt.Key(0, k)
+		tt.Frame()
+	}
+	settle(tt)
+	if countDecided() != 0 {
+		t.Fatalf("keys while context popover open triggered permission decide: %+v", decidedCalls)
+	}
+	ds.closeContextPop()
+	settle(tt)
+
+	// 3. 打开终端速览浮层：1–4 / Enter 不得误批权限
+	a.openDiscTermPeek(room, "w1", "t_bot_1", ds)
+	settle(tt)
+	for _, k := range []ui.Key{ui.Key1, ui.KeyEnter} {
+		tt.Key(0, k)
+		tt.Frame()
+	}
+	settle(tt)
+	if countDecided() != 0 {
+		t.Fatalf("keys while termPeek open triggered permission decide: %+v", decidedCalls)
+	}
+	a.closeDiscTermPeek(ds)
+	settle(tt)
+
+	// 4. 焦点位于面板内可聚焦的子按钮（如 execCard 内的「打开终端」ui.Button，非 col 自身且非 disc-input）时，
+	// 冒泡到 col.OnKey 的 1–4 / 方向键绝不得触发快捷审批（验证 permFocusAllowed 焦点白名单）。
+	if err := tt.Focus(L().DiscOpenTerminal()); err == nil {
+		tt.Frame()
+		if !tt.Focused(L().DiscOpenTerminal()) {
+			t.Fatal("DiscOpenTerminal button did not actually receive focus")
+		}
+		for _, k := range []ui.Key{ui.Key1, ui.Key2, ui.KeyDown} {
+			tt.Key(0, k)
+			tt.Frame()
+		}
+		settle(tt)
+		if countDecided() != 0 {
+			t.Fatalf("keys while focused on non-composer button triggered permission decide: %+v", decidedCalls)
+		}
+	} else {
+		t.Fatalf("could not focus non-composer button to verify permFocusAllowed: %v", err)
+	}
+
+	// 5. 回到空 disc-input 且无浮层遮挡时，按 1 正常批准
+	ds.inputEl.Focus()
+	tt.Frame()
+	tt.Key(0, ui.Key1)
+	waitCall(t, tt, f, "discussion.permission.decide")
+	if countDecided() != 1 {
+		t.Fatalf("expected 1 valid permission decide from empty focused input, got %d", countDecided())
+	}
+}
+
+// TestDiscussionSplitPaneUnfocusedRecallAndInactiveComposer 回归覆盖 P1-3 与 Nit-1：
+// 1. 分屏非焦点且 b.drafts 为 nil/无键的房间点 ✎ 召回，不丢失正文/quote/syncToLark/recalledAtts 并自动切焦置尾；
+// 2. discComposerInactive 响应式刷新草稿清空与仅附件摘要；
+// 3. 并发召回触发附件上限（Nit-1）时保留 ds.composerErr 告警不被末尾清空抹掉。
+func TestDiscussionSplitPaneUnfocusedRecallAndInactiveComposer(t *testing.T) {
+	var recallResp store.DiscQueuedMessage
+	var recallMu sync.Mutex
+	var onRecall func()
+
+	a, tt, f, roomA, _ := setupPhase3BotFixture(t, map[string]rpc.Handler{
+		"discussion.queue.recall": func(_ context.Context, raw json.RawMessage) (any, error) {
+			recallMu.Lock()
+			item := recallResp
+			hook := onRecall
+			recallMu.Unlock()
+			if hook != nil {
+				hook()
+			}
+			return map[string]any{
+				"discussion":    item.Discussion,
+				"recalledToken": "tok_split_99",
+				"item":          item,
+				"queuedDrafts":  []any{},
+			}, nil
+		},
+	})
+
+	roomB := "room_other_focus"
+	infoB := discSummary{Key: roomB, Title: "另一会话", Status: "active", BotID: "b_dev", CreatedAt: time.Now()}
+	dB := &discDetail{
+		key:  roomB,
+		info: infoB,
+		members: []discMember{{
+			ID: "mb_b", Discussion: roomB, Name: "搭档 B", Agent: "claude", BotID: "b_dev",
+		}},
+		execs: map[string]discExec{},
+		md:    map[string][]mdBlock{},
+	}
+	a.disc.list = append(a.disc.list, infoB)
+	a.disc.details[roomB] = dB
+	a.disc.d.queuedDrafts = []store.DiscQueuedMessage{{
+		ID:         "dq_unfocused",
+		Discussion: roomA,
+		Body:       "分屏召回正文",
+		Quote:      "m1",
+		SyncToLark: true,
+		State:      store.DiscQueueStateQueued,
+		Attachments: []store.Attachment{
+			{ID: "a_split_1", Name: "doc.txt", Path: "doc.txt", Type: "text/plain", Size: 12},
+		},
+	}}
+	recallMu.Lock()
+	recallResp = a.disc.d.queuedDrafts[0]
+	recallMu.Unlock()
+
+	// 将焦点切到 roomB 并先完成一次帧切换（卸载 roomA 的活跃输入卡），再清空 drafts 模拟分屏首次召回
+	a.openDiscTab(roomB)
+	settle(tt)
+	a.disc.drafts = nil
+
+	dsA := a.discDockFor(roomA)
+	a.recallDiscQueueItem(roomA, dsA, "dq_unfocused")
+	waitCall(t, tt, f, "discussion.queue.recall")
+	until(t, tt, "unfocused room recall focused & restored draft", func() bool {
+		a.runPending()
+		tt.Frame()
+		return a.disc.sel == roomA && a.disc.text == "分屏召回正文" && len(a.disc.recalledAtts) == 1 &&
+			dsA.inputEl != nil && dsA.inputEl.Valid() && dsA.inputEl.Focused()
+	})
+	tt.Frame()
+	if a.disc.quote != "m1" || !a.disc.syncToLark || a.disc.recalledAtts[0].Token != "tok_split_99" || a.disc.recalledAtts[0].AttachmentID != "a_split_1" {
+		t.Fatalf("unfocused recall lost metadata: quote=%q sync=%v recalled=%+v", a.disc.quote, a.disc.syncToLark, a.disc.recalledAtts)
+	}
+	// 光标应置于召回正文末尾
+	tt.Type("!")
+	tt.Frame()
+	if a.disc.text != "分屏召回正文!" {
+		t.Fatalf("recalled unfocused room cursor not at end: got %q", a.disc.text)
+	}
+
+	// Nit-1：召回 RPC 期间并发超限（已有 10 张本地附件，服务端返回新附件）必须保留超限错误提示不被抹掉
+	a.disc.text = ""
+	a.disc.recalledAtts = nil
+	a.disc.atts = make([]string, discMaxDraftAttachments-1)
+	for i := range a.disc.atts {
+		a.disc.atts[i] = filepath.Join(t.TempDir(), "f.txt")
+	}
+	a.disc.d.queuedDrafts = []store.DiscQueuedMessage{{
+		ID:         "dq_overflow",
+		Discussion: roomA,
+		Body:       "超限测试",
+		State:      store.DiscQueueStateQueued,
+		Attachments: []store.Attachment{
+			{ID: "a_ok", Name: "ok.txt", Path: "ok.txt", Type: "text/plain", Size: 8},
+		},
+	}}
+	recallMu.Lock()
+	recallResp = store.DiscQueuedMessage{
+		ID:         "dq_overflow",
+		Discussion: roomA,
+		Body:       "超限测试",
+		State:      store.DiscQueueStateQueued,
+		Attachments: []store.Attachment{
+			{ID: "a_ok", Name: "ok.txt", Path: "ok.txt", Type: "text/plain", Size: 8},
+			{ID: "a_over", Name: "over.txt", Path: "over.txt", Type: "text/plain", Size: 8},
+		},
+	}
+	recallMu.Unlock()
+	a.recallDiscQueueItem(roomA, dsA, "dq_overflow")
+	until(t, tt, "overflow recall preserved composerErr", func() bool {
+		a.runPending()
+		tt.Frame()
+		return !dsA.isQueueBusy("dq_overflow") && a.disc.text == "超限测试"
+	})
+	wantErr := appL().DiscTooManyAttachments(discMaxDraftAttachments)
+	if dsA.composerErr != wantErr {
+		t.Fatalf("Nit-1 regression: composerErr = %q, want %q", dsA.composerErr, wantErr)
+	}
+
+	// P1-3 后半：验证 discComposerInactive 响应式刷新草稿清空与仅附件数量摘要
+	a2 := previewApp(t)
+	dInactive := &discDetail{
+		key:  "room_inactive",
+		info: discSummary{Key: "room_inactive", Status: "active", BotID: "b_dev"},
+		members: []discMember{{
+			ID: "mb_1", Discussion: "room_inactive", Name: "研发搭档", Agent: "claude", BotID: "b_dev",
+		}},
+		execs: map[string]discExec{},
+		md:    map[string][]mdBlock{},
+	}
+	a2.disc.sel = "room_active_other"
+	a2.disc.details = map[string]*discDetail{"room_inactive": dInactive}
+	a2.disc.drafts = map[string]discDraft{
+		"room_inactive": {discDraftContent: discDraftContent{text: "旧非焦点草稿"}},
+	}
+	tt2 := newTester(func() { a2.discComposerInactive(dInactive) }, 900, 300)
+	settle(tt2)
+	if !tt2.HasText("旧非焦点草稿") {
+		t.Fatalf("inactive composer missing initial draft; texts=%v", tt2.Texts())
+	}
+	// 后台更新为仅含 2 个附件（无正文）-> 必须响应式显示附件数量摘要
+	a2.disc.editDraft("room_inactive", func(dr *discDraft) {
+		dr.text = ""
+		dr.recalledAtts = []discRecalledAttachment{
+			{Token: "t1", AttachmentID: "a1", Name: "1.png"},
+			{Token: "t1", AttachmentID: "a2", Name: "2.png"},
+		}
+	})
+	a2.discDockFor("room_inactive").bumpComp()
+	tt2.Frame()
+	if tt2.HasText("旧非焦点草稿") || !tt2.HasText(L().ChatQueueAttachmentsCount(2)) {
+		t.Fatalf("inactive composer did not reactively show attachment summary; texts=%v", tt2.Texts())
+	}
+	// 清空后回到 placeholder
+	a2.disc.editDraft("room_inactive", func(dr *discDraft) {
+		dr.recalledAtts = nil
+	})
+	a2.discDockFor("room_inactive").bumpComp()
+	tt2.Frame()
+	if !tt2.HasText(L().DiscPlaceholderTo("研发搭档")) {
+		t.Fatalf("inactive composer did not clear back to placeholder; texts=%v", tt2.Texts())
+	}
+}
+
+// TestDiscussionMergedQueueOrderAndPreemptGating 回归覆盖 P1-4 与 Nit-2：
+//  1. Nit-2：isFirstPendingForMember 优先按 QueueOrder 判定队首；
+//  2. P1-4 未暂停态：本地 queuedDrafts 与外部飞书 ExecQueued 按同一时间轴交错排序，
+//     且排在未暂停本地草稿之后的 ExecQueued 收紧 canPreempt（不显示插队按钮）；
+//  3. P1-4 暂停态：外部飞书 ExecQueued 排在已暂停的本地草稿之前且允许队首插队，
+//     Lightbox queuePos 与归并后的真实序号严格一致。
+func TestDiscussionMergedQueueOrderAndPreemptGating(t *testing.T) {
+	base := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	d := &discDetail{
+		key:  "room_q",
+		info: discSummary{Key: "room_q", Status: "active", Lark: true, LarkChatType: "group"},
+		msgs: []discMessage{
+			{ID: "m_mid", Seq: 2, Kind: "user", Body: "飞书消息B", CreatedAt: base.Add(15 * time.Second)},
+			{ID: "m_top", Seq: 3, Kind: "user", Body: "飞书置顶A", CreatedAt: base.Add(30 * time.Second)},
+		},
+		execs: map[string]discExec{
+			"x_run": {ID: "x_run", Member: "mb_dev", State: "running", CreatedAt: base},
+			"x_mid": {ID: "x_mid", Member: "mb_dev", Message: "m_mid", State: "queued", CreatedAt: base.Add(15 * time.Second)},
+			"x_top": {ID: "x_top", Member: "mb_dev", Message: "m_top", State: "queued", CreatedAt: base.Add(30 * time.Second), QueueOrder: base.Add(10 * time.Second).UnixMilli()},
+		},
+		queuedDrafts: []store.DiscQueuedMessage{
+			{ID: "dq_early", Discussion: "room_q", Body: "本地早草稿", State: store.DiscQueueStateQueued, CreatedAt: base.Add(5 * time.Second),
+				Attachments: []store.Attachment{{ID: "a_e", Name: "e.png", Path: "e.png", Type: "image/png"}}},
+			{ID: "dq_late", Discussion: "room_q", Body: "本地晚草稿", State: store.DiscQueueStateQueued, CreatedAt: base.Add(25 * time.Second),
+				Attachments: []store.Attachment{{ID: "a_l", Name: "l.png", Path: "l.png", Type: "image/png"}}},
+		},
+	}
+
+	// Nit-2：x_top 的 QueueOrder (10s) 早于 x_mid 的 CreatedAt (15s)，应为成员首条待执行
+	if !d.isFirstPendingForMember("mb_dev", "x_top") || d.isFirstPendingForMember("mb_dev", "x_mid") {
+		t.Fatalf("Nit-2 regression: isFirstPendingForMember did not prioritize QueueOrder")
+	}
+
+	entryIDs := func(es []discMergedQueueEntry) []string {
+		out := make([]string, 0, len(es))
+		for _, e := range es {
+			if e.draft != nil {
+				out = append(out, e.draft.ID)
+			} else if e.exec != nil {
+				out = append(out, "exec:"+e.exec.ID)
+			}
+		}
+		return out
+	}
+
+	// 1. 未暂停态：按时间轴交错为 [dq_early(5s), exec:x_top(10s), exec:x_mid(15s), dq_late(25s)]
+	unpaused := discMergedQueueEntries(d)
+	gotUnpaused := strings.Join(entryIDs(unpaused), ",")
+	wantUnpaused := "dq_early,exec:x_top,exec:x_mid,dq_late"
+	if gotUnpaused != wantUnpaused {
+		t.Fatalf("unpaused merged order = %q, want %q", gotUnpaused, wantUnpaused)
+	}
+	// x_top 位于未暂停本地草稿 dq_early 之后，必须收紧 canPreempt=false
+	if unpaused[1].canPreempt {
+		t.Fatalf("exec behind unpaused earlier draft must not be preemptable")
+	}
+
+	// 2. 暂停态：外部 ExecQueued 不受本地草稿暂停阻塞，排在前面 [exec:x_top, exec:x_mid, dq_early, dq_late]
+	d.queuePaused = true
+	paused := discMergedQueueEntries(d)
+	gotPaused := strings.Join(entryIDs(paused), ",")
+	wantPaused := "exec:x_top,exec:x_mid,dq_early,dq_late"
+	if gotPaused != wantPaused {
+		t.Fatalf("paused merged order = %q, want %q", gotPaused, wantPaused)
+	}
+	if !paused[0].canPreempt || paused[1].canPreempt {
+		t.Fatalf("paused exec preempt flags = (%v,%v), want (true,false)", paused[0].canPreempt, paused[1].canPreempt)
+	}
+
+	// 3. Lightbox queuePos 与独立渲染的排队托盘 UI 行顺序必须严格对齐归并结果
+	a := previewApp(t)
+	d.key = "room_q"
+	a.disc.sel = "room_q"
+	a.disc.d = d
+	a.disc.details = map[string]*discDetail{"room_q": d}
+	ds := a.discDockFor("room_q")
+	d.queuePaused = true
+	ds.lightbox.source = discLightboxQueue
+	ds.lightbox.itemID = "dq_early"
+	_, posPaused := a.resolveDiscLightboxImages("room_q", d, ds)
+	if posPaused != 3 {
+		t.Fatalf("paused lightbox queuePos for dq_early = %d, want 3", posPaused)
+	}
+
+	tt := newTester(func() { a.discQueueTray(ui.Current(), "room_q", ds) }, 900, 480)
+	settle(tt)
+	rExec, okExec := tt.Find("飞书置顶A")
+	rDraft, okDraft := tt.Find("本地早草稿")
+	if !okExec || !okDraft || !(rExec.Y < rDraft.Y) {
+		t.Fatalf("paused tray UI order mismatch: exec=(%v,%.1f) draft=(%v,%.1f)", okExec, rExec.Y, okDraft, rDraft.Y)
+	}
+
+	// 取消暂停后 UI 恢复时间轴顺序：本地早草稿(5s) 在 飞书置顶A(10s) 上方
+	d.queuePaused = false
+	a.markDiscDirty()
+	settle(tt)
+	rExec2, okExec2 := tt.Find("飞书置顶A")
+	rDraft2, okDraft2 := tt.Find("本地早草稿")
+	if !okExec2 || !okDraft2 || !(rDraft2.Y < rExec2.Y) {
+		t.Fatalf("unpaused tray UI order mismatch: draft=(%v,%.1f) exec=(%v,%.1f)", okDraft2, rDraft2.Y, okExec2, rExec2.Y)
+	}
+	// 此时 2 个本地草稿各 1 个 →，2 个外部 ExecQueued 均在未暂停草稿后 -> SendNow 总数应为 2（非 3）
+	if snCount := countText(tt, L().ChatQueueSendNow()); snCount != 2 {
+		t.Fatalf("expected 2 sendNow buttons (exec behind earlier draft tightened), got %d", snCount)
+	}
+}
+
+// TestDiscussionEnvBarMenuHoldAndHashDeps 回归覆盖 P1-5：
+// 1. discEnvBarHash 感知 lark.revision、飞书策略变更、工作区/项目元数据与活跃 exec 字段变更；
+// 2. 环境配置下拉菜单打开期间（discHold 激活），后台轮询更新 mem.Worker / modelCatalogRev / lark.revision 绝不销毁重建并关闭打开中的菜单；
+// 3. 关闭菜单后，新的策略裁剪立即刷新生效。
+func TestDiscussionEnvBarMenuHoldAndHashDeps(t *testing.T) {
+	a, tt, _, _, _ := setupPhase3BotFixture(t, nil)
+	d := a.disc.d
+	d.info.Lark = true
+	d.info.LarkBotID = "lb_env"
+	d.info.LarkChatType = "group"
+	d.info.LarkChatID = "oc_grp_env"
+	a.lark.bots = []lark.BotConfig{{
+		ID:            "lb_env",
+		Name:          "EnvBot",
+		GroupDefaults: &lark.GroupDefaultsConfig{MaxPermission: lark.PermAsk},
+	}}
+	mem := &d.members[0]
+	role := &a.roles.list[0]
+
+	h0 := a.discEnvBarHash(d, mem, role)
+	a.lark.revision++
+	hRev := a.discEnvBarHash(d, mem, role)
+	if hRev == h0 {
+		t.Fatal("discEnvBarHash did not change when a.lark.revision incremented")
+	}
+	a.workspaces[0].Branch = "feat/new-branch"
+	hWS := a.discEnvBarHash(d, mem, role)
+	if hWS == hRev {
+		t.Fatal("discEnvBarHash did not change when workspace branch changed")
+	}
+	a.projects[0].Name = "RenamedProject"
+	hProj := a.discEnvBarHash(d, mem, role)
+	if hProj == hWS {
+		t.Fatal("discEnvBarHash did not change when project name changed")
+	}
+	xRun := d.execs["x_run"]
+	xRun.Model = "claude-opus-4-6"
+	d.execs["x_run"] = xRun
+	hExec := a.discEnvBarHash(d, mem, role)
+	if hExec == hProj {
+		t.Fatal("discEnvBarHash did not change when active exec model changed")
+	}
+
+	a.markDiscDirty()
+	settle(tt)
+
+	// 点击权限下拉菜单打开弹出层
+	m := L()
+	if err := tt.Click(m.BotsPermAsk()); err != nil {
+		t.Fatalf("open env permission menu: %v; texts=%v", err, tt.Texts())
+	}
+	settle(tt)
+	if !tt.HasText(m.BotsPermReadOnly()) {
+		t.Fatalf("permission dropdown menu did not open; texts=%v", tt.Texts())
+	}
+
+	// 菜单打开期间模拟后台轮询更新 mem.Worker、modelCatalogRev 与 lark.revision -> discHold 必须护住菜单不关闭
+	d.members[0].Worker = "t_bot_polled_2"
+	d.members[0].TaskID = "k_polled_2"
+	a.modelCatalogRev++
+	a.lark.revision++
+	a.lark.bots[0].GroupDefaults.MaxPermission = lark.PermReadOnly
+	a.markDiscDirty()
+	tt.Frame()
+	if menuItems := tt.Menu(); len(menuItems) == 0 && !tt.HasText(m.BotsPermReadOnly()) {
+		t.Fatalf("background poll destroyed open env dropdown menu (discHold missing); menu=%v texts=%v", menuItems, tt.Texts())
+	}
+
+	// 按 Esc 关闭菜单后，leftEnvKey 应立即补刷并呈现新的只读上限标签
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if !tt.HasText(m.BotsPermReadOnly()) {
+		t.Fatalf("env bar did not refresh to clamped read-only after menu closed; texts=%v", tt.Texts())
+	}
+}
+
+// TestDiscussionSlashLightboxReactivityAndKeyGating 回归覆盖 P2-1：
+// 1. 输入 "/" 弹出斜杠浮层后，直接打开 Lightbox（保持 inputEl 焦点且不 bumpComp）必须响应式收起斜杠浮层；
+// 2. 输入 "/" 时按 Shift+Down 不得被斜杠菜单拦截，裸 Down 正常移动高亮项；
+// 3. termPeekOpen 打开且输入 "/" 时按 Esc 优先关闭 termPeekOpen 而非吞给斜杠菜单。
+func TestDiscussionSlashLightboxReactivityAndKeyGating(t *testing.T) {
+	a, tt, _, room, _ := setupPhase3BotFixture(t, nil)
+	ds := a.discDockFor(room)
+	ds.skillsLoaded = true
+	ds.skills = []cheatsheet.Skill{{Name: "alpha", Description: "Alpha skill"}}
+
+	imgFile := filepath.Join(t.TempDir(), "slash_lb.png")
+	if err := os.WriteFile(imgFile, makeTinyTestPNG(t, color.RGBA{R: 20, G: 120, B: 220, A: 255}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.attachDiscDraftPaths(room, ds, []string{imgFile})
+	settle(tt)
+
+	ds.inputEl.Focus()
+	tt.Frame()
+	tt.Type("/")
+	settle(tt)
+	if !tt.HasText(L().ChatSlashTitle()) {
+		t.Fatalf("slash popover did not appear for '/'; texts=%v", tt.Texts())
+	}
+
+	// 1. Shift+Down 不应劫持斜杠高亮，裸 Down 正常移动至下标 1
+	ds.setSlashHot(0)
+	tt.Key(ui.Shift, ui.KeyDown)
+	tt.Frame()
+	if ds.slashHot != 0 {
+		t.Fatalf("Shift+Down hijacked slash menu highlight: slashHot=%d want 0", ds.slashHot)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if ds.slashHot != 1 {
+		t.Fatalf("plain Down did not advance slash menu highlight: slashHot=%d want 1", ds.slashHot)
+	}
+
+	// 2. 保持 inputEl 焦点且不 bumpComp 直接打开 Lightbox -> 必须通过 ds.lightbox.openSig 响应式隐藏斜杠浮层
+	a.openDiscDraftLightbox(room, a.disc.d, ds, 0)
+	tt.Frame()
+	if tt.HasText(L().ChatSlashTitle()) {
+		t.Fatalf("slash popover stayed visible above lightbox; texts=%v", tt.Texts())
+	}
+	ds.closeLightbox()
+	settle(tt)
+
+	// 3. termPeekOpen 打开且输入 "/" 时按 Esc 优先关闭 termPeekOpen
+	ds.termPeekOpen = true
+	ds.termPeekOpenSig.Set(true)
+	tt.Frame()
+	ds.inputEl.Focus()
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if ds.termPeekOpen {
+		t.Fatal("Esc with '/' in input failed to close termPeekOpen before slash interception")
+	}
+}
+
+// TestDiscussionTermPeekThemeAndLocaleReactivity 回归覆盖 P2-2：
+// 终端速览浮层打开期间切换界面语言，标题与按钮文案立即响应式刷新，不残留旧语言。
+func TestDiscussionTermPeekThemeAndLocaleReactivity(t *testing.T) {
+	a, tt, _, room, _ := setupPhase3BotFixture(t, map[string]rpc.Handler{
+		"terminal.read": func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"lines": []string{"line-1"}}, nil
+		},
+	})
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+
+	ds := a.discDockFor(room)
+	a.openDiscTermPeek(room, "w1", "t_bot_1", ds)
+	settle(tt)
+	zh := locales.In("zh-Hans")
+	en := locales.In("en")
+	if !tt.HasText(zh.ChatPeekTerminalTitle()) || !tt.HasText(zh.CardHandleInTerminal()) {
+		t.Fatalf("termPeek missing zh texts; texts=%v", tt.Texts())
+	}
+
+	// 不变动 termPeekSig，仅切换语言 -> 标题与按钮必须即时切为英文
+	tt.SetLocale("en")
+	tt.Frame()
+	if !tt.HasText(en.ChatPeekTerminalTitle()) || !tt.HasText(en.CardHandleInTerminal()) {
+		t.Fatalf("termPeek did not react to locale change; texts=%v", tt.Texts())
+	}
+}
+
+// TestDiscussionDockStateLifecycleAndThumbPruning 回归覆盖 P2-3：
+// 1. applyDiscussions 删除未进入 details 的房间时一并停表并清理 b.dockStates；
+// 2. 会话归档时停表并收起瞬态浮层（无 WriteInOwnedScope 违规）；
+// 3. selectDiscussion 切走旧房间时收起 ctxOpen / termPeekOpen / lightbox；
+// 4. draftThumbs 位图缓存在单删附件与 finishSend 成功后及时裁剪。
+func TestDiscussionDockStateLifecycleAndThumbPruning(t *testing.T) {
+	a, tt, _, roomA, _ := setupPhase3BotFixture(t, nil)
+
+	// 1. 未进 details 的房间被删除时，applyDiscussions 必须清理 b.dockStates 并触发停表
+	ghostStopped := false
+	dsGhost := a.discDockFor("ghost_room_no_detail")
+	dsGhost.todoAutoHideStop = func() { ghostStopped = true }
+	a.applyDiscussions(&discPoll{list: &discList{Items: a.disc.list}})
+	if _, exists := a.disc.dockStates["ghost_room_no_detail"]; exists || !ghostStopped {
+		t.Fatalf("removed room dockState leaked: exists=%v stopped=%v", exists, ghostStopped)
+	}
+
+	// 2. selectDiscussion 切离旧房间时必须收起旧房间的瞬态浮层
+	dsA := a.discDockFor(roomA)
+	dsA.initLightbox()
+	dsA.ctxOpen = true
+	dsA.ctxOpenSig.Set(true)
+	dsA.termPeekOpen = true
+	dsA.termPeekOpenSig.Set(true)
+	dsA.lightbox.open = true
+	dsA.lightbox.openSig.Set(true)
+	roomB := "room_switch_target"
+	a.disc.details[roomB] = &discDetail{key: roomB, info: discSummary{Key: roomB, Status: "active"}}
+	a.selectDiscussion(roomB)
+	if dsA.ctxOpen || dsA.termPeekOpen || dsA.lightbox.open {
+		t.Fatalf("selectDiscussion left old room overlays open: ctx=%v peek=%v lb=%v", dsA.ctxOpen, dsA.termPeekOpen, dsA.lightbox.open)
+	}
+
+	// 切回 roomA，验证 draftThumbs 在单删与 finishSend 成功后裁剪
+	a.selectDiscussion(roomA)
+	img1 := filepath.Join(t.TempDir(), "t1.png")
+	img2 := filepath.Join(t.TempDir(), "t2.png")
+	_ = os.WriteFile(img1, makeTinyTestPNG(t, color.RGBA{R: 10, G: 20, B: 30, A: 255}), 0o600)
+	_ = os.WriteFile(img2, makeTinyTestPNG(t, color.RGBA{R: 40, G: 50, B: 60, A: 255}), 0o600)
+	a.disc.atts = []string{img1, img2}
+	dsA.draftThumbs = map[string]*ui.Bitmap{
+		img1: decodeChatAttachmentThumbFile(img1),
+		img2: decodeChatAttachmentThumbFile(img2),
+	}
+	dsA.bumpComp()
+	tt.Frame()
+	// 移除 img1 -> 渲染后 dsA.draftThumbs 仅保留 img2
+	a.disc.atts = []string{img2}
+	dsA.bumpComp()
+	tt.Frame()
+	if _, has1 := dsA.draftThumbs[img1]; has1 {
+		t.Fatal("removed attachment thumb was not pruned from draftThumbs")
+	}
+	if _, has2 := dsA.draftThumbs[img2]; !has2 {
+		t.Fatal("remaining attachment thumb unexpectedly pruned")
+	}
+	// finishSend 成功后清空全部 draftThumbs
+	req := a.disc.beginSend("", "", false)
+	a.disc.finishSend(roomA, req, true)
+	if len(dsA.draftThumbs) != 0 {
+		t.Fatalf("finishSend did not prune draftThumbs, remaining=%d", len(dsA.draftThumbs))
+	}
+
+	// 3. 房间归档时停表并收起全部瞬态浮层，且不新增任何 WriteInOwnedScope
+	archStopped := false
+	dsA.todoAutoHideStop = func() { archStopped = true }
+	dsA.ctxOpen = true
+	dsA.ctxOpenSig.Set(true)
+	dsA.termPeekOpen = true
+	dsA.termPeekOpenSig.Set(true)
+	dsA.lightbox.open = true
+	dsA.lightbox.openSig.Set(true)
+	owBefore := len(tt.OwnedWrites())
+	a.disc.d.info.Status = "archived"
+	a.disc.list[0].Status = "archived"
+	a.markDiscDirty()
+	tt.Frame()
+	tt.Frame()
+	if !archStopped || dsA.ctxOpen || dsA.termPeekOpen || dsA.lightbox.open {
+		t.Fatalf("archived room did not stop timers or close overlays: stopped=%v ctx=%v peek=%v lb=%v",
+			archStopped, dsA.ctxOpen, dsA.termPeekOpen, dsA.lightbox.open)
+	}
+	if ow := tt.OwnedWrites()[owBefore:]; len(ow) > 0 {
+		t.Fatalf("archiving room triggered WriteInOwnedScope: %v", ow)
+	}
+}
+
+// TestDiscussionLightboxOpenInBuiltInTab 回归覆盖 P2-4：
+// Lightbox 点击「在标签页打开」（ChatLightboxOpenInTab）应调用内置 openChatFileTab 打开预览 Tab，而非拉起外部应用。
+func TestDiscussionLightboxOpenInBuiltInTab(t *testing.T) {
+	a, tt, _, room, _ := setupPhase3BotFixture(t, nil)
+	ds := a.discDockFor(room)
+	imgPath := filepath.Join(t.TempDir(), "builtin-preview.png")
+	if err := os.WriteFile(imgPath, makeTinyTestPNG(t, color.RGBA{R: 200, G: 60, B: 60, A: 255}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.attachDiscDraftPaths(room, ds, []string{imgPath})
+	settle(tt)
+
+	a.openDiscDraftLightbox(room, a.disc.d, ds, 0)
+	settle(tt)
+	if !ds.lightbox.open {
+		t.Fatal("draft lightbox did not open")
+	}
+	if err := tt.Click(L().ChatLightboxOpenInTab()); err != nil {
+		t.Fatalf("click ChatLightboxOpenInTab: %v; texts=%v", err, tt.Texts())
+	}
+	settle(tt)
+	if ds.lightbox.open {
+		t.Fatal("lightbox did not close after OpenInTab")
+	}
+	if a.selected != previewBoardID || a.preview == nil || a.preview.cur == nil || a.preview.cur.path != filepath.Clean(imgPath) {
+		t.Fatalf("OpenInTab did not open built-in preview tab: selected=%q preview=%+v", a.selected, a.preview)
+	}
+}
+
+// TestDiscussionMultiMemberTodoAndContextPriority 回归覆盖 P2-5：
+// 多成员讨论室中，保活暖 worker（members[0]）的已完成旧 Todo 与旧上下文不得遮蔽正在运行成员（members[1]）的活跃 Todo 与上下文。
+func TestDiscussionMultiMemberTodoAndContextPriority(t *testing.T) {
+	pctA, pctB := 10, 55
+	d := &discDetail{
+		key:  "room_multi",
+		info: discSummary{Key: "room_multi", Status: "active"},
+		members: []discMember{
+			{ID: "mb_a", Name: "成员A", Agent: "claude"},
+			{ID: "mb_b", Name: "成员B", Agent: "codex"},
+		},
+		execs: map[string]discExec{
+			"x_b": {ID: "x_b", Member: "mb_b", State: "running", CreatedAt: time.Now()},
+		},
+		memberTodos: map[string][]history.TodoItem{
+			"mb_a": {{Content: "A 已完成旧任务", Status: "completed"}},
+			"mb_b": {{Content: "B 正在推进任务", Status: "in_progress"}},
+		},
+		memberContext: map[string]rpc.SessionChatContextBrief{
+			"mb_a": {Known: true, Used: 20000, Window: 200000, Percent: &pctA, Agent: "claude"},
+			"mb_b": {Known: true, Used: 110000, Window: 200000, Percent: &pctB, Agent: "codex"},
+		},
+	}
+
+	// Tier 1：mb_b 有未完成 Todo 且有活跃执行 -> 优先选 mb_b
+	todos := discSelectMemberTodos(d)
+	if len(todos) != 1 || todos[0].Content != "B 正在推进任务" {
+		t.Fatalf("Tier 1 multi-member todo = %+v, want mb_b active incomplete todo", todos)
+	}
+	mem, brief := discPrimaryContextMember(d)
+	if mem == nil || mem.ID != "mb_b" || brief == nil || brief.Used != 110000 {
+		t.Fatalf("multi-member primary context = (%+v, %+v), want mb_b (110000)", mem, brief)
+	}
+
+	// Tier 2：mb_b 无活跃执行但仍有未完成 Todo -> 仍优先于 mb_a 已完成旧 Todo
+	d.execs = map[string]discExec{}
+	todos = discSelectMemberTodos(d)
+	if len(todos) != 1 || todos[0].Content != "B 正在推进任务" {
+		t.Fatalf("Tier 2 multi-member todo = %+v, want mb_b incomplete todo", todos)
+	}
+	// 无活跃执行时上下文回退首个 Known 成员 mb_a
+	mem, brief = discPrimaryContextMember(d)
+	if mem == nil || mem.ID != "mb_a" || brief == nil || brief.Used != 20000 {
+		t.Fatalf("fallback multi-member context = (%+v, %+v), want mb_a (20000)", mem, brief)
+	}
+
+	// Tier 3：两者均全部完成，但 mb_b 有活跃执行 -> 优先选 mb_b
+	d.memberTodos["mb_b"] = []history.TodoItem{{Content: "B 刚完成任务", Status: "completed"}}
+	d.execs = map[string]discExec{
+		"x_b": {ID: "x_b", Member: "mb_b", State: "running", CreatedAt: time.Now()},
+	}
+	todos = discSelectMemberTodos(d)
+	if len(todos) != 1 || todos[0].Content != "B 刚完成任务" {
+		t.Fatalf("Tier 3 multi-member todo = %+v, want mb_b active exec todo", todos)
 	}
 }

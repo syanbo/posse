@@ -80,15 +80,16 @@ func (b *discBoard) saveDraft() {
 }
 
 // editDraft 只在界面线程调用；后台任务按发起时的讨论定位，不能借用当前输入区。
+// 分屏中非焦点房间首次召回或拖入附件时可能尚未在 drafts 建键，需懒初始化并以零值草稿写回，避免丢失召回内容。
 func (b *discBoard) editDraft(key string, edit func(*discDraft)) {
 	if b.sel == key {
 		edit(&b.discDraft)
 		return
 	}
-	d, ok := b.drafts[key]
-	if !ok {
-		return
+	if b.drafts == nil {
+		b.drafts = make(map[string]discDraft)
 	}
+	d := b.drafts[key]
 	edit(&d)
 	b.drafts[key] = d
 }
@@ -145,6 +146,15 @@ func (b *discBoard) finishSend(key string, request *discDraftRequest, success bo
 		}
 	})
 	if ds := b.dockStates[key]; ds != nil {
+		if success {
+			dr := b.discDraft
+			if b.sel != key {
+				dr = b.drafts[key]
+			}
+			if len(dr.atts) == 0 && len(dr.recalledAtts) == 0 {
+				ds.pruneDiscDraftThumbs(nil)
+			}
+		}
 		if b.sel == key && ds.textSig != nil && ds.textSig.Peek() != b.text {
 			if ds.inputEl == nil || !ds.inputEl.Valid() || !ds.inputEl.Composing() {
 				ds.textSig.Set(b.text)
