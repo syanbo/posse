@@ -171,10 +171,12 @@ CREATE TABLE IF NOT EXISTS disc_native_sync_digests (
 	role TEXT NOT NULL,
 	digest TEXT NOT NULL,
 	alt_digest TEXT NOT NULL DEFAULT '',
+	exec_id TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS disc_native_sync_digests_lookup ON disc_native_sync_digests(member_id, role, digest, id);
 CREATE INDEX IF NOT EXISTS disc_native_sync_digests_alt ON disc_native_sync_digests(member_id, role, alt_digest, id) WHERE alt_digest != '';
+CREATE INDEX IF NOT EXISTS disc_native_sync_digests_exec ON disc_native_sync_digests(exec_id) WHERE exec_id != '';
 CREATE INDEX IF NOT EXISTS disc_native_sync_digests_member_created ON disc_native_sync_digests(member_id, created_at);
 `
 
@@ -1136,6 +1138,10 @@ func (s *Store) SetArchived(key string, archived bool, at time.Time) error {
 				return ErrBusyDiscuss
 			}
 			_, err = tx.Exec(`UPDATE discussions SET status=?, archived_at=? WHERE key=?`, DiscussionArchived, ms(at), key)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(`DELETE FROM disc_native_sync_digests WHERE member_id IN (SELECT id FROM disc_members WHERE discussion=?)`, key)
 		} else {
 			if d.Status == DiscussionActive {
 				return nil
@@ -1270,6 +1276,11 @@ func (s *Store) updateMember(m Member, applyPending bool) (Member, error) {
 			rev, m.ID); err != nil {
 			return err
 		}
+		if old.Agent != m.Agent || old.WorkspaceID != m.WorkspaceID {
+			if _, err := tx.Exec(`DELETE FROM disc_native_sync_digests WHERE member_id=?`, m.ID); err != nil {
+				return err
+			}
+		}
 		out, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
 		return err
 	})
@@ -1373,6 +1384,11 @@ func (s *Store) UpdateMemberApplyNow(m Member) (old, out Member, err error) {
 			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
 			rev, m.ID); err != nil {
 			return err
+		}
+		if old.Agent != m.Agent || old.WorkspaceID != m.WorkspaceID {
+			if _, err := tx.Exec(`DELETE FROM disc_native_sync_digests WHERE member_id=?`, m.ID); err != nil {
+				return err
+			}
 		}
 		out, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
 		return err
@@ -1693,6 +1709,10 @@ func (s *Store) DrainMemberForReset(memberID, reason string, at time.Time) (stop
 			return merr
 		}
 		_, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused='', rev=? WHERE id=?`, rev, memberID)
+		if uerr != nil {
+			return uerr
+		}
+		_, uerr = tx.Exec(`DELETE FROM disc_native_sync_digests WHERE member_id=?`, memberID)
 		return uerr
 	})
 	return stoppedExecs, workers, cleanupAttIDs, err
@@ -2714,7 +2734,9 @@ type ClaimInput struct {
 	BotMemory          string
 	MissingAttachments map[string]bool
 	Render             RenderContext
-	At                 time.Time
+	// RecordNativeUserDigest 为 true 时在同一写事务内持久化本轮原生注入用户提示的规范化摘要（绑定 exec_id），避免交接窗口漏写。
+	RecordNativeUserDigest bool
+	At                     time.Time
 }
 
 // ClaimPrefetch 是 ClaimExecution 进事务前预取的最小元数据，供调用方在锁外完成机器人记忆与附件存在性检查。
@@ -2875,6 +2897,12 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 		}
 		if !presetRewrite {
 			if err := markOriginTaskUpdatesNotified(tx, consumeOriginIDs, x.ID, in.At); err != nil {
+				return err
+			}
+		}
+		if in.RecordNativeUserDigest && strings.TrimSpace(text) != "" {
+			dig, altDig := NativeSyncUserDigestPair(cfg.Agent, text, "")
+			if err := recordNativeSyncDigestTx(tx, m.ID, NativeSyncRoleUser, dig, altDig, x.ID, in.At); err != nil {
 				return err
 			}
 		}
@@ -3197,6 +3225,11 @@ func (s *Store) ClearSummary(key string) error {
 // BindWorker 把新拉起的 worker 绑到 starting 的轮次上：同一事务里登记任务、轮次转 running、成员绑定 worker。
 // 轮次已经不是 starting（被对账标成失败）时返回 ErrStaleRound，调用方关掉刚拉起的终端。
 func (s *Store) BindWorker(execID string, t Task) error {
+	return s.BindWorkerWithSync(execID, t, "", "", time.Time{})
+}
+
+// BindWorkerWithSync 与 BindWorker 相同，并在同一写事务内原子登记原生冷启动/续接轮次的 user 去重摘要（绑定 exec_id）。
+func (s *Store) BindWorkerWithSync(execID string, t Task, userDigest, userAltDigest string, at time.Time) error {
 	return s.withTx(func(tx *sql.Tx) error {
 		x, err := scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, execID))
 		if err != nil {
@@ -3216,9 +3249,19 @@ func (s *Store) BindWorker(execID string, t Task) error {
 			return ErrStaleRound
 		}
 		// 若 starting 期间用户改了配置导致 config_version 前进，必须保留 apply_pending=1，等本轮结束后换新 worker。
-		_, err = tx.Exec(`UPDATE disc_members SET task_id=?, worker=?, worker_config=?, apply_pending=CASE WHEN config_version != ? THEN 1 ELSE 0 END, rev=(SELECT rev FROM discussions WHERE key=?) WHERE id=?`,
-			t.ID, t.Worker, x.ConfigVersion, x.ConfigVersion, x.Discussion, x.Member)
-		return err
+		if _, err := tx.Exec(`UPDATE disc_members SET task_id=?, worker=?, worker_config=?, apply_pending=CASE WHEN config_version != ? THEN 1 ELSE 0 END, rev=(SELECT rev FROM discussions WHERE key=?) WHERE id=?`,
+			t.ID, t.Worker, x.ConfigVersion, x.ConfigVersion, x.Discussion, x.Member); err != nil {
+			return err
+		}
+		if userDigest != "" || userAltDigest != "" {
+			if at.IsZero() {
+				at = time.Now()
+			}
+			if err := recordNativeSyncDigestTx(tx, x.Member, NativeSyncRoleUser, userDigest, userAltDigest, x.ID, at); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -3228,6 +3271,9 @@ func (s *Store) StartFailed(execID, reason string, requeue bool) error {
 	return s.withTx(func(tx *sql.Tx) error {
 		x, err := scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, execID))
 		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM disc_native_sync_digests WHERE exec_id=? AND exec_id != ''`, x.ID); err != nil {
 			return err
 		}
 		if requeue {
@@ -3444,6 +3490,9 @@ func (s *Store) FinishExecution(in FinishInput) (DiscMessage, error) {
 		if err := addMessage(tx, in.TaskMsg); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`UPDATE messages SET read_at=?, nudged_at=COALESCE(nudged_at, ?) WHERE task_id=? AND kind IN ('note','native_prompt') AND read_at IS NULL`, ms(in.At), ms(in.At), in.TaskID); err != nil {
+			return err
+		}
 		m, err := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, x.Member))
 		if err != nil {
 			return err
@@ -3467,7 +3516,7 @@ func (s *Store) FinishExecution(in FinishInput) (DiscMessage, error) {
 			return err
 		}
 		if in.SyncDigest != "" || in.SyncAltDigest != "" {
-			if err := recordNativeSyncDigestTx(tx, x.Member, NativeSyncRoleAssistant, in.SyncDigest, in.SyncAltDigest, in.At); err != nil {
+			if err := recordNativeSyncDigestTx(tx, x.Member, NativeSyncRoleAssistant, in.SyncDigest, in.SyncAltDigest, x.ID, in.At); err != nil {
 				return err
 			}
 		}
@@ -3649,11 +3698,15 @@ func (s *Store) settleRunningExecutionKeepWorker(taskID, execID, execState, reas
 		if _, err := tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`, TaskStopped, ms(at), taskID); err != nil {
 			return err
 		}
-		// 若本轮在消息尚未投递到终端（nudged_at IS NULL）或明确未接单中止时就结算，回滚其消费的托管子任务通知。
+		// 若本轮在消息尚未投递到终端（nudged_at IS NULL）或明确未接单中止时就结算，
+		// 在同一事务内回滚其消费的托管子任务通知并清除预写去重摘要，防止孤立摘要误吞后续同文终端直输。
 		var undelivered int
-		_ = tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE task_id=? AND read_at IS NULL AND nudged_at IS NULL`, taskID).Scan(&undelivered)
+		_ = tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE task_id=? AND kind IN ('note','native_prompt') AND read_at IS NULL AND nudged_at IS NULL`, taskID).Scan(&undelivered)
 		if undelivered > 0 || reason == "prompt was not accepted by agent terminal" {
 			if err := rollbackOriginTaskUpdates(tx, x.ID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM disc_native_sync_digests WHERE exec_id=? AND exec_id != ''`, x.ID); err != nil {
 				return err
 			}
 		}
@@ -3720,11 +3773,17 @@ func endRounds(tx querier, taskID, execState, reason string, interrupt, pauseLoc
 			if err := rollbackOriginTaskUpdates(tx, x.ID); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(`DELETE FROM disc_native_sync_digests WHERE exec_id=? AND exec_id != ''`, x.ID); err != nil {
+				return err
+			}
 		} else if x.Acked == 0 {
 			var undelivered int
-			_ = tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE task_id=? AND read_at IS NULL AND nudged_at IS NULL`, taskID).Scan(&undelivered)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE task_id=? AND kind IN ('note','native_prompt') AND read_at IS NULL AND nudged_at IS NULL`, taskID).Scan(&undelivered)
 			if undelivered > 0 || reason == "prompt was not accepted by agent terminal" {
 				if err := rollbackOriginTaskUpdates(tx, x.ID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`DELETE FROM disc_native_sync_digests WHERE exec_id=? AND exec_id != ''`, x.ID); err != nil {
 					return err
 				}
 			}

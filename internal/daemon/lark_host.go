@@ -464,6 +464,7 @@ func (h larkHost) SwitchAgent(b store.LarkBinding, agentName, model string) (sto
 	if err != nil {
 		return b, err
 	}
+	h.d.dropNativeBotSync(m.ID)
 	if old.Worker != "" {
 		h.d.perms.ClearTerminal(old.Worker)
 		h.d.destroyTerminal(old.Worker, 2*time.Second)
@@ -495,6 +496,7 @@ func (h larkHost) SwitchWorkspace(b store.LarkBinding, query string) (store.Lark
 	if err != nil {
 		return b, err
 	}
+	h.d.dropNativeBotSync(m.ID)
 	if old.Worker != "" {
 		h.d.perms.ClearTerminal(old.Worker)
 		h.d.destroyTerminal(old.Worker, 2*time.Second)
@@ -542,11 +544,13 @@ func (h larkHost) ResetBinding(botID, chatID string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		h.d.dropNativeBotSyncForDiscussion(disc.Key)
 	} else {
 		stoppedExecs, workers, cleanupAttIDs, err = h.d.store.DrainMemberForReset(b.MemberID, "reset by /new", now)
 		if err != nil {
 			return true, err
 		}
+		h.d.dropNativeBotSync(b.MemberID)
 	}
 	h.d.removeDiscAttachmentDirs(disc, cleanupAttIDs)
 
@@ -1220,7 +1224,8 @@ func (h larkHost) ActiveExecutionFor(discKey string) (lark.ExecSnap, bool) {
 }
 
 // ActiveExecutionForBinding 在共享多成员讨论中仅匹配当前绑定成员的活跃轮次，防止 `@A /stop` 误停 `@B`；
-// 在飞书独占讨论中若当前成员空闲则允许回退匹配同讨论内（例如 /role 切换前或 @其他角色产生的）活跃轮次。
+// 在飞书独占讨论中若当前成员空闲则允许回退匹配同讨论内（例如 /role 切换前或 @其他角色产生的）活跃轮次；
+// 始终排除纯本地托管子任务唤醒轮次（isLocalOnlyExec），避免飞书 /stop 越界中断本机纯本地轮次。
 func (h larkHost) ActiveExecutionForBinding(b store.LarkBinding) (lark.ExecSnap, bool) {
 	xs, err := h.d.store.ActiveExecutions()
 	if err != nil {
@@ -1228,7 +1233,7 @@ func (h larkHost) ActiveExecutionForBinding(b store.LarkBinding) (lark.ExecSnap,
 	}
 	if b.MemberID != "" {
 		for _, x := range xs {
-			if x.Discussion == b.DiscussionKey && x.Member == b.MemberID {
+			if x.Discussion == b.DiscussionKey && x.Member == b.MemberID && !h.d.isLocalOnlyExec(x.ID) {
 				return h.ExecutionSnapshot(x.ID)
 			}
 		}
@@ -1237,7 +1242,7 @@ func (h larkHost) ActiveExecutionForBinding(b store.LarkBinding) (lark.ExecSnap,
 		}
 	}
 	for _, x := range xs {
-		if x.Discussion == b.DiscussionKey {
+		if x.Discussion == b.DiscussionKey && !h.d.isLocalOnlyExec(x.ID) {
 			return h.ExecutionSnapshot(x.ID)
 		}
 	}
@@ -1262,7 +1267,7 @@ func (h larkHost) isSharedBindingDiscussion(b store.LarkBinding) bool {
 	return h.d.isSharedLarkDiscussion(effBot, b, disc, allBindings)
 }
 
-// ExecutionForTerminal 是这个 worker 终端正在执行的那一轮（供审批卡落到发起它的话题里）。
+// ExecutionForTerminal 是这个 worker 终端正在执行的那一轮（供审批卡落到发起它的话题里），排除纯本地唤醒轮次。
 func (h larkHost) ExecutionForTerminal(termID string) (lark.ExecSnap, bool) {
 	if termID == "" {
 		return lark.ExecSnap{}, false
@@ -1272,7 +1277,7 @@ func (h larkHost) ExecutionForTerminal(termID string) (lark.ExecSnap, bool) {
 		return lark.ExecSnap{}, false
 	}
 	for _, x := range xs {
-		if x.Worker == termID {
+		if x.Worker == termID && !h.d.isLocalOnlyExec(x.ID) {
 			return h.ExecutionSnapshot(x.ID)
 		}
 	}
@@ -1304,6 +1309,7 @@ func (h larkHost) tightenTaskDiscussionWorkers(discKey string) error {
 		if cerr := h.d.store.ClearMemberNativeSession(m.ID); cerr != nil {
 			return cerr
 		}
+		h.d.dropNativeBotSync(m.ID)
 		if m.Worker == "" && m.TaskID == "" && !runningByMember[m.ID] {
 			continue
 		}
@@ -1551,6 +1557,7 @@ func (h larkHost) SwitchModel(b store.LarkBinding, model, effort string, effortO
 	if err != nil {
 		return "", "", err
 	}
+	h.d.dropNativeBotSync(m.ID)
 	if old.Worker != "" {
 		h.d.perms.ClearTerminal(old.Worker)
 		h.d.destroyTerminal(old.Worker, 2*time.Second)
@@ -1733,7 +1740,7 @@ func (h larkHost) StatusExtras(b store.LarkBinding) lark.StatusExtras {
 		}
 		if q, err := h.d.store.MemberQueue(m.ID); err == nil {
 			for _, x := range q {
-				if x.State == store.ExecQueued || x.State == store.ExecHeld {
+				if (x.State == store.ExecQueued || x.State == store.ExecHeld) && !h.d.isLocalOnlyExec(x.ID) {
 					out.QueuedCount++
 				}
 			}

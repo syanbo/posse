@@ -609,6 +609,15 @@ func TestNativeBotPosseInjectedDedupAllTerminalStates(t *testing.T) {
 	if err != nil || x2Active.State != store.ExecRunning {
 		t.Fatalf("expected x2 running, got %+v err=%v", x2Active, err)
 	}
+	// 标记提示已送达且终端已进入本轮工作态，准确模拟“已接单并在生成半截回复期间被用户软停”。
+	if pending, _ := d.store.Inbox(store.Inbox{TaskID: x2Active.TaskID, Unread: true, Unnudged: true}); len(pending) > 0 {
+		ids := make([]string, len(pending))
+		for i, pm := range pending {
+			ids[i] = pm.ID
+		}
+		d.store.MarkNudged(ids, time.Now())
+	}
+	s.noteBusy(time.Now())
 	appendLineFile(t, transcript, `{"type":"user","uuid":"u-p2","timestamp":"2026-12-30T10:02:00Z","message":{"role":"user","content":"Posse 注入轮次 2（将软停）"}}`)
 	appendLineFile(t, transcript, `{"type":"assistant","uuid":"a-p2","timestamp":"2026-12-30T10:02:01Z","message":{"role":"assistant","content":[{"type":"text","text":"只写了一半就被软停的回复..."}]}}`)
 	if err := d.stopActiveExecution(context.Background(), x2Active, stopExecOptions{mode: stopExecUser, pauseLocalQueue: true, skipKick: true}); err != nil {
@@ -1019,34 +1028,148 @@ func TestNativeBotSyncSessionSwitchAndHandoffGate(t *testing.T) {
 	}
 }
 
-// TestNativeSyncLockFreeIOGuard 静态校验 discussion_native_sync.go 绝不在持有 s.mu 或 d.disc.mu 期间执行磁盘/Follower I/O。
+// TestNativeSyncLockFreeIOGuard 静态校验 discussion_native_sync.go：
+// 1. 绝不直接锁 d.disc.mu、s.mu 或 d.mu；
+// 2. 持有 d.disc.nativeSync.mu 或 d.disc.nativeSync.kickMu 期间（含嵌套闭包独立检查）绝不执行磁盘 I/O、d.store.* 调用或阻塞获取 entry.mu.Lock()。
 func TestNativeSyncLockFreeIOGuard(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "discussion_native_sync.go", nil, 0)
 	if err != nil {
 		t.Fatalf("parse discussion_native_sync.go: %v", err)
 	}
-	ast.Inspect(f, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
+	isForbiddenDirectLock := func(call *ast.CallExpr) (string, bool) {
 		sel, ok := call.Fun.(*ast.SelectorExpr)
 		if !ok || (sel.Sel.Name != "Lock" && sel.Sel.Name != "RLock") {
-			return true
+			return "", false
 		}
-		if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "mu" {
-			if owner, ok := inner.X.(*ast.SelectorExpr); ok && owner.Sel.Name == "disc" {
-				pos := fset.Position(call.Pos())
-				t.Errorf("%s:%d: discussion_native_sync.go must never lock d.disc.mu", filepath.Base(pos.Filename), pos.Line)
-			}
-			if id, ok := inner.X.(*ast.Ident); ok && (id.Name == "s" || id.Name == "d") {
-				pos := fset.Position(call.Pos())
-				t.Errorf("%s:%d: discussion_native_sync.go must never lock %s.mu directly", filepath.Base(pos.Filename), pos.Line, id.Name)
+		inner, ok := sel.X.(*ast.SelectorExpr)
+		if !ok || inner.Sel.Name != "mu" {
+			return "", false
+		}
+		if owner, ok := inner.X.(*ast.SelectorExpr); ok && owner.Sel.Name == "disc" {
+			return "d.disc.mu", true
+		}
+		if id, ok := inner.X.(*ast.Ident); ok && (id.Name == "s" || id.Name == "d") {
+			return id.Name + ".mu", true
+		}
+		return "", false
+	}
+	isManagerMuOp := func(expr ast.Expr, methods ...string) (string, bool) {
+		call, ok := expr.(*ast.CallExpr)
+		if !ok {
+			return "", false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return "", false
+		}
+		matched := false
+		for _, m := range methods {
+			if sel.Sel.Name == m {
+				matched = true
+				break
 			}
 		}
-		return true
-	})
+		if !matched {
+			return "", false
+		}
+		inner, ok := sel.X.(*ast.SelectorExpr)
+		if !ok || (inner.Sel.Name != "mu" && inner.Sel.Name != "kickMu") {
+			return "", false
+		}
+		if ns, ok := inner.X.(*ast.SelectorExpr); ok && ns.Sel.Name == "nativeSync" {
+			return "nativeSync." + inner.Sel.Name, true
+		}
+		return "", false
+	}
+	isBlockingEntryLock := func(call *ast.CallExpr) bool {
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || (sel.Sel.Name != "Lock" && sel.Sel.Name != "RLock") {
+			return false
+		}
+		inner, ok := sel.X.(*ast.SelectorExpr)
+		if !ok || inner.Sel.Name != "mu" {
+			return false
+		}
+		id, ok := inner.X.(*ast.Ident)
+		return ok && (id.Name == "e" || id.Name == "entry")
+	}
+
+	var checkBlock func(owner string, block *ast.BlockStmt)
+	checkBlock = func(owner string, block *ast.BlockStmt) {
+		if block == nil {
+			return
+		}
+		heldLock := ""
+		deferred := false
+		for _, stmt := range block.List {
+			if ds, ok := stmt.(*ast.DeferStmt); ok {
+				if name, ok := isManagerMuOp(ds.Call, "Unlock", "RUnlock"); ok && heldLock == name {
+					deferred = true
+					continue
+				}
+			}
+			if es, ok := stmt.(*ast.ExprStmt); ok {
+				if name, ok := isManagerMuOp(es.X, "Unlock", "RUnlock"); ok && !deferred && heldLock == name {
+					heldLock = ""
+					continue
+				}
+				if name, ok := isManagerMuOp(es.X, "Lock", "RLock"); ok {
+					heldLock = name
+					continue
+				}
+			}
+			ast.Inspect(stmt, func(n ast.Node) bool {
+				if fl, ok := n.(*ast.FuncLit); ok {
+					checkBlock(owner+"$func", fl.Body)
+					return false
+				}
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if name, bad := isForbiddenDirectLock(call); bad {
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d: %s must never lock %s", filepath.Base(pos.Filename), pos.Line, owner, name)
+				}
+				if heldLock == "" {
+					return true
+				}
+				if isBlockingEntryLock(call) {
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d: %s calls blocking entry.mu.Lock while holding %s", filepath.Base(pos.Filename), pos.Line, owner, heldLock)
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "readGrokChatHistoryTurns" || id.Name == "resolveGrokChatHistoryPath" || id.Name == "cachedPathStatSig") {
+						pos := fset.Position(call.Pos())
+						t.Errorf("%s:%d: %s calls %s while holding %s", filepath.Base(pos.Filename), pos.Line, owner, id.Name, heldLock)
+					}
+					return true
+				}
+				if id, ok := sel.X.(*ast.Ident); ok && (id.Name == "os" || id.Name == "filepath" || id.Name == "history" || id.Name == "chatfeed") {
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d: %s calls %s.%s while holding %s", filepath.Base(pos.Filename), pos.Line, owner, id.Name, sel.Sel.Name, heldLock)
+				}
+				if xsel, ok := sel.X.(*ast.SelectorExpr); ok && xsel.Sel.Name == "store" {
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d: %s calls store.%s while holding %s", filepath.Base(pos.Filename), pos.Line, owner, sel.Sel.Name, heldLock)
+				}
+				if sel.Sel.Name == "Tick" || sel.Sel.Name == "Screen" || sel.Sel.Name == "Write" {
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d: %s calls .%s while holding %s", filepath.Base(pos.Filename), pos.Line, owner, sel.Sel.Name, heldLock)
+				}
+				return true
+			})
+		}
+	}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		checkBlock(fn.Name.Name, fn.Body)
+	}
 }
 
 func filterSyncedMsgs(msgs []store.DiscMessage) []store.DiscMessage {

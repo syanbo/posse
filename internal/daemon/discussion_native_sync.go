@@ -12,11 +12,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"posse/internal/agent"
@@ -28,6 +29,7 @@ import (
 
 const (
 	nativeSyncFollowerLimit       = 400
+	nativeSyncExpandedTailLimit   = 2000
 	nativeSyncMaxKnownKeys        = 512
 	nativeSyncIdleFallbackPeriod  = 15 * time.Second
 	nativeSyncGrokMaxLineBytes    = 4 << 20
@@ -35,16 +37,22 @@ const (
 	nativeSyncTurnPrefixAssistant = "a:"
 	nativeSyncTurnPrefixPosse     = "p:"
 	nativeSyncTurnPrefixBaseline  = "b:"
+	nativeSyncTruncatedSuffix     = "\n\n…(truncated)"
 )
 
 // nativeSyncManager 管理每个存活原生机器人成员的反向同步状态；
-// mu 仅保护 entries 字典查找与删改，绝不在持锁期间执行任何磁盘 I/O 或 SQLite 调用。
+// mu 仅保护 entries 与 coldStartWorkers 内存字典查找与删改，绝不在持锁期间执行任何磁盘 I/O、SQLite 调用或阻塞获取 entry.mu。
 type nativeSyncManager struct {
-	mu      sync.Mutex
-	entries map[string]*nativeSyncEntry
+	mu               sync.Mutex
+	entries          map[string]*nativeSyncEntry
+	coldStartWorkers map[string]string // memberID -> 冷启动待锚定的 workerID
 
 	kickMu sync.Mutex
 	kicked map[string]bool
+
+	// 供单测验证空闲节流与 Grok 文件缓存命中率的只读计数，无锁零开销。
+	targetResolveCalls   atomic.Uint64
+	grokHistoryReadCalls atomic.Uint64
 }
 
 type nativeSyncEntry struct {
@@ -52,19 +60,30 @@ type nativeSyncEntry struct {
 	workerID        string
 	agent           string
 	sessionID       string
+	resolvedPath    string
 	follower        *chatfeed.Follower
 	initialized     bool
-	lastActivitySig string
+	lastFastSig     string
+	lastPathStatSig string
 	lastScannedAt   time.Time
 
 	pendingMsgs []history.ChatMessage
 	inPosseTurn bool
 	knownKeys   map[string]struct{}
 	knownOrder  []string
+	// volatileOcc 记录无原生 UUID 行（如 Antigravity 秒级时间戳）在当前会话内同指纹的出现次数，
+	// 保证跨增量 Tick 与重启全量快照对同秒同文消息产出一致的 #2/#3 消歧幂等键。
+	volatileOcc map[string]int
 
-	// Grok 专用游标与 hook 快照序号，严禁读 agent-transcripts/*.jsonl。
+	// Grok 专用游标、数据来源、文件 stat 缓存与 hook 快照序号，严禁读 agent-transcripts/*.jsonl。
+	grokSource        string // "" | "hook" | "history"
 	grokLastStopSeq   uint64
 	grokLastPromptSeq uint64
+	grokHistPath      string
+	grokHistSize      int64
+	grokHistMtime     int64
+	grokHistBusy      bool
+	grokHistValid     bool
 }
 
 func (e *nativeSyncEntry) addKnownKey(rawKey string) {
@@ -95,6 +114,14 @@ func (e *nativeSyncEntry) hasKnownKey(rawKey string) bool {
 	return ok
 }
 
+func (e *nativeSyncEntry) resetGrokHistCache() {
+	e.grokHistPath = ""
+	e.grokHistSize = 0
+	e.grokHistMtime = 0
+	e.grokHistBusy = false
+	e.grokHistValid = false
+}
+
 func (d *Daemon) getOrCreateNativeSyncEntry(memberID string) *nativeSyncEntry {
 	d.disc.nativeSync.mu.Lock()
 	defer d.disc.nativeSync.mu.Unlock()
@@ -109,12 +136,62 @@ func (d *Daemon) getOrCreateNativeSyncEntry(memberID string) *nativeSyncEntry {
 	return e
 }
 
+func (d *Daemon) markColdNativeSyncPending(memberID, workerID string) {
+	if memberID == "" || workerID == "" {
+		return
+	}
+	d.disc.nativeSync.mu.Lock()
+	if d.disc.nativeSync.coldStartWorkers == nil {
+		d.disc.nativeSync.coldStartWorkers = make(map[string]string)
+	}
+	d.disc.nativeSync.coldStartWorkers[memberID] = workerID
+	d.disc.nativeSync.mu.Unlock()
+}
+
+func (d *Daemon) isColdNativeSyncPending(memberID, workerID string) bool {
+	if memberID == "" || workerID == "" {
+		return false
+	}
+	d.disc.nativeSync.mu.Lock()
+	ok := d.disc.nativeSync.coldStartWorkers[memberID] == workerID
+	d.disc.nativeSync.mu.Unlock()
+	return ok
+}
+
+func (d *Daemon) clearColdNativeSyncPending(memberID, workerID string) {
+	if memberID == "" {
+		return
+	}
+	d.disc.nativeSync.mu.Lock()
+	if workerID == "" || d.disc.nativeSync.coldStartWorkers[memberID] == workerID {
+		delete(d.disc.nativeSync.coldStartWorkers, memberID)
+	}
+	d.disc.nativeSync.mu.Unlock()
+}
+
 func (d *Daemon) dropNativeBotSync(memberID string) {
 	if memberID == "" {
 		return
 	}
 	d.disc.nativeSync.mu.Lock()
 	delete(d.disc.nativeSync.entries, memberID)
+	delete(d.disc.nativeSync.coldStartWorkers, memberID)
+	d.disc.nativeSync.mu.Unlock()
+}
+
+func (d *Daemon) dropNativeBotSyncForDiscussion(discKey string) {
+	if discKey == "" || d.store == nil {
+		return
+	}
+	ms, err := d.store.Members(discKey)
+	if err != nil || len(ms) == 0 {
+		return
+	}
+	d.disc.nativeSync.mu.Lock()
+	for _, m := range ms {
+		delete(d.disc.nativeSync.entries, m.ID)
+		delete(d.disc.nativeSync.coldStartWorkers, m.ID)
+	}
 	d.disc.nativeSync.mu.Unlock()
 }
 
@@ -124,13 +201,18 @@ func (d *Daemon) dropNativeBotSyncByWorker(workerID string) {
 	}
 	d.disc.nativeSync.mu.Lock()
 	for mid, e := range d.disc.nativeSync.entries {
-		// 仅比对创建/上次扫描记录的 workerID；若恰在并发更新中也由下一轮 GC 兜底。
+		// 仅非阻塞比对上次扫描记录的 workerID；若恰在并发更新中也由下一轮 GC 兜底。
 		if e.mu.TryLock() {
 			match := e.workerID == workerID
 			e.mu.Unlock()
 			if match {
 				delete(d.disc.nativeSync.entries, mid)
 			}
+		}
+	}
+	for mid, wid := range d.disc.nativeSync.coldStartWorkers {
+		if wid == workerID {
+			delete(d.disc.nativeSync.coldStartWorkers, mid)
 		}
 	}
 	d.disc.nativeSync.mu.Unlock()
@@ -152,43 +234,143 @@ func (d *Daemon) pruneNativeBotSyncEntries(liveMembers map[string]string) {
 			}
 		}
 	}
+	for mid, wid := range d.disc.nativeSync.coldStartWorkers {
+		if wantWorker, alive := liveMembers[mid]; !alive || wid != wantWorker {
+			delete(d.disc.nativeSync.coldStartWorkers, mid)
+		}
+	}
 	d.disc.nativeSync.mu.Unlock()
 }
 
-// recordNativeSyncUserDigest 记录 Posse 通过 startRound/continueRound 注入给原生机器人的用户提示摘要，
-// 覆盖后续走向 done / stopped / interrupted 全终态，确保反向同步命中摘要时不双写。
-func (d *Daemon) recordNativeSyncUserDigest(memberID, primaryPrompt, altPrompt string, at time.Time) {
+// recordNativeSyncUserDigest 记录 Posse 注入给原生机器人的用户提示或系统提醒摘要（同口径兼容贴图路径与 Grok 清洗）。
+func (d *Daemon) recordNativeSyncUserDigest(memberID, agentName, primaryPrompt, altPrompt, execID string, at time.Time) {
 	if d.store == nil || memberID == "" {
 		return
 	}
-	dig := store.NativeSyncDigest(primaryPrompt)
-	alt := store.NativeSyncDigest(altPrompt)
+	dig, alt := store.NativeSyncUserDigestPair(agentName, primaryPrompt, altPrompt)
 	if dig == "" && alt == "" {
 		return
 	}
-	if err := d.store.RecordNativeSyncDigest(memberID, store.NativeSyncRoleUser, dig, alt, at); err != nil {
+	if err := d.store.RecordNativeSyncDigest(memberID, store.NativeSyncRoleUser, dig, alt, execID, at); err != nil {
 		log.Printf("native sync: record user digest for %s: %v", memberID, err)
 	}
 }
 
-// initColdNativeSyncBaselineIfEmpty 在原生机器人冷启动全新会话（且磁盘尚无旧 transcript）时立即锚定空基线游标，
-// 避免冷启动首轮结束后、用户紧接着在终端直输前尚未经历首拍同步而被误当旧历史基线吞掉。
-func (d *Daemon) initColdNativeSyncBaselineIfEmpty(memberID string, s *session) {
-	if d.store == nil || memberID == "" || s == nil {
+// recordNativeSyncNudgeDigest 在原生机器人终端收到非 native_prompt 系统提醒（如 LocalOnly 子任务 taskAsk）时登记去重摘要，
+// 防止反向同步将内部协调提醒与内部回复误写入聊天窗。
+func (d *Daemon) recordNativeSyncNudgeDigest(terminalID, text, msgID string) string {
+	if d.store == nil || terminalID == "" || strings.TrimSpace(text) == "" || msgID == "" {
+		return ""
+	}
+	m, err := d.store.MemberByWorker(terminalID)
+	if err != nil || m.RemovedAt != nil {
+		return ""
+	}
+	disc, derr := d.store.Discussion(m.Discussion)
+	if derr != nil || disc.Status != store.DiscussionActive || !d.isNativeBotSession(disc, m) {
+		return ""
+	}
+	execKey := "nudge:" + msgID
+	d.recordNativeSyncUserDigest(m.ID, cmp.Or(m.NativeAgent, m.Agent), text, "", execKey, time.Now())
+	return execKey
+}
+
+// cleanupAbortedDeliverDigests 在 deliver 尚未提交 \r 就中止时清理预写摘要，避免未送达的 Posse 提示或系统提醒污染后续同文直输。
+func (d *Daemon) cleanupAbortedDeliverDigests(s *session, prevRoundAt time.Time, batch nudgeBatch) {
+	if d.store == nil {
 		return
 	}
-	st := s.Agent()
-	sid := strings.TrimSpace(st.SessionID)
-	if sid == "" {
+	if s != nil && !prevRoundAt.IsZero() && s.lastBusy().After(prevRoundAt) {
 		return
 	}
-	path := strings.TrimSpace(st.TranscriptPath)
-	if path != "" {
-		if fi, err := os.Stat(path); err == nil && !fi.IsDir() && fi.Size() > 0 {
+	if batch.nudgeDigestKey != "" {
+		_ = d.store.DeleteNativeSyncDigestsByExec(batch.nudgeDigestKey)
+	}
+	for _, execID := range batch.workerExecIDs {
+		if execID == "" {
+			continue
+		}
+		ex, err := d.store.Execution(execID)
+		if err != nil || !store.ExecActive(ex.State) {
+			_ = d.store.DeleteNativeSyncDigestsByExec(execID)
+		}
+	}
+}
+
+// cleanupUndeliveredNativeSyncDigests 在轮次被停止时核对本轮 native_prompt 是否从未送进 PTY；
+// 若仍未提醒且终端未进入工作态，则按 exec_id 删除预写摘要防止后续同文直输被误吞。
+func (d *Daemon) cleanupUndeliveredNativeSyncDigests(x store.Execution, s *session) {
+	if d.store == nil || x.ID == "" || x.TaskID == "" {
+		return
+	}
+	if s != nil {
+		if rs := roundStartFor(s, x); !rs.IsZero() && s.lastBusy().After(rs) {
 			return
 		}
 	}
-	_ = d.store.UpdateMemberNativeSyncCursor(memberID, sid, "", 0)
+	msgs, err := d.store.Inbox(store.Inbox{TaskID: x.TaskID, Unread: true, Unnudged: true})
+	if err != nil || len(msgs) == 0 {
+		return
+	}
+	for _, msg := range msgs {
+		if msg.Kind == store.MsgKindNativePrompt {
+			_ = d.store.DeleteNativeSyncDigestsByExec(x.ID)
+			return
+		}
+	}
+}
+
+// cleanupGrokHookOnlyUserDigest 在 Grok 2.x 无 chat_history.jsonl 且未收到 UserPromptSubmit 正文的纯 Stop hook 模式下，
+// 轮次结算时清理不会再被消费的 user 摘要（保留 assistant 摘要供 Stop 快照去重）。
+func (d *Daemon) cleanupGrokHookOnlyUserDigest(memberID, execID string, s *session) {
+	if d.store == nil || memberID == "" || execID == "" {
+		return
+	}
+	m, err := d.store.Member(memberID)
+	if err != nil {
+		return
+	}
+	ag := agent.NormalizeName(cmp.Or(m.NativeAgent, m.Agent))
+	if ag == "" && s != nil {
+		ag = agent.NormalizeName(s.agentName())
+	}
+	if ag != "grok" {
+		return
+	}
+	var reported, sid string
+	var promptSeq uint64
+	if s != nil {
+		st := s.Agent()
+		sid = strings.TrimSpace(cmp.Or(st.SessionID, m.NativeSessionID))
+		reported = st.TranscriptPath
+		_, promptSeq = s.latestSyncHookSeqs()
+	} else {
+		sid = strings.TrimSpace(m.NativeSessionID)
+	}
+	if promptSeq > 0 {
+		return
+	}
+	if resolveGrokChatHistoryPath(d.agentDataHome(), sid, reported, m.NativeTranscriptPath) != "" {
+		return
+	}
+	_ = d.store.DeleteNativeSyncUserDigestsByExec(execID)
+}
+
+// anchorColdNativeSyncCursor 经 canDispatch 与 beginWorkspaceOperation 交接门禁锚定冷启动新会话的空同步游标。
+func (d *Daemon) anchorColdNativeSyncCursor(memberID, sessionID string) bool {
+	if d.store == nil || memberID == "" || sessionID == "" || !d.canDispatch() {
+		return false
+	}
+	_, finish, err := d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return false
+	}
+	defer finish()
+	if !d.canDispatch() {
+		return false
+	}
+	_, err = d.store.AnchorColdNativeSyncCursor(memberID, sessionID)
+	return err == nil
 }
 
 // kickNativeBotSync 按 workerID 合并触发一次异步反向同步，避免短时间密集 hook 产生 goroutine 风暴。
@@ -269,54 +451,121 @@ func (d *Daemon) syncNativeBotSessionFor(m store.Member, s *session, force bool)
 	if d.store == nil || s == nil || !s.Running() || !d.canDispatch() {
 		return
 	}
+
+	// 先用纯内存轻量信号与已缓存单路径 stat 做空闲节流短路，
+	// 避免静止空闲成员每 3s 扫进程 FD、Glob 目录或查多次 SQLite；
+	// 同时当 CLI 在 PTY 静默后异步刷盘 transcript 时仍可凭 O(1) stat 变化即时感知。
+	busy := isNativeSyncSessionBusy(s)
+	fastSig := nativeSyncFastSignature(s, m, busy)
+	coldPending := d.isColdNativeSyncPending(m.ID, s.ID)
+
+	entry := d.getOrCreateNativeSyncEntry(m.ID)
+	entry.mu.Lock()
+	fastUnchanged := entry.initialized && !busy && len(entry.pendingMsgs) == 0 && !coldPending &&
+		entry.workerID == s.ID && entry.lastFastSig == fastSig &&
+		time.Since(entry.lastScannedAt) < nativeSyncIdleFallbackPeriod
+	curPathStat := ""
+	if entry.resolvedPath != "" {
+		curPathStat = cachedPathStatSig(entry.resolvedPath)
+	}
+	if !force && fastUnchanged && curPathStat == entry.lastPathStatSig {
+		entry.mu.Unlock()
+		return
+	}
+
 	disc, derr := d.store.Discussion(m.Discussion)
 	if derr != nil || disc.Status != store.DiscussionActive || !d.isNativeBotSession(disc, m) {
+		entry.mu.Unlock()
 		return
 	}
 	// 正在执行 Posse 注入轮次时跳过反向同步，待该轮次结算（done/stopped/interrupted）后再统一消费摘要并推进游标。
 	if active, aerr := d.store.MemberHasActiveExecution(m.ID); aerr != nil || active {
+		entry.mu.Unlock()
 		return
 	}
-
-	curAgent, curSID, curPath := d.resolveNativeSyncTarget(m, s)
-	if curAgent == "" || curSID == "" {
-		return
-	}
-
-	busy := isNativeSyncSessionBusy(s)
-	sig := nativeSyncActivitySignature(s, m, curSID, curPath, busy)
-
-	entry := d.getOrCreateNativeSyncEntry(m.ID)
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-
-	// 空闲节流：终端状态、输出时间戳、游标均未变化且无未闭合挂起回合时跳过扫盘。
-	if !force && entry.initialized && !busy && len(entry.pendingMsgs) == 0 &&
-		entry.workerID == s.ID && entry.sessionID == curSID &&
-		entry.lastActivitySig == sig && time.Since(entry.lastScannedAt) < nativeSyncIdleFallbackPeriod {
-		return
-	}
-	entry.lastActivitySig = sig
-	entry.lastScannedAt = time.Now()
-	entry.workerID = s.ID
-
 	if !d.canDispatch() {
+		entry.mu.Unlock()
 		return
 	}
 	freshMember, ferr := d.store.Member(m.ID)
 	if ferr != nil || freshMember.RemovedAt != nil || freshMember.Worker != s.ID {
+		entry.mu.Unlock()
 		return
 	}
 	m = freshMember
 
-	if curAgent == "grok" {
-		d.syncGrokNativeMemberLocked(entry, disc, m, s, curSID, curPath, busy)
+	var curAgent, curSID, curPath string
+	if !force && fastUnchanged && entry.agent != "" && entry.sessionID != "" && entry.resolvedPath != "" {
+		// 仅已知 transcript 文件本身追加刷盘，直接复用已解析目标，免去重复 FD 枚举与 Glob 扫盘。
+		curAgent, curSID, curPath = entry.agent, entry.sessionID, entry.resolvedPath
+	} else {
+		curAgent, curSID, curPath = d.resolveNativeSyncTarget(m, s)
+	}
+	if curAgent == "" || curSID == "" {
+		entry.mu.Unlock()
 		return
 	}
-	d.syncFollowerNativeMemberLocked(entry, disc, m, s, curAgent, curSID, curPath, busy)
+
+	entry.workerID = s.ID
+	entry.resolvedPath = curPath
+	entry.lastScannedAt = time.Now()
+	if curAgent == "grok" {
+		d.syncGrokNativeMemberLocked(entry, disc, m, s, curSID, curPath, busy, coldPending)
+	} else {
+		d.syncFollowerNativeMemberLocked(entry, disc, m, s, curAgent, curSID, curPath, busy, coldPending)
+		if entry.follower != nil && entry.follower.Path() != "" {
+			entry.resolvedPath = entry.follower.Path()
+		}
+	}
+	// 用落库后的最新游标与最新文件 stat 刷新缓存签名，保证同步完成后的空闲周期立刻命中节流短路。
+	if afterM, aerr := d.store.Member(m.ID); aerr == nil {
+		entry.lastFastSig = nativeSyncFastSignature(s, afterM, busy)
+	} else {
+		entry.lastFastSig = nativeSyncFastSignature(s, m, busy)
+	}
+	if entry.resolvedPath != "" {
+		entry.lastPathStatSig = cachedPathStatSig(entry.resolvedPath)
+	} else {
+		entry.lastPathStatSig = ""
+	}
+	initialized := entry.initialized
+	entry.mu.Unlock()
+
+	if coldPending && initialized {
+		d.clearColdNativeSyncPending(m.ID, s.ID)
+	}
+}
+
+// cachedPathStatSig 对已解析的单一 transcript 路径（含 OpenCode 的 dbPath#sid 及其 WAL）做 O(1) stat 签名，
+// 不做目录遍历、不打开文件、不扫描进程 FD。
+func cachedPathStatSig(path string) string {
+	if path == "" {
+		return ""
+	}
+	basePath := path
+	isSQLite := false
+	if idx := strings.IndexByte(path, '#'); idx > 0 {
+		basePath = path[:idx]
+		isSQLite = true
+	}
+	var b strings.Builder
+	appendStat := func(p string) {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			b.WriteString(strconv.FormatInt(fi.Size(), 10))
+			b.WriteByte(':')
+			b.WriteString(strconv.FormatInt(fi.ModTime().UnixNano(), 10))
+		}
+	}
+	appendStat(basePath)
+	if isSQLite {
+		b.WriteByte('|')
+		appendStat(basePath + "-wal")
+	}
+	return b.String()
 }
 
 func (d *Daemon) resolveNativeSyncTarget(m store.Member, s *session) (agentName, sessionID, transcriptPath string) {
+	d.disc.nativeSync.targetResolveCalls.Add(1)
 	agentName = agent.NormalizeName(cmp.Or(s.agentName(), m.NativeAgent, m.Agent))
 	if !slices.Contains(agent.Known, agentName) {
 		return "", "", ""
@@ -389,16 +638,15 @@ func isNativeSyncSessionBusy(s *session) bool {
 	return false
 }
 
-func nativeSyncActivitySignature(s *session, m store.Member, sid, path string, busy bool) string {
+func nativeSyncFastSignature(s *session, m store.Member, busy bool) string {
 	st := s.Agent()
-	_, _, stopSeq, _ := s.syncStopReplySnapshot()
-	_, promptSeq, _ := s.grokPromptSnapshot()
+	stopSeq, promptSeq := s.latestSyncHookSeqs()
 	var b strings.Builder
 	b.WriteString(s.ID)
 	b.WriteByte('|')
-	b.WriteString(sid)
+	b.WriteString(st.SessionID)
 	b.WriteByte('|')
-	b.WriteString(path)
+	b.WriteString(st.TranscriptPath)
 	b.WriteByte('|')
 	b.WriteString(strconv.FormatInt(s.LastOutput().UnixNano(), 10))
 	b.WriteByte('|')
@@ -407,6 +655,8 @@ func nativeSyncActivitySignature(s *session, m store.Member, sid, path string, b
 	b.WriteString(st.Status)
 	b.WriteByte('|')
 	b.WriteString(strconv.FormatInt(st.At.UnixNano(), 10))
+	b.WriteByte('|')
+	b.WriteString(strconv.Itoa(len(st.Subagents)))
 	b.WriteByte('|')
 	b.WriteString(strconv.FormatUint(stopSeq, 10))
 	b.WriteByte('|')
@@ -418,6 +668,14 @@ func nativeSyncActivitySignature(s *session, m store.Member, sid, path string, b
 		b.WriteByte('0')
 	}
 	b.WriteByte('|')
+	b.WriteString(m.Agent)
+	b.WriteByte('|')
+	b.WriteString(m.NativeAgent)
+	b.WriteByte('|')
+	b.WriteString(m.NativeSessionID)
+	b.WriteByte('|')
+	b.WriteString(m.NativeTranscriptPath)
+	b.WriteByte('|')
 	b.WriteString(m.NativeSyncSessionID)
 	b.WriteByte('|')
 	b.WriteString(m.NativeSyncTurnKey)
@@ -428,7 +686,7 @@ func nativeSyncActivitySignature(s *session, m store.Member, sid, path string, b
 
 // --- Claude / Codex / OpenCode / Antigravity：基于 chatfeed.Follower 的增量反向同步 ---
 
-func (d *Daemon) syncFollowerNativeMemberLocked(entry *nativeSyncEntry, disc store.Discussion, m store.Member, s *session, curAgent, curSID, curPath string, busy bool) {
+func (d *Daemon) syncFollowerNativeMemberLocked(entry *nativeSyncEntry, disc store.Discussion, m store.Member, s *session, curAgent, curSID, curPath string, busy, coldPending bool) {
 	needBaseline := m.NativeSyncSessionID != curSID
 
 	// 首次挂载或会话 ID/Agent 变更时重建 Follower；不做无指纹的裸偏移跳过，首次尾读即建立 FileMark 与 Antigravity/OpenCode 游标。
@@ -445,6 +703,9 @@ func (d *Daemon) syncFollowerNativeMemberLocked(entry *nativeSyncEntry, disc sto
 		entry.pendingMsgs = nil
 		entry.knownKeys = make(map[string]struct{})
 		entry.knownOrder = nil
+		entry.volatileOcc = nil
+		entry.grokSource = ""
+		entry.resetGrokHistCache()
 		if !needBaseline {
 			entry.inPosseTurn = strings.HasPrefix(m.NativeSyncTurnKey, nativeSyncTurnPrefixPosse)
 			entry.addKnownKey(m.NativeSyncTurnKey)
@@ -481,18 +742,30 @@ func (d *Daemon) syncFollowerNativeMemberLocked(entry *nativeSyncEntry, disc sto
 		}
 		return
 	case chatfeed.KindSnapshot, chatfeed.KindReplacement:
-		turns := parseSyncTurns(res.Messages, m.ID, curSID)
+		occMap := make(map[string]int)
+		turns := parseSyncTurnsWithOcc(res.Messages, m.ID, curSID, occMap)
 		if needBaseline {
-			d.baselineFollowerTurnsLocked(entry, disc, m, curSID, turns, res.EndOffset)
+			d.baselineFollowerTurnsLocked(entry, disc, m, curSID, turns, occMap, res.EndOffset, busy, coldPending)
 			return
 		}
 		entry.pendingMsgs = nil
 		startIdx, skipFirstUser, found := d.locateFollowerBoundary(entry, disc.Key, m, turns)
+		// 若 400 条常规尾窗因单轮大量工具步被顶出而失配，扩大尾窗重读再定界，避免误判整文件替换吞消息。
+		if !found && m.NativeSyncTurnKey != "" && shouldExpandNativeSyncTail(res.HasMore, entry.follower.Path(), m.NativeSyncOffset) {
+			if wider, werr := history.ReadChatTail(curAgent, curSID, entry.follower.Path(), nativeSyncExpandedTailLimit, 0); werr == nil && len(wider.Messages) > len(res.Messages) {
+				widerOcc := make(map[string]int)
+				widerTurns := parseSyncTurnsWithOcc(wider.Messages, m.ID, curSID, widerOcc)
+				if wi, wskip, wfound := d.locateFollowerBoundary(entry, disc.Key, m, widerTurns); wfound {
+					turns, occMap, startIdx, skipFirstUser, found = widerTurns, widerOcc, wi, wskip, true
+				}
+			}
+		}
 		if !found {
 			// 与历史游标及已入库消息均无重叠（文件被彻底替换成全新上下文）：安全重基线，不倒灌历史。
-			d.baselineFollowerTurnsLocked(entry, disc, m, curSID, turns, res.EndOffset)
+			d.baselineFollowerTurnsLocked(entry, disc, m, curSID, turns, occMap, res.EndOffset, busy, false)
 			return
 		}
+		entry.volatileOcc = occMap
 		for i := 0; i < startIdx; i++ {
 			entry.addKnownKey(turns[i].userKey)
 			entry.addKnownKey(turns[i].asstKey)
@@ -512,8 +785,9 @@ func (d *Daemon) syncFollowerNativeMemberLocked(entry *nativeSyncEntry, disc sto
 		return
 	case chatfeed.KindAppended:
 		if needBaseline {
-			turns := parseSyncTurns(res.Messages, m.ID, curSID)
-			d.baselineFollowerTurnsLocked(entry, disc, m, curSID, turns, res.EndOffset)
+			occMap := make(map[string]int)
+			turns := parseSyncTurnsWithOcc(res.Messages, m.ID, curSID, occMap)
+			d.baselineFollowerTurnsLocked(entry, disc, m, curSID, turns, occMap, res.EndOffset, busy, coldPending)
 			return
 		}
 		d.processFollowerDeltaLocked(entry, disc, m, curSID, res.Messages, res.EndOffset, busy)
@@ -521,16 +795,29 @@ func (d *Daemon) syncFollowerNativeMemberLocked(entry *nativeSyncEntry, disc sto
 	}
 }
 
+func shouldExpandNativeSyncTail(hasMore bool, path string, prevOffset int64) bool {
+	if hasMore {
+		return true
+	}
+	if path == "" || strings.Contains(path, "#") {
+		return false
+	}
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir() && fi.Size() >= prevOffset
+}
+
 type parsedSyncTurn struct {
 	userMsg     *history.ChatMessage
 	userText    string
 	userKey     string
+	userFP      string
 	userTime    time.Time
 	userClient  string
 	asstMsgs    []history.ChatMessage
 	asstReply   string
 	asstLastMsg *history.ChatMessage
 	asstKey     string
+	asstFP      string
 	asstTime    time.Time
 	asstClient  string
 	terminal    bool
@@ -538,13 +825,20 @@ type parsedSyncTurn struct {
 }
 
 func parseSyncTurns(msgs []history.ChatMessage, memberID, sessionID string) []parsedSyncTurn {
+	return parseSyncTurnsWithOcc(msgs, memberID, sessionID, make(map[string]int))
+}
+
+func parseSyncTurnsWithOcc(msgs []history.ChatMessage, memberID, sessionID string, volatileOcc map[string]int) []parsedSyncTurn {
+	if volatileOcc == nil {
+		volatileOcc = make(map[string]int)
+	}
 	var turns []parsedSyncTurn
 	var cur *parsedSyncTurn
 	flush := func() {
 		if cur == nil {
 			return
 		}
-		finalizeParsedTurn(cur, memberID, sessionID)
+		finalizeParsedTurn(cur, memberID, sessionID, volatileOcc)
 		turns = append(turns, *cur)
 		cur = nil
 	}
@@ -557,11 +851,20 @@ func parseSyncTurns(msgs []history.ChatMessage, memberID, sessionID string) []pa
 			}
 			flush()
 			mCopy := msg
-			uKey := stableNativeTurnKey(msg.ID, store.NativeSyncRoleUser, msgTimestampMs(msg), text)
+			tsMs := msgTimestampMs(msg)
+			var occ int
+			var fp string
+			if isVolatileNativeMsgID(msg.ID) {
+				fp = volatileTurnFingerprint(store.NativeSyncRoleUser, tsMs, text)
+				volatileOcc[fp]++
+				occ = volatileOcc[fp]
+			}
+			uKey := stableNativeTurnKeyOcc(msg.ID, store.NativeSyncRoleUser, tsMs, text, occ)
 			cur = &parsedSyncTurn{
 				userMsg:    &mCopy,
 				userText:   text,
 				userKey:    uKey,
+				userFP:     fp,
 				userTime:   msgTime(msg),
 				userClient: nativeSyncClientID(memberID, sessionID, store.NativeSyncRoleUser, uKey),
 			}
@@ -578,7 +881,7 @@ func parseSyncTurns(msgs []history.ChatMessage, memberID, sessionID string) []pa
 	return turns
 }
 
-func finalizeParsedTurn(t *parsedSyncTurn, memberID, sessionID string) {
+func finalizeParsedTurn(t *parsedSyncTurn, memberID, sessionID string, volatileOcc map[string]int) {
 	if len(t.asstMsgs) == 0 {
 		return
 	}
@@ -595,7 +898,16 @@ func finalizeParsedTurn(t *parsedSyncTurn, memberID, sessionID string) {
 	if last := lastAssistantTextMsg(t.asstMsgs); last != nil {
 		mCopy := *last
 		t.asstLastMsg = &mCopy
-		t.asstKey = stableNativeTurnKey(last.ID, store.NativeSyncRoleAssistant, msgTimestampMs(*last), t.asstReply)
+		tsMs := msgTimestampMs(*last)
+		var occ int
+		var fp string
+		if isVolatileNativeMsgID(last.ID) {
+			fp = volatileTurnFingerprint(store.NativeSyncRoleAssistant, tsMs, t.asstReply)
+			volatileOcc[fp]++
+			occ = volatileOcc[fp]
+		}
+		t.asstKey = stableNativeTurnKeyOcc(last.ID, store.NativeSyncRoleAssistant, tsMs, t.asstReply, occ)
+		t.asstFP = fp
 		t.asstTime = msgTime(*last)
 		t.asstClient = nativeSyncClientID(memberID, sessionID, store.NativeSyncRoleAssistant, t.asstKey)
 	}
@@ -610,14 +922,30 @@ func lastAssistantTextMsg(msgs []history.ChatMessage) *history.ChatMessage {
 	return nil
 }
 
-func (d *Daemon) baselineFollowerTurnsLocked(entry *nativeSyncEntry, disc store.Discussion, m store.Member, curSID string, turns []parsedSyncTurn, endOffset int64) {
+func (d *Daemon) baselineFollowerTurnsLocked(entry *nativeSyncEntry, disc store.Discussion, m store.Member, curSID string, turns []parsedSyncTurn, occMap map[string]int, endOffset int64, busy, coldPending bool) {
 	now := time.Now()
 	matcher := d.newDigestMatcher(m.ID, now)
+
+	// 冷启动或首次启用同步时，若前序回合命中待消费 Posse 摘要（如 Codex/Antigravity 首轮后 2s 窗口内用户紧接终端直输），
+	// 仅基线对齐到最后一条 Posse 回合，后续紧跟的终端直输回合正常同步入库而非整文件吞入基线。
+	baselineEnd := len(turns)
+	if (m.NativeSyncSessionID == "" || coldPending) && len(turns) > 0 {
+		lastPosseIdx := matcher.lastMatchedUserTurnIndex(len(turns), func(i int) string { return turns[i].userText })
+		if lastPosseIdx >= 0 && lastPosseIdx+1 < len(turns) {
+			baselineEnd = lastPosseIdx + 1
+		}
+	}
+
 	lastKey := ""
 	inPosse := false
-	for _, t := range turns {
+	committedOcc := make(map[string]int)
+	for i := 0; i < baselineEnd; i++ {
+		t := turns[i]
 		if t.userKey != "" {
 			entry.addKnownKey(t.userKey)
+			if t.userFP != "" {
+				committedOcc[t.userFP]++
+			}
 			if matcher.match(store.NativeSyncRoleUser, t.userText) {
 				inPosse = true
 				lastKey = nativeSyncTurnPrefixPosse + t.userKey
@@ -628,6 +956,9 @@ func (d *Daemon) baselineFollowerTurnsLocked(entry *nativeSyncEntry, disc store.
 		}
 		if t.asstKey != "" {
 			entry.addKnownKey(t.asstKey)
+			if t.asstFP != "" {
+				committedOcc[t.asstFP]++
+			}
 			if matcher.match(store.NativeSyncRoleAssistant, t.asstReply) || inPosse {
 				lastKey = nativeSyncTurnPrefixPosse + t.asstKey
 			} else {
@@ -636,9 +967,23 @@ func (d *Daemon) baselineFollowerTurnsLocked(entry *nativeSyncEntry, disc store.
 		}
 	}
 	entry.pendingMsgs = nil
-	entry.inPosseTurn = inPosse && len(turns) > 0 && turns[len(turns)-1].asstKey == ""
-	if d.commitNativeSyncTurns(disc.Key, m.ID, curSID, lastKey, endOffset, nil, matcher.consumed) {
-		entry.initialized = true
+	entry.volatileOcc = committedOcc
+	entry.inPosseTurn = inPosse && baselineEnd > 0 && turns[baselineEnd-1].asstKey == ""
+
+	baseOffset := endOffset
+	if baselineEnd < len(turns) {
+		baseOffset = 0
+	}
+	if !d.commitNativeSyncTurns(disc.Key, m.ID, curSID, lastKey, baseOffset, nil, matcher.consumed) {
+		return
+	}
+	entry.initialized = true
+	if baselineEnd < len(turns) {
+		m.NativeSyncSessionID = curSID
+		m.NativeSyncTurnKey = lastKey
+		m.NativeSyncOffset = baseOffset
+		entry.volatileOcc = occMap
+		d.processParsedTurnsLocked(entry, disc, m, curSID, turns[baselineEnd:], false, endOffset, busy)
 	}
 }
 
@@ -676,7 +1021,7 @@ func (d *Daemon) locateFollowerBoundary(entry *nativeSyncEntry, discKey string, 
 			return i + 1, false, true
 		}
 		if turns[i].userKey != "" && (entry.hasKnownKey(turns[i].userKey) || existing[turns[i].userClient]) {
-			entry.inPosseTurn = false
+			entry.inPosseTurn = strings.HasPrefix(m.NativeSyncTurnKey, nativeSyncTurnPrefixPosse) && !existing[turns[i].userClient]
 			return i, true, true
 		}
 	}
@@ -692,7 +1037,11 @@ func (d *Daemon) processFollowerDeltaLocked(entry *nativeSyncEntry, disc store.D
 		return
 	}
 	entry.pendingMsgs = nil
-	turns := parseSyncTurns(combined, m.ID, curSID)
+	occCopy := make(map[string]int, len(entry.volatileOcc))
+	for k, v := range entry.volatileOcc {
+		occCopy[k] = v
+	}
+	turns := parseSyncTurnsWithOcc(combined, m.ID, curSID, occCopy)
 	skipFirstUser := len(turns) > 0 && turns[0].userMsg == nil
 	d.processParsedTurnsLocked(entry, disc, m, curSID, turns, skipFirstUser, endOffset, busy)
 }
@@ -708,6 +1057,9 @@ func (d *Daemon) processParsedTurnsLocked(entry *nativeSyncEntry, disc store.Dis
 	lastKey := m.NativeSyncTurnKey
 	lastOff := m.NativeSyncOffset
 	cursorChanged := false
+	if entry.volatileOcc == nil {
+		entry.volatileOcc = make(map[string]int)
+	}
 
 	for i, turn := range turns {
 		isLast := i == len(turns)-1
@@ -715,6 +1067,9 @@ func (d *Daemon) processParsedTurnsLocked(entry *nativeSyncEntry, disc store.Dis
 		// 1. 处理本回合的 user 消息
 		if !(i == 0 && skipFirstUser) && turn.userKey != "" {
 			entry.addKnownKey(turn.userKey)
+			if turn.userFP != "" {
+				entry.volatileOcc[turn.userFP]++
+			}
 			if matcher.match(store.NativeSyncRoleUser, turn.userText) {
 				entry.inPosseTurn = true
 				lastKey = nativeSyncTurnPrefixPosse + turn.userKey
@@ -752,6 +1107,9 @@ func (d *Daemon) processParsedTurnsLocked(entry *nativeSyncEntry, disc store.Dis
 			}
 			if turn.asstKey != "" {
 				entry.addKnownKey(turn.asstKey)
+				if turn.asstFP != "" {
+					entry.volatileOcc[turn.asstFP]++
+				}
 				lastKey = nativeSyncTurnPrefixPosse + turn.asstKey
 				cursorChanged = true
 			}
@@ -771,6 +1129,9 @@ func (d *Daemon) processParsedTurnsLocked(entry *nativeSyncEntry, disc store.Dis
 			continue
 		}
 		entry.addKnownKey(turn.asstKey)
+		if turn.asstFP != "" {
+			entry.volatileOcc[turn.asstFP]++
+		}
 		// 兜底核对持久化 assistant 摘要（覆盖重启后 user 已消费但 assistant 延迟刷盘的竞态）。
 		if matcher.match(store.NativeSyncRoleAssistant, turn.asstReply) {
 			lastKey = nativeSyncTurnPrefixPosse + turn.asstKey
@@ -799,7 +1160,7 @@ func (d *Daemon) processParsedTurnsLocked(entry *nativeSyncEntry, disc store.Dis
 	}
 }
 
-// --- Grok 专用同步器：消费 chat_history.jsonl 轮次序号与 Stop/UserPromptSubmit hook 快照，严禁读 agent-transcripts/*.jsonl ---
+// --- Grok 专用同步器：消费 chat_history.jsonl 轮次槽位与 Stop/UserPromptSubmit hook 有界队列，严禁读 agent-transcripts/*.jsonl ---
 
 func isGrokAgentTranscriptPath(path string) bool {
 	if path == "" {
@@ -854,13 +1215,9 @@ type grokHistoryTurn struct {
 	UserText       string
 	AssistantText  string
 	Terminal       bool
+	UserKey        string
+	AsstKey        string
 }
-
-var (
-	grokSyncUserQueryRe  = regexp.MustCompile(`(?s)<user_query>(.*?)</user_query>`)
-	grokSyncImageFilesRe = regexp.MustCompile(`(?s)<image_files>.*?</image_files>`)
-	grokSyncTimestampRe  = regexp.MustCompile(`^\s*\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}[^\]]*\]?\s*`)
-)
 
 func readGrokChatHistoryTurns(path string) ([]grokHistoryTurn, error) {
 	if path == "" || isGrokAgentTranscriptPath(path) || filepath.Base(path) != "chat_history.jsonl" {
@@ -888,9 +1245,11 @@ func readGrokChatHistoryTurns(path string) ([]grokHistoryTurn, error) {
 			break
 		}
 		if rerr != nil {
+			assignGrokTurnKeys(turns)
 			return turns, rerr
 		}
 	}
+	assignGrokTurnKeys(turns)
 	return turns, nil
 }
 
@@ -913,7 +1272,7 @@ func applyGrokHistoryLine(raw []byte, turns *[]grokHistoryTurn) {
 		if rec.SyntheticReason != "" {
 			return
 		}
-		text := grokSyncCleanUserText(extractGrokJSONContent(rec.Content))
+		text := store.CleanGrokSyncUserText(extractGrokJSONContent(rec.Content))
 		if text == "" {
 			return
 		}
@@ -994,26 +1353,31 @@ func extractGrokJSONContent(raw json.RawMessage) string {
 	return ""
 }
 
-func grokSyncCleanUserText(raw string) string {
-	if m := grokSyncUserQueryRe.FindStringSubmatch(raw); len(m) == 2 {
-		return strings.TrimSpace(m[1])
+// assignGrokTurnKeys 为每轮 chat_history.jsonl 分配槽位级幂等键：
+// 1. 携带 prompt_index 时直接锚定 p:<prompt_index>，同时免疫历史头部裁剪与 Stop/晚刷盘多段拼接差异；
+// 2. 不携带 prompt_index 时按规范化 UserText（及重复序号）锚定槽位，不依赖易漂移的 Ordinal 或助手正文。
+func assignGrokTurnKeys(turns []grokHistoryTurn) {
+	userOcc := make(map[string]int, len(turns))
+	for i := range turns {
+		var slotSeed string
+		if turns[i].HasPromptIndex {
+			slotSeed = "p:" + strconv.Itoa(turns[i].PromptIndex)
+		} else {
+			normUser := store.NormalizeNativeSyncText(turns[i].UserText)
+			userOcc[normUser]++
+			occ := userOcc[normUser]
+			slotSeed = "u:" + normUser
+			if occ >= 2 {
+				slotSeed += "\x00#" + strconv.Itoa(occ)
+			}
+		}
+		turns[i].UserKey = grokSlotKey(store.NativeSyncRoleUser, slotSeed)
+		turns[i].AsstKey = grokSlotKey(store.NativeSyncRoleAssistant, slotSeed)
 	}
-	cleaned := grokSyncImageFilesRe.ReplaceAllString(raw, "")
-	if strings.Contains(cleaned, "<user_info>") || strings.Contains(cleaned, "<rules>") || strings.Contains(cleaned, "<agents_md>") {
-		return ""
-	}
-	cleaned = grokSyncTimestampRe.ReplaceAllString(cleaned, "")
-	return strings.TrimSpace(cleaned)
 }
 
-func grokStableTurnKey(role string, turn grokHistoryTurn, text string) string {
-	norm := store.NormalizeNativeSyncText(text)
-	// 若 chat_history.jsonl 携带 prompt_index，以 prompt_index 锚定轮次键，免疫压缩裁剪旧行导致的 ordinal 漂移。
-	idxTag := "o:" + strconv.Itoa(turn.Ordinal)
-	if turn.HasPromptIndex {
-		idxTag = "p:" + strconv.Itoa(turn.PromptIndex)
-	}
-	sum := sha256.Sum256([]byte("grok\x00" + role + "\x00" + idxTag + "\x00" + norm))
+func grokSlotKey(role, slotSeed string) string {
+	sum := sha256.Sum256([]byte("grok\x00" + role + "\x00" + slotSeed))
 	return "g:" + hex.EncodeToString(sum[:])
 }
 
@@ -1022,26 +1386,23 @@ func (d *Daemon) locateGrokHistoryStart(entry *nativeSyncEntry, discKey string, 
 	if wantKey == "" {
 		return 0, false, true
 	}
+	// 1. 优先精确匹配持久化槽位游标（含已由 Stop 快照闭合但文件尚未刷完的助手槽位）。
 	for i := len(turns) - 1; i >= 0; i-- {
-		t := turns[i]
-		if t.AssistantText != "" {
-			if aKey := grokStableTurnKey(store.NativeSyncRoleAssistant, t, t.AssistantText); aKey == wantKey {
-				return i + 1, false, true
-			}
+		if turns[i].AsstKey != "" && turns[i].AsstKey == wantKey {
+			return i + 1, false, true
 		}
-		if uKey := grokStableTurnKey(store.NativeSyncRoleUser, t, t.UserText); uKey == wantKey {
+		if turns[i].UserKey != "" && turns[i].UserKey == wantKey {
 			entry.inPosseTurn = strings.HasPrefix(m.NativeSyncTurnKey, nativeSyncTurnPrefixPosse)
 			return i, true, true
 		}
 	}
+	// 2. 回退核对内存已知键与 disc_messages 已落盘 nsync- 幂等键。
 	cands := make([]string, 0, len(turns)*2)
 	for _, t := range turns {
-		uKey := grokStableTurnKey(store.NativeSyncRoleUser, t, t.UserText)
-		cands = append(cands, nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleUser, uKey))
-		if t.AssistantText != "" {
-			aKey := grokStableTurnKey(store.NativeSyncRoleAssistant, t, t.AssistantText)
-			cands = append(cands, nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleAssistant, aKey))
-		}
+		cands = append(cands,
+			nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleUser, t.UserKey),
+			nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleAssistant, t.AsstKey),
+		)
 	}
 	existing, err := d.store.ExistingDiscMessageClientIDs(discKey, cands)
 	if err != nil {
@@ -1049,22 +1410,82 @@ func (d *Daemon) locateGrokHistoryStart(entry *nativeSyncEntry, discKey string, 
 	}
 	for i := len(turns) - 1; i >= 0; i-- {
 		t := turns[i]
-		if t.AssistantText != "" {
-			aKey := grokStableTurnKey(store.NativeSyncRoleAssistant, t, t.AssistantText)
-			if entry.hasKnownKey(aKey) || existing[nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleAssistant, aKey)] {
-				return i + 1, false, true
-			}
+		asstCID := nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleAssistant, t.AsstKey)
+		if entry.hasKnownKey(t.AsstKey) || existing[asstCID] {
+			return i + 1, false, true
 		}
-		uKey := grokStableTurnKey(store.NativeSyncRoleUser, t, t.UserText)
-		if entry.hasKnownKey(uKey) || existing[nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleUser, uKey)] {
-			entry.inPosseTurn = false
+		userCID := nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleUser, t.UserKey)
+		if entry.hasKnownKey(t.UserKey) || existing[userCID] {
+			entry.inPosseTurn = strings.HasPrefix(m.NativeSyncTurnKey, nativeSyncTurnPrefixPosse) && !existing[userCID]
 			return i, true, true
 		}
 	}
 	return 0, false, false
 }
 
-func (d *Daemon) syncGrokNativeMemberLocked(entry *nativeSyncEntry, disc store.Discussion, m store.Member, s *session, curSID, chatHistoryPath string, busy bool) {
+// locateGrokHookBridgeStart 处理 Grok 从纯 hook 模式（"h:..." 键空间）首次切入 chat_history.jsonl（"g:..." 键空间）的边界对齐：
+// 按最近已落盘的讨论消息正文摘要匹配已同步的最后一轮，既不双写旧轮次，也不把伴随文件出现的新回合吞进基线。
+func (d *Daemon) locateGrokHookBridgeStart(discKey, memberID string, turns []grokHistoryTurn) (startIdx int, skipFirstUser bool, found bool) {
+	recent, err := d.store.RecentLocalSyncedMessages(discKey, memberID, 40)
+	if err != nil || len(recent) == 0 {
+		return 0, false, false
+	}
+	userDigests := make(map[string]bool, len(recent))
+	asstDigests := make(map[string]bool, len(recent))
+	var truncatedAsstPrefixes []string
+	for _, msg := range recent {
+		switch msg.Kind {
+		case store.DiscUser:
+			if dig := store.NativeSyncDigest(msg.Body); dig != "" {
+				userDigests[dig] = true
+			}
+			if cleanDig := store.NativeSyncDigest(store.NativeSyncCleanUserText("grok", msg.Body)); cleanDig != "" {
+				userDigests[cleanDig] = true
+			}
+		case store.DiscReply:
+			if dig := store.NativeSyncDigest(msg.Body); dig != "" {
+				asstDigests[dig] = true
+			}
+			if strings.HasSuffix(msg.Body, nativeSyncTruncatedSuffix) {
+				if p := store.NormalizeNativeSyncText(strings.TrimSuffix(msg.Body, nativeSyncTruncatedSuffix)); p != "" {
+					truncatedAsstPrefixes = append(truncatedAsstPrefixes, p)
+				}
+			}
+		}
+	}
+	matchAsst := func(text string) bool {
+		if text == "" {
+			return false
+		}
+		if asstDigests[store.NativeSyncDigest(text)] {
+			return true
+		}
+		if len(truncatedAsstPrefixes) > 0 {
+			norm := store.NormalizeNativeSyncText(text)
+			for _, p := range truncatedAsstPrefixes {
+				if strings.HasPrefix(norm, p) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for i := len(turns) - 1; i >= 0; i-- {
+		t := turns[i]
+		if matchAsst(t.AssistantText) {
+			return i + 1, false, true
+		}
+		if userDigests[store.NativeSyncDigest(t.UserText)] {
+			if t.AssistantText != "" && i == len(turns)-1 {
+				return i, true, true
+			}
+			return i + 1, false, true
+		}
+	}
+	return 0, false, false
+}
+
+func (d *Daemon) syncGrokNativeMemberLocked(entry *nativeSyncEntry, disc store.Discussion, m store.Member, s *session, curSID, chatHistoryPath string, busy, coldPending bool) {
 	needBaseline := m.NativeSyncSessionID != curSID
 	if entry.sessionID != curSID || entry.agent != "grok" {
 		entry.agent = "grok"
@@ -1073,64 +1494,62 @@ func (d *Daemon) syncGrokNativeMemberLocked(entry *nativeSyncEntry, disc store.D
 		entry.pendingMsgs = nil
 		entry.knownKeys = make(map[string]struct{})
 		entry.knownOrder = nil
+		entry.volatileOcc = nil
 		entry.initialized = false
+		entry.grokSource = ""
 		entry.grokLastStopSeq = 0
 		entry.grokLastPromptSeq = 0
+		entry.resetGrokHistCache()
 		if !needBaseline {
 			entry.inPosseTurn = strings.HasPrefix(m.NativeSyncTurnKey, nativeSyncTurnPrefixPosse)
 			entry.addKnownKey(m.NativeSyncTurnKey)
+			if strings.HasPrefix(stripTurnKeyPrefix(m.NativeSyncTurnKey), "h:") {
+				entry.grokSource = "hook"
+			} else if strings.HasPrefix(stripTurnKeyPrefix(m.NativeSyncTurnKey), "g:") {
+				entry.grokSource = "history"
+			}
 		} else {
 			entry.inPosseTurn = false
 		}
 	}
 
-	stopReply, stopTrunc, stopSeq, stopAt := s.syncStopReplySnapshot()
-	hookPrompt, promptSeq, promptAt := s.grokPromptSnapshot()
+	latestStopSeq, latestPromptSeq := s.latestSyncHookSeqs()
 
-	turns, histErr := readGrokChatHistoryTurns(chatHistoryPath)
-	hasChatHistory := histErr == nil
+	// Grok 文件 stat 缓存：chat_history.jsonl 大小、修改时间、忙碌态与 hook 序号均未变时直接跳过全文件重读解析。
+	var histSize, histMtime int64
+	hasHistStat := false
+	if chatHistoryPath != "" && !isGrokAgentTranscriptPath(chatHistoryPath) && filepath.Base(chatHistoryPath) == "chat_history.jsonl" {
+		if fi, err := os.Stat(chatHistoryPath); err == nil && !fi.IsDir() {
+			histSize = fi.Size()
+			histMtime = fi.ModTime().UnixNano()
+			hasHistStat = true
+			if !needBaseline && entry.initialized && entry.grokSource == "history" && entry.grokHistValid &&
+				entry.grokHistPath == chatHistoryPath && entry.grokHistSize == histSize && entry.grokHistMtime == histMtime &&
+				entry.grokHistBusy == busy && latestStopSeq == entry.grokLastStopSeq && latestPromptSeq == entry.grokLastPromptSeq {
+				return
+			}
+		}
+	}
+
+	var turns []grokHistoryTurn
+	hasChatHistory := false
+	if hasHistStat {
+		d.disc.nativeSync.grokHistoryReadCalls.Add(1)
+		if parsed, herr := readGrokChatHistoryTurns(chatHistoryPath); herr == nil {
+			turns = parsed
+			hasChatHistory = true
+			entry.grokHistPath = chatHistoryPath
+			entry.grokHistSize = histSize
+			entry.grokHistMtime = histMtime
+			entry.grokHistBusy = busy
+			entry.grokHistValid = true
+		}
+	} else {
+		entry.resetGrokHistCache()
+	}
 
 	if needBaseline {
-		now := time.Now()
-		matcher := d.newDigestMatcher(m.ID, now)
-		lastKey := ""
-		var lastOff int64
-		inPosse := false
-		if hasChatHistory {
-			for _, t := range turns {
-				uKey := grokStableTurnKey(store.NativeSyncRoleUser, t, t.UserText)
-				entry.addKnownKey(uKey)
-				lastOff = int64(t.Ordinal)*2 - 1
-				if matcher.match(store.NativeSyncRoleUser, t.UserText) {
-					inPosse = true
-					lastKey = nativeSyncTurnPrefixPosse + uKey
-				} else {
-					inPosse = false
-					lastKey = nativeSyncTurnPrefixBaseline + uKey
-				}
-				if t.Terminal && t.AssistantText != "" {
-					aKey := grokStableTurnKey(store.NativeSyncRoleAssistant, t, t.AssistantText)
-					entry.addKnownKey(aKey)
-					lastOff = int64(t.Ordinal) * 2
-					if matcher.match(store.NativeSyncRoleAssistant, t.AssistantText) || inPosse {
-						lastKey = nativeSyncTurnPrefixPosse + aKey
-					} else {
-						lastKey = nativeSyncTurnPrefixBaseline + aKey
-					}
-				}
-			}
-		} else if stopReply != "" && !stopTrunc {
-			// 首次绑定若刚完成冷启动 Posse 轮次，顺手消费其 Stop 快照并记入基线序号防重放。
-			if matcher.match(store.NativeSyncRoleAssistant, stopReply) {
-				lastKey = nativeSyncTurnPrefixPosse + stableNativeTurnKey("", store.NativeSyncRoleAssistant, stopAt.UnixMilli(), stopReply)
-			}
-		}
-		entry.grokLastStopSeq = stopSeq
-		entry.grokLastPromptSeq = promptSeq
-		entry.inPosseTurn = inPosse && (!hasChatHistory || (len(turns) > 0 && !turns[len(turns)-1].Terminal))
-		if d.commitNativeSyncTurns(disc.Key, m.ID, curSID, lastKey, lastOff, nil, matcher.consumed) {
-			entry.initialized = true
-		}
+		d.baselineGrokTurnsLocked(entry, disc, m, s, curSID, turns, hasChatHistory, busy, coldPending)
 		return
 	}
 
@@ -1142,170 +1561,353 @@ func (d *Daemon) syncGrokNativeMemberLocked(entry *nativeSyncEntry, disc store.D
 	cursorChanged := false
 
 	if hasChatHistory {
-		// 统一按持久化 turnKey 与已入库 client_id 定位续跟边界，天然兼容文件原地重写与压缩裁剪（无论总轮次增减或不变）。
+		wantKey := stripTurnKeyPrefix(m.NativeSyncTurnKey)
+		fromHook := entry.grokSource == "hook" || strings.HasPrefix(wantKey, "h:")
 		startIdx, skipFirstUser, found := d.locateGrokHistoryStart(entry, disc.Key, m, curSID, turns)
+		if !found && fromHook {
+			startIdx, skipFirstUser, found = d.locateGrokHookBridgeStart(disc.Key, m.ID, turns)
+			if found && startIdx >= len(turns) && len(turns) > 0 {
+				// 已同步轮次与文件尾部完全对齐：将游标键空间平滑迁转到 "g:..."，不重复插入。
+				lastT := turns[len(turns)-1]
+				for _, t := range turns {
+					entry.addKnownKey(t.UserKey)
+					entry.addKnownKey(t.AsstKey)
+				}
+				bridgeKey := nativeSyncTurnPrefixAssistant + lastT.AsstKey
+				if lastT.AssistantText == "" {
+					bridgeKey = nativeSyncTurnPrefixUser + lastT.UserKey
+				}
+				entry.grokSource = "history"
+				entry.grokLastStopSeq = latestStopSeq
+				entry.grokLastPromptSeq = latestPromptSeq
+				d.commitNativeSyncTurns(disc.Key, m.ID, curSID, bridgeKey, int64(lastT.Ordinal)*2, nil, nil)
+				entry.initialized = true
+				return
+			}
+		}
 		if !found {
 			// 与已知历史无任何重叠（文件被彻底替换）：重基线不倒灌
 			var bKey string
 			var bOff int64
 			for _, t := range turns {
-				uKey := grokStableTurnKey(store.NativeSyncRoleUser, t, t.UserText)
-				entry.addKnownKey(uKey)
-				bKey = nativeSyncTurnPrefixBaseline + uKey
+				entry.addKnownKey(t.UserKey)
+				bKey = nativeSyncTurnPrefixBaseline + t.UserKey
 				bOff = int64(t.Ordinal)*2 - 1
 				if t.Terminal && t.AssistantText != "" {
-					aKey := grokStableTurnKey(store.NativeSyncRoleAssistant, t, t.AssistantText)
-					entry.addKnownKey(aKey)
-					bKey = nativeSyncTurnPrefixBaseline + aKey
+					entry.addKnownKey(t.AsstKey)
+					bKey = nativeSyncTurnPrefixBaseline + t.AsstKey
 					bOff = int64(t.Ordinal) * 2
 				}
 			}
+			entry.grokSource = "history"
+			entry.grokLastStopSeq = latestStopSeq
+			entry.grokLastPromptSeq = latestPromptSeq
 			d.commitNativeSyncTurns(disc.Key, m.ID, curSID, bKey, bOff, nil, nil)
 			entry.initialized = true
 			return
 		}
+		entry.grokSource = "history"
 		for i := 0; i < startIdx; i++ {
-			entry.addKnownKey(grokStableTurnKey(store.NativeSyncRoleUser, turns[i], turns[i].UserText))
-			if turns[i].AssistantText != "" {
-				entry.addKnownKey(grokStableTurnKey(store.NativeSyncRoleAssistant, turns[i], turns[i].AssistantText))
-			}
+			entry.addKnownKey(turns[i].UserKey)
+			entry.addKnownKey(turns[i].AsstKey)
 		}
 		if skipFirstUser && startIdx < len(turns) {
-			entry.addKnownKey(grokStableTurnKey(store.NativeSyncRoleUser, turns[startIdx], turns[startIdx].UserText))
+			entry.addKnownKey(turns[startIdx].UserKey)
 		}
-		for i := startIdx; i < len(turns); i++ {
-			t := turns[i]
-			isLast := i == len(turns)-1
-			userSlot := int64(t.Ordinal)*2 - 1
-			asstSlot := int64(t.Ordinal) * 2
 
-			if !(i == startIdx && skipFirstUser) {
-				uKey := grokStableTurnKey(store.NativeSyncRoleUser, t, t.UserText)
-				entry.addKnownKey(uKey)
-				if matcher.match(store.NativeSyncRoleUser, t.UserText) {
-					entry.inPosseTurn = true
-					lastKey = nativeSyncTurnPrefixPosse + uKey
-				} else {
-					entry.inPosseTurn = false
-					toInsert = append(toInsert, store.LocalSyncedTurn{
-						Role:      store.NativeSyncRoleUser,
-						Body:      t.UserText,
-						ClientID:  nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleUser, uKey),
-						CreatedAt: now,
-					})
-					lastKey = nativeSyncTurnPrefixUser + uKey
-				}
-				lastOff = userSlot
-				cursorChanged = true
-			}
+		stopReply, stopTrunc, stopSeq, _ := s.syncStopReplySnapshot()
+		d.processGrokHistorySliceLocked(entry, m, curSID, turns, startIdx, skipFirstUser, busy, stopReply, stopTrunc, stopSeq, now, matcher, &toInsert, &lastKey, &lastOff, &cursorChanged)
 
-			asstText := ""
-			asstClosed := false
-			switch {
-			case !isLast:
-				asstText = t.AssistantText
-				asstClosed = true
-			case !busy && t.Terminal && t.AssistantText != "":
-				asstText = t.AssistantText
-				asstClosed = true
-			case !busy && stopSeq > entry.grokLastStopSeq && stopReply != "" && !stopTrunc:
-				// chat_history.jsonl 尚未刷出末条助手回复但 Stop hook 已携带完整干净正文，直接消费 Stop 快照并锁定该轮次序号。
-				asstText = stopReply
-				asstClosed = true
-				entry.grokLastStopSeq = stopSeq
-			case entry.inPosseTurn && !busy:
-				// Posse 注入轮次因 stopped/interrupted 未写助手正文时仍闭合游标。
-				asstClosed = true
-			}
-			if !asstClosed {
-				continue
-			}
-			if entry.inPosseTurn {
-				if asstText != "" {
-					matcher.match(store.NativeSyncRoleAssistant, asstText)
-					aKey := grokStableTurnKey(store.NativeSyncRoleAssistant, t, asstText)
-					entry.addKnownKey(aKey)
-					lastKey = nativeSyncTurnPrefixPosse + aKey
-				}
-				lastOff = asstSlot
-				cursorChanged = true
-				continue
-			}
-			if asstText == "" {
-				continue
-			}
-			aKey := grokStableTurnKey(store.NativeSyncRoleAssistant, t, asstText)
-			entry.addKnownKey(aKey)
-			if matcher.match(store.NativeSyncRoleAssistant, asstText) {
-				lastKey = nativeSyncTurnPrefixPosse + aKey
-				lastOff = asstSlot
-				cursorChanged = true
-				continue
-			}
-			toInsert = append(toInsert, store.LocalSyncedTurn{
-				Role:      store.NativeSyncRoleAssistant,
-				Body:      asstText,
-				ClientID:  nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleAssistant, aKey),
-				CreatedAt: now,
-			})
-			lastKey = nativeSyncTurnPrefixAssistant + aKey
-			lastOff = asstSlot
-			cursorChanged = true
+		if latestStopSeq > entry.grokLastStopSeq {
+			entry.grokLastStopSeq = latestStopSeq
 		}
-		if stopSeq > entry.grokLastStopSeq {
-			entry.grokLastStopSeq = stopSeq
-		}
-		if promptSeq > entry.grokLastPromptSeq {
-			entry.grokLastPromptSeq = promptSeq
+		if latestPromptSeq > entry.grokLastPromptSeq {
+			entry.grokLastPromptSeq = latestPromptSeq
 		}
 	} else {
-		// 纯 Grok 2.x 无 chat_history.jsonl 场景：仅消费干净的 UserPromptSubmit / Stop hook 快照，严禁碰 agent-transcripts/*.jsonl。
-		if promptSeq > entry.grokLastPromptSeq && hookPrompt != "" {
-			entry.grokLastPromptSeq = promptSeq
-			uKey := stableNativeTurnKey("", store.NativeSyncRoleUser, promptAt.UnixMilli(), hookPrompt)
-			entry.addKnownKey(uKey)
-			if matcher.match(store.NativeSyncRoleUser, hookPrompt) {
-				entry.inPosseTurn = true
-				lastKey = nativeSyncTurnPrefixPosse + uKey
-			} else {
-				entry.inPosseTurn = false
-				toInsert = append(toInsert, store.LocalSyncedTurn{
-					Role:      store.NativeSyncRoleUser,
-					Body:      hookPrompt,
-					ClientID:  nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleUser, uKey),
-					CreatedAt: promptAt,
-				})
-				lastKey = nativeSyncTurnPrefixUser + uKey
-			}
-			lastOff++
-			cursorChanged = true
-		}
-		if !busy && stopSeq > entry.grokLastStopSeq && stopReply != "" && !stopTrunc {
-			entry.grokLastStopSeq = stopSeq
-			aKey := stableNativeTurnKey("", store.NativeSyncRoleAssistant, stopAt.UnixMilli(), stopReply)
-			entry.addKnownKey(aKey)
-			matchedAsst := matcher.match(store.NativeSyncRoleAssistant, stopReply)
-			if entry.inPosseTurn || matchedAsst {
-				lastKey = nativeSyncTurnPrefixPosse + aKey
-				entry.inPosseTurn = false
-			} else {
-				toInsert = append(toInsert, store.LocalSyncedTurn{
-					Role:      store.NativeSyncRoleAssistant,
-					Body:      stopReply,
-					ClientID:  nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleAssistant, aKey),
-					CreatedAt: stopAt,
-				})
-				lastKey = nativeSyncTurnPrefixAssistant + aKey
-			}
-			lastOff++
-			cursorChanged = true
-		}
+		// 纯 Grok 2.x 无 chat_history.jsonl 场景：按序消费有界 UserPromptSubmit / Stop hook 队列，严禁碰 agent-transcripts/*.jsonl。
+		entry.grokSource = "hook"
+		d.processGrokHookQueueLocked(entry, m, s, curSID, busy, matcher, &toInsert, &lastKey, &lastOff, &cursorChanged)
 	}
 
 	if len(toInsert) > 0 || len(matcher.consumed) > 0 || cursorChanged {
 		d.commitNativeSyncTurns(disc.Key, m.ID, curSID, lastKey, lastOff, toInsert, matcher.consumed)
 	}
 	entry.initialized = true
+}
+
+func (d *Daemon) baselineGrokTurnsLocked(entry *nativeSyncEntry, disc store.Discussion, m store.Member, s *session, curSID string, turns []grokHistoryTurn, hasChatHistory, busy, coldPending bool) {
+	now := time.Now()
+	matcher := d.newDigestMatcher(m.ID, now)
+	stopReply, stopTrunc, stopSeq, stopAt := s.syncStopReplySnapshot()
+	_, promptSeq := s.latestSyncHookSeqs()
+
+	lastKey := ""
+	var lastOff int64
+	inPosse := false
+	baselineEnd := len(turns)
+
+	if hasChatHistory {
+		entry.grokSource = "history"
+		if (m.NativeSyncSessionID == "" || coldPending) && len(turns) > 0 {
+			lastPosseIdx := matcher.lastMatchedUserTurnIndex(len(turns), func(i int) string { return turns[i].UserText })
+			if lastPosseIdx >= 0 && lastPosseIdx+1 < len(turns) {
+				baselineEnd = lastPosseIdx + 1
+			}
+		}
+		for i := 0; i < baselineEnd; i++ {
+			t := turns[i]
+			entry.addKnownKey(t.UserKey)
+			lastOff = int64(t.Ordinal)*2 - 1
+			if matcher.match(store.NativeSyncRoleUser, t.UserText) {
+				inPosse = true
+				lastKey = nativeSyncTurnPrefixPosse + t.UserKey
+			} else {
+				inPosse = false
+				lastKey = nativeSyncTurnPrefixBaseline + t.UserKey
+			}
+			if t.Terminal && t.AssistantText != "" {
+				entry.addKnownKey(t.AsstKey)
+				lastOff = int64(t.Ordinal) * 2
+				if matcher.match(store.NativeSyncRoleAssistant, t.AssistantText) || inPosse {
+					lastKey = nativeSyncTurnPrefixPosse + t.AsstKey
+				} else {
+					lastKey = nativeSyncTurnPrefixBaseline + t.AsstKey
+				}
+			}
+		}
+	} else {
+		entry.grokSource = "hook"
+		if stopReply != "" && !stopTrunc {
+			// 首次绑定若刚完成冷启动 Posse 轮次，顺手消费其 Stop 快照并记入基线序号防重放。
+			if matcher.match(store.NativeSyncRoleAssistant, stopReply) {
+				lastKey = nativeSyncTurnPrefixPosse + stableNativeTurnKey("", store.NativeSyncRoleAssistant, stopAt.UnixMilli(), stopReply)
+			}
+		}
+	}
+	entry.grokLastStopSeq = stopSeq
+	entry.grokLastPromptSeq = promptSeq
+	entry.inPosseTurn = inPosse && (!hasChatHistory || (baselineEnd > 0 && !turns[baselineEnd-1].Terminal))
+	if !d.commitNativeSyncTurns(disc.Key, m.ID, curSID, lastKey, lastOff, nil, matcher.consumed) {
+		return
+	}
+	entry.initialized = true
+	if hasChatHistory && baselineEnd < len(turns) {
+		m.NativeSyncSessionID = curSID
+		m.NativeSyncTurnKey = lastKey
+		m.NativeSyncOffset = lastOff
+		tailMatcher := d.newDigestMatcher(m.ID, now)
+		var toInsert []store.LocalSyncedTurn
+		cursorChanged := false
+		d.processGrokHistorySliceLocked(entry, m, curSID, turns, baselineEnd, false, busy, stopReply, stopTrunc, stopSeq, now, tailMatcher, &toInsert, &lastKey, &lastOff, &cursorChanged)
+		if len(toInsert) > 0 || len(tailMatcher.consumed) > 0 || cursorChanged {
+			d.commitNativeSyncTurns(disc.Key, m.ID, curSID, lastKey, lastOff, toInsert, tailMatcher.consumed)
+		}
+	}
+}
+
+func (d *Daemon) processGrokHistorySliceLocked(
+	entry *nativeSyncEntry,
+	m store.Member,
+	curSID string,
+	turns []grokHistoryTurn,
+	startIdx int,
+	skipFirstUser bool,
+	busy bool,
+	stopReply string,
+	stopTrunc bool,
+	stopSeq uint64,
+	now time.Time,
+	matcher *digestMatcher,
+	toInsert *[]store.LocalSyncedTurn,
+	lastKey *string,
+	lastOff *int64,
+	cursorChanged *bool,
+) {
+	for i := startIdx; i < len(turns); i++ {
+		t := turns[i]
+		isLast := i == len(turns)-1
+		userSlot := int64(t.Ordinal)*2 - 1
+		asstSlot := int64(t.Ordinal) * 2
+
+		if !(i == startIdx && skipFirstUser) {
+			entry.addKnownKey(t.UserKey)
+			if matcher.match(store.NativeSyncRoleUser, t.UserText) {
+				entry.inPosseTurn = true
+				*lastKey = nativeSyncTurnPrefixPosse + t.UserKey
+			} else {
+				entry.inPosseTurn = false
+				*toInsert = append(*toInsert, store.LocalSyncedTurn{
+					Role:      store.NativeSyncRoleUser,
+					Body:      t.UserText,
+					ClientID:  nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleUser, t.UserKey),
+					CreatedAt: now,
+				})
+				*lastKey = nativeSyncTurnPrefixUser + t.UserKey
+			}
+			*lastOff = userSlot
+			*cursorChanged = true
+		}
+
+		asstText := ""
+		asstClosed := false
+		switch {
+		case !isLast:
+			asstText = t.AssistantText
+			asstClosed = true
+		case !busy && t.Terminal && t.AssistantText != "":
+			asstText = t.AssistantText
+			asstClosed = true
+		case !busy && stopSeq > entry.grokLastStopSeq && stopReply != "" && !stopTrunc:
+			// chat_history.jsonl 尚未刷出末条助手回复但 Stop hook 已携带完整干净正文，
+			// 以槽位级 t.AsstKey 落盘闭合该轮次，后续文件补刷多段回复时命中同一槽位键绝不双写。
+			asstText = stopReply
+			asstClosed = true
+			entry.grokLastStopSeq = stopSeq
+		case entry.inPosseTurn && !busy:
+			// Posse 注入轮次因 stopped/interrupted 未写助手正文时仍闭合游标。
+			asstClosed = true
+		}
+		if !asstClosed {
+			continue
+		}
+		if entry.inPosseTurn {
+			if asstText != "" {
+				matcher.match(store.NativeSyncRoleAssistant, asstText)
+			}
+			entry.addKnownKey(t.AsstKey)
+			*lastKey = nativeSyncTurnPrefixPosse + t.AsstKey
+			*lastOff = asstSlot
+			*cursorChanged = true
+			continue
+		}
+		if asstText == "" {
+			continue
+		}
+		entry.addKnownKey(t.AsstKey)
+		if matcher.match(store.NativeSyncRoleAssistant, asstText) {
+			*lastKey = nativeSyncTurnPrefixPosse + t.AsstKey
+			*lastOff = asstSlot
+			*cursorChanged = true
+			continue
+		}
+		*toInsert = append(*toInsert, store.LocalSyncedTurn{
+			Role:      store.NativeSyncRoleAssistant,
+			Body:      asstText,
+			ClientID:  nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleAssistant, t.AsstKey),
+			CreatedAt: now,
+		})
+		*lastKey = nativeSyncTurnPrefixAssistant + t.AsstKey
+		*lastOff = asstSlot
+		*cursorChanged = true
+	}
+}
+
+func (d *Daemon) processGrokHookQueueLocked(
+	entry *nativeSyncEntry,
+	m store.Member,
+	s *session,
+	curSID string,
+	busy bool,
+	matcher *digestMatcher,
+	toInsert *[]store.LocalSyncedTurn,
+	lastKey *string,
+	lastOff *int64,
+	cursorChanged *bool,
+) {
+	promptEvents, _ := s.grokPromptEventsSince(entry.grokLastPromptSeq)
+	stopEvents, _ := s.syncStopEventsSince(entry.grokLastStopSeq)
+
+	type hookItem struct {
+		isStop    bool
+		at        time.Time
+		seq       uint64
+		text      string
+		truncated bool
+	}
+	var items []hookItem
+	var latestPromptAt time.Time
+	for _, ev := range promptEvents {
+		if ev.at.After(latestPromptAt) {
+			latestPromptAt = ev.at
+		}
+		items = append(items, hookItem{
+			isStop: false,
+			at:     ev.at,
+			seq:    ev.seq,
+			text:   ev.prompt,
+		})
+	}
+	for _, ev := range stopEvents {
+		// 仍在忙碌时仅放行早于最新 prompt 的已完结旧轮 Stop 快照，当前活跃轮待空闲后再定稿。
+		if busy && (latestPromptAt.IsZero() || !ev.at.Before(latestPromptAt)) {
+			continue
+		}
+		items = append(items, hookItem{
+			isStop:    true,
+			at:        ev.at,
+			seq:       ev.seq,
+			text:      ev.reply,
+			truncated: ev.truncated,
+		})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if !items[i].at.Equal(items[j].at) {
+			return items[i].at.Before(items[j].at)
+		}
+		if items[i].isStop != items[j].isStop {
+			return !items[i].isStop
+		}
+		return items[i].seq < items[j].seq
+	})
+
+	for _, it := range items {
+		if !it.isStop {
+			entry.grokLastPromptSeq = it.seq
+			uKey := stableNativeTurnKey("", store.NativeSyncRoleUser, it.at.UnixMilli(), it.text)
+			entry.addKnownKey(uKey)
+			if matcher.match(store.NativeSyncRoleUser, it.text) {
+				entry.inPosseTurn = true
+				*lastKey = nativeSyncTurnPrefixPosse + uKey
+			} else {
+				entry.inPosseTurn = false
+				*toInsert = append(*toInsert, store.LocalSyncedTurn{
+					Role:      store.NativeSyncRoleUser,
+					Body:      it.text,
+					ClientID:  nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleUser, uKey),
+					CreatedAt: it.at,
+				})
+				*lastKey = nativeSyncTurnPrefixUser + uKey
+			}
+			*lastOff++
+			*cursorChanged = true
+			continue
+		}
+
+		entry.grokLastStopSeq = it.seq
+		aKey := stableNativeTurnKey("", store.NativeSyncRoleAssistant, it.at.UnixMilli(), it.text)
+		entry.addKnownKey(aKey)
+		matchedAsst := matcher.match(store.NativeSyncRoleAssistant, it.text)
+		if entry.inPosseTurn || matchedAsst {
+			*lastKey = nativeSyncTurnPrefixPosse + aKey
+			entry.inPosseTurn = false
+		} else {
+			body := it.text
+			if it.truncated {
+				// 确无 chat_history.jsonl 可读时保留 >32KB 被截断正文并附截断提示，不静默丢整条回复。
+				body += nativeSyncTruncatedSuffix
+			}
+			*toInsert = append(*toInsert, store.LocalSyncedTurn{
+				Role:      store.NativeSyncRoleAssistant,
+				Body:      body,
+				ClientID:  nativeSyncClientID(m.ID, curSID, store.NativeSyncRoleAssistant, aKey),
+				CreatedAt: it.at,
+			})
+			*lastKey = nativeSyncTurnPrefixAssistant + aKey
+		}
+		*lastOff++
+		*cursorChanged = true
+	}
 }
 
 // --- 共用摘要匹配、幂等键与交接门禁写库 ---
@@ -1336,6 +1938,37 @@ func (m *digestMatcher) match(role, text string) bool {
 		}
 	}
 	return false
+}
+
+// lastMatchedUserTurnIndex 只读预检给定回合切片中最后一个匹配当前待消费 user 摘要的下标；无匹配返回 -1。
+func (m *digestMatcher) lastMatchedUserTurnIndex(n int, userTextAt func(int) string) int {
+	if len(m.pending) == 0 || n <= 0 {
+		return -1
+	}
+	avail := make([]store.NativeSyncDigestRecord, 0, len(m.pending))
+	for _, rec := range m.pending {
+		if rec.Role == store.NativeSyncRoleUser {
+			avail = append(avail, rec)
+		}
+	}
+	if len(avail) == 0 {
+		return -1
+	}
+	lastIdx := -1
+	for i := 0; i < n; i++ {
+		dig := store.NativeSyncDigest(userTextAt(i))
+		if dig == "" {
+			continue
+		}
+		for j, rec := range avail {
+			if rec.Digest == dig || (rec.AltDigest != "" && rec.AltDigest == dig) {
+				avail = append(avail[:j], avail[j+1:]...)
+				lastIdx = i
+				break
+			}
+		}
+	}
+	return lastIdx
 }
 
 // commitNativeSyncTurns 走 withWorkspaceOp 交接边界与 canDispatch 双重守卫，
@@ -1380,15 +2013,27 @@ func isVolatileNativeMsgID(id string) bool {
 	return id == "" || strings.HasPrefix(id, "line-") || strings.HasPrefix(id, "antigravity-")
 }
 
+func volatileTurnFingerprint(role string, createdAtMs int64, text string) string {
+	return strings.ToLower(strings.TrimSpace(role)) + "\x00" + strconv.FormatInt(createdAtMs, 10) + "\x00" + store.NormalizeNativeSyncText(text)
+}
+
 // stableNativeTurnKey 生成稳定幂等键：具备原生 UUID 的行直接使用；
 // 无 UUID 行（如 line-<offset> 或可回退的 antigravity-<step>）按 sha256(role+"\x00"+createdAtMs+"\x00"+normalizedText) 计算，免疫日志重写/压缩。
 func stableNativeTurnKey(msgID, role string, createdAtMs int64, text string) string {
+	return stableNativeTurnKeyOcc(msgID, role, createdAtMs, text, 1)
+}
+
+// stableNativeTurnKeyOcc 在 stableNativeTurnKey 基础上对同毫秒同文重复无 UUID 行附加 #2/#3 消歧。
+func stableNativeTurnKeyOcc(msgID, role string, createdAtMs int64, text string, occ int) string {
 	role = strings.ToLower(strings.TrimSpace(role))
 	if !isVolatileNativeMsgID(msgID) {
 		return "id:" + strings.TrimSpace(msgID)
 	}
-	norm := store.NormalizeNativeSyncText(text)
-	sum := sha256.Sum256([]byte(role + "\x00" + strconv.FormatInt(createdAtMs, 10) + "\x00" + norm))
+	seed := volatileTurnFingerprint(role, createdAtMs, text)
+	if occ >= 2 {
+		seed += "\x00#" + strconv.Itoa(occ)
+	}
+	sum := sha256.Sum256([]byte(seed))
 	return "h:" + hex.EncodeToString(sum[:])
 }
 

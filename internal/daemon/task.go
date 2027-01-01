@@ -309,6 +309,8 @@ func (d *Daemon) taskStartGroupRun(ctx context.Context, p taskStartGroupParams) 
 		for i := len(started) - 1; i >= 0; i-- {
 			it := started[i]
 			_, _ = d.store.FinishTask(it.info.ID, store.TaskStopped, "group start rolled back", "", time.Now())
+			// 启动半途回滚时同步清除刚登记的 task_origins，避免向协调者注入虚假的用户停止注记。
+			_ = d.store.DeleteTaskOrigin(it.info.ID)
 			if it.info.Worker != "" {
 				d.destroyTerminal(it.info.Worker, 2*time.Second)
 			}
@@ -1137,6 +1139,14 @@ func (d *Daemon) cancelOriginTasksForExecBy(discKey, execID, reason, actorID, ac
 	return d.cancelOriginTasks(discKey, "", execID, reason, actorID, actorName, true)
 }
 
+// cancelManagedOriginTasksForExecBy 仅取消指定轮次派出的显式 --dispatch 托管子任务（供单轮用户软停隔离独立纯本地子任务）。
+func (d *Daemon) cancelManagedOriginTasksForExecBy(discKey, execID, reason, actorID, actorName string) int {
+	if execID == "" {
+		return 0
+	}
+	return d.cancelOriginTasks(discKey, "", execID, reason, actorID, actorName, false)
+}
+
 func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason, actorID, actorName string, includeLocal bool) int {
 	if discKey == "" || d.store == nil {
 		return 0
@@ -1227,7 +1237,7 @@ func (d *Daemon) stopRunningOriginTasksForWorker(workerID string) {
 	if len(updated) > 0 || len(localStopped) > 0 {
 		d.taskNotify()
 		for _, item := range localStopped {
-			d.deliverOriginTaskResult(item.t, item.o, store.TaskStopped, "stopped by the user", "")
+			d.maybeDeliverOriginResult(item.t, item.o, store.TaskStopped, "stopped by the user", "")
 		}
 		for _, o := range updated {
 			d.larkOnOriginTaskUpdated(o)
@@ -1547,6 +1557,149 @@ func (d *Daemon) deliverOriginTaskResult(t store.Task, origin store.TaskOrigin, 
 	d.discKick()
 }
 
+// maybeDeliverOriginResult 统一分派托管子任务终态回传：
+// 纯本地任务组（origin.LocalOnly && t.Group != ""）等待同组全部任务结案后合并为单条聚合回传卡一次性唤醒主机器人，
+// 避免并行任务组每完成 1 个子任务就拆成多轮碎片唤醒。
+func (d *Daemon) maybeDeliverOriginResult(t store.Task, origin store.TaskOrigin, status, summary, report string) {
+	if !origin.LocalOnly || t.Group == "" {
+		d.deliverOriginTaskResult(t, origin, status, summary, report)
+		return
+	}
+	gts, err := d.store.Tasks(store.TaskFilter{Group: t.Group})
+	if err != nil || len(gts) <= 1 {
+		d.deliverOriginTaskResult(t, origin, status, summary, report)
+		return
+	}
+	for _, gt := range gts {
+		if gt.Status == store.TaskRunning {
+			return
+		}
+	}
+	d.deliverOriginGroupResult(t.Group, gts, origin)
+}
+
+// deliverOriginGroupResult 将已全部结案的纯本地任务组聚合为单条幂等讨论消息唤醒原生机器人（零飞书外发）。
+func (d *Daemon) deliverOriginGroupResult(groupID string, gts []store.Task, origin store.TaskOrigin) {
+	disc, err := d.store.Discussion(origin.DiscussionKey)
+	if err != nil || disc.Status != store.DiscussionActive {
+		return
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Managed subtask group %s settled (%d/%d)]\n", groupID, len(gts), len(gts))
+	for _, gt := range gts {
+		title := ""
+		if strings.TrimSpace(gt.Title) != "" {
+			title = " " + strings.TrimSpace(gt.Title)
+		}
+		fmt.Fprintf(&b, "\n- %s [%s] (%s)%s\n", gt.ID, gt.Status, gt.Agent, title)
+		if strings.TrimSpace(gt.Summary) != "" {
+			fmt.Fprintf(&b, "  Summary: %s\n", strings.TrimSpace(gt.Summary))
+		}
+		if strings.TrimSpace(gt.Report) != "" {
+			fmt.Fprintf(&b, "  Report file: %s\n", strings.TrimSpace(gt.Report))
+		}
+	}
+	b.WriteString("\nReview the subtask results above and continue assisting the user directly.")
+
+	trust := store.TrustExternal
+	var callerOpenID, callerAppID string
+	if origin.Trust != "" {
+		trust = origin.Trust
+		callerOpenID = origin.CallerOpenID
+	} else if origin.OriginExec != "" {
+		if ox, oxerr := d.store.Execution(origin.OriginExec); oxerr == nil {
+			trust = ox.Trust
+			callerOpenID = ox.CallerOpenID
+			callerAppID = ox.CallerAppID
+		}
+	}
+	if _, _, _, perr := d.store.PostMessageMulti(store.PostInput{
+		Discussion:   origin.DiscussionKey,
+		Body:         strings.TrimSpace(b.String()),
+		Quote:        origin.QuoteMsgID,
+		Target:       origin.MemberID,
+		Targets:      []string{origin.MemberID},
+		ClientID:     "origin-local-group-" + groupID,
+		CallerOpenID: callerOpenID,
+		CallerAppID:  callerAppID,
+		Trust:        trust,
+		At:           time.Now(),
+	}); perr != nil {
+		log.Printf("group %s: deliver origin group result to discussion %s: %v", groupID, origin.DiscussionKey, perr)
+		return
+	}
+	d.taskNotify()
+	d.discKick()
+}
+
+// notifyLocalOriginTaskQuestion 处理纯本地托管子任务的 posse task ask 投递：
+// 原协调者存活时直接投递；若原终端已轮换则迁转至成员当前存活 worker；若成员当前无存活终端则通过纯本地唤醒轮次拉起 --resume 应答。
+func (d *Daemon) notifyLocalOriginTaskQuestion(t store.Task, origin store.TaskOrigin, q store.Message) {
+	if t.Coordinator != "" {
+		if s := d.liveSession(t.Coordinator); s != nil && s.Running() {
+			go d.deliver(t.Coordinator)
+			return
+		}
+	}
+	if origin.MemberID != "" {
+		if m, merr := d.store.Member(origin.MemberID); merr == nil && m.RemovedAt == nil && m.Worker != "" {
+			if s := d.liveSession(m.Worker); s != nil && s.Running() {
+				_ = d.store.UpdateTaskCoordinator(t.ID, m.Worker)
+				d.store.UnmarkNudged([]string{q.ID})
+				go d.deliver(m.Worker)
+				return
+			}
+		}
+	}
+	d.deliverLocalOriginTaskQuestion(t, origin, q)
+}
+
+func (d *Daemon) deliverLocalOriginTaskQuestion(t store.Task, origin store.TaskOrigin, q store.Message) {
+	disc, err := d.store.Discussion(origin.DiscussionKey)
+	if err != nil || disc.Status != store.DiscussionActive {
+		return
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Managed subtask %s asked a question]\n", t.ID)
+	if strings.TrimSpace(t.Title) != "" {
+		fmt.Fprintf(&b, "Title: %s\n", strings.TrimSpace(t.Title))
+	}
+	fmt.Fprintf(&b, "Question (%s):\n%s\n\n", q.ID, strings.TrimSpace(q.Body))
+	fmt.Fprintf(&b, "Answer the subtask directly by running:\n  posse task reply %s \"<your answer>\"\n", q.ID)
+
+	trust := store.TrustExternal
+	var callerOpenID, callerAppID string
+	if origin.Trust != "" {
+		trust = origin.Trust
+		callerOpenID = origin.CallerOpenID
+	} else if origin.OriginExec != "" {
+		if ox, oxerr := d.store.Execution(origin.OriginExec); oxerr == nil {
+			trust = ox.Trust
+			callerOpenID = ox.CallerOpenID
+			callerAppID = ox.CallerAppID
+		}
+	}
+	// 先将问题记为已提醒，避免随后 --resume 拉起的新 worker 再次收到重复 PTY nudge。
+	d.store.MarkNudged([]string{q.ID}, time.Now())
+	if _, _, _, perr := d.store.PostMessageMulti(store.PostInput{
+		Discussion:   origin.DiscussionKey,
+		Body:         strings.TrimSpace(b.String()),
+		Quote:        origin.QuoteMsgID,
+		Target:       origin.MemberID,
+		Targets:      []string{origin.MemberID},
+		ClientID:     "origin-local-" + t.ID + "-ask-" + q.ID,
+		CallerOpenID: callerOpenID,
+		CallerAppID:  callerAppID,
+		Trust:        trust,
+		At:           time.Now(),
+	}); perr != nil {
+		log.Printf("task %s: deliver local origin question to discussion %s: %v", t.ID, origin.DiscussionKey, perr)
+		return
+	}
+	d.taskNotify()
+	d.discKick()
+}
+
 // scheduleOriginWorkerReclaim 在托管子任务结束后按宽限自动关闭其 worker 终端释放内存（H2）。
 func (d *Daemon) scheduleOriginWorkerReclaim(taskID, workerID string) {
 	if workerID == "" {
@@ -1638,7 +1791,7 @@ func (d *Daemon) taskDone(ctx context.Context, raw json.RawMessage) (any, error)
 		// 仅显式 --dispatch 托管子任务刷新飞书受理卡并宽限回收只读子终端，纯本地子任务物理隔离飞书外发且保留常规 worker 终端。
 		_ = d.store.AddMessage(done)
 		t, _ = d.store.Task(t.ID)
-		d.deliverOriginTaskResult(t, origin, status, p.Summary, p.Report)
+		d.maybeDeliverOriginResult(t, origin, status, p.Summary, p.Report)
 		if !origin.LocalOnly {
 			d.larkOnOriginTaskUpdated(origin)
 			d.scheduleOriginWorkerReclaim(t.ID, t.Worker)
@@ -1699,6 +1852,12 @@ func (d *Daemon) taskAsk(ctx context.Context, raw json.RawMessage) (any, error) 
 			if dq, err := d.store.QuestionByTaskMessage(q.ID); err != nil || dq.Execution != p.Execution {
 				return nil, discRoundErr(t, p.Execution)
 			}
+		} else if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil && origin.LocalOnly {
+			if _, aerr := d.store.Answer(q.ID); aerr != nil {
+				if s := d.liveSession(t.Coordinator); s == nil || !s.Running() {
+					d.notifyLocalOriginTaskQuestion(t, origin, q)
+				}
+			}
 		}
 	} else {
 		if p.Choices, err = store.NormalizeChoices(p.Choices); err != nil {
@@ -1718,7 +1877,11 @@ func (d *Daemon) taskAsk(ctx context.Context, raw json.RawMessage) (any, error) 
 				return nil, err
 			}
 		} else {
-			if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil && !origin.LocalOnly {
+			origin, hasOrigin := func() (store.TaskOrigin, bool) {
+				o, oerr := d.store.TaskOrigin(t.ID)
+				return o, oerr == nil
+			}()
+			if hasOrigin && !origin.LocalOnly {
 				return nil, rpc.Errorf(rpc.CodeConflict, "dispatched read-only subtask cannot use posse task ask; record open questions in your report and run posse task done")
 			}
 			if t.Status != store.TaskRunning {
@@ -1735,7 +1898,11 @@ func (d *Daemon) taskAsk(ctx context.Context, raw json.RawMessage) (any, error) 
 				return nil, err
 			}
 			d.taskNotify()
-			go d.deliver(t.Coordinator)
+			if hasOrigin && origin.LocalOnly {
+				d.notifyLocalOriginTaskQuestion(t, origin, q)
+			} else {
+				go d.deliver(t.Coordinator)
+			}
 		}
 	}
 	timeout := defaultAskTimeout
@@ -2090,7 +2257,7 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 		go d.deliver(t.Coordinator)
 	}
 	if stoppedLocalOrigin {
-		d.deliverOriginTaskResult(t, origin, store.TaskStopped, "stopped by the user", "")
+		d.maybeDeliverOriginResult(t, origin, store.TaskStopped, "stopped by the user", "")
 	}
 	if hasOrigin && !origin.LocalOnly {
 		d.larkOnOriginTaskUpdated(origin)
@@ -2144,7 +2311,7 @@ func (d *Daemon) workerGone(terminalID, reason string) {
 			d.onScheduleTaskEnded(t.ID, store.TaskExited, reason, "", false)
 			if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil {
 				t, _ = d.store.Task(t.ID)
-				d.deliverOriginTaskResult(t, origin, store.TaskExited, "worker exited unexpectedly: "+reason, "")
+				d.maybeDeliverOriginResult(t, origin, store.TaskExited, "worker exited unexpectedly: "+reason, "")
 				if !origin.LocalOnly {
 					d.larkOnOriginTaskUpdated(origin)
 				}
@@ -2156,10 +2323,12 @@ func (d *Daemon) workerGone(terminalID, reason string) {
 }
 
 type nudgeBatch struct {
-	text          string
-	ids           []string
-	isNative      bool
-	workerTaskIDs []string
+	text           string
+	ids            []string
+	isNative       bool
+	workerTaskIDs  []string
+	workerExecIDs  []string
+	nudgeDigestKey string
 }
 
 // deliver 在终端里的 agent 空闲时输入一行提醒，告诉它有未读的任务消息。hook 已经交过的不再输入。
@@ -2199,6 +2368,7 @@ func (d *Daemon) deliver(terminalID string) {
 		return
 	}
 	if !d.canSubmitDeliveredNudge(terminalID, s, runGen, prevInterrupt, prevSoftStop, batch.workerTaskIDs) {
+		d.cleanupAbortedDeliverDigests(s, prevRoundAt, batch)
 		return
 	}
 	// 在写入 payload 前即刻递增确认序号，令尚未到期的旧确认协程失效，防止其在本次 EnterDelay 睡眠期间抢发 \r。
@@ -2206,10 +2376,12 @@ func (d *Daemon) deliver(terminalID string) {
 	policy := agent.SendPolicyFor(name)
 	payload := policy.EncodeNudgeText(batch.text, s.BracketedPaste())
 	if len(payload) == 0 {
+		d.cleanupAbortedDeliverDigests(s, prevRoundAt, batch)
 		return
 	}
 	if err := s.Inject(payload); err != nil {
 		d.store.UnmarkNudged(batch.ids)
+		d.cleanupAbortedDeliverDigests(s, prevRoundAt, batch)
 		return
 	}
 	// 和 terminal send 一样：回车与文本分开到达，TUI 才会当作提交；
@@ -2221,9 +2393,11 @@ func (d *Daemon) deliver(terminalID string) {
 		s.currentConfirmSeq() != confirmSeq ||
 		!s.LastInput().Equal(preInput) || !s.lastUserTyping().Equal(preTyping) ||
 		!s.lastRoundStart().Equal(prevRoundAt) {
+		d.cleanupAbortedDeliverDigests(s, prevRoundAt, batch)
 		return
 	}
 	if _, curAgentGen := s.agentIdentity(); curAgentGen != prevAgentGen {
+		d.cleanupAbortedDeliverDigests(s, prevRoundAt, batch)
 		return
 	}
 	// 在发送回车之前先置位 oscTurn（失败时回滚），避免多核下子进程先发出 OSC 7501 working 被误当冷启动吞掉。
@@ -2232,6 +2406,7 @@ func (d *Daemon) deliver(terminalID string) {
 	if err := s.Inject([]byte("\r")); err != nil {
 		s.restoreOSCTurn(prevTurn)
 		d.store.UnmarkNudged(batch.ids)
+		d.cleanupAbortedDeliverDigests(s, prevRoundAt, batch)
 		return
 	}
 	// s.Inject 不更新人手 LastInput/lastUserTyping，此处沿用注入前采集的输入与状态快照供单次确认窗口严格核对。
@@ -2619,6 +2794,7 @@ func (d *Daemon) failUnacceptedDelivery(cur *session, spec deliverConfirmSpec) {
 			continue
 		}
 		aborted++
+		_ = d.store.DeleteNativeSyncDigestsByExec(updated.ID)
 		cur.resetDiscussionTurn()
 		cur.restoreOSCTurn(spec.prevOSCTurn)
 		d.freezeExecModel(updated.ID, updated.Agent, updated.Worker)
@@ -2786,6 +2962,7 @@ func (d *Daemon) nudgeBatchFor(terminalID string, viaHook, nativeOnly bool) nudg
 		nativeParts    []string
 		nativeIDs      []string
 		nativeTaskIDs  []string
+		nativeExecIDs  []string
 		regularTaskIDs []string
 	)
 	for _, t := range ts {
@@ -2812,6 +2989,11 @@ func (d *Daemon) nudgeBatchFor(terminalID string, viaHook, nativeOnly bool) nudg
 		}
 		if hasNativeIn {
 			nativeTaskIDs = append(nativeTaskIDs, t.ID)
+			if t.DiscussionID != "" {
+				if x, err := d.store.ActiveExecutionForTask(t.ID); err == nil && x.ID != "" {
+					nativeExecIDs = append(nativeExecIDs, x.ID)
+				}
+			}
 		}
 		if len(regularIDs) == 0 {
 			continue
@@ -2833,6 +3015,7 @@ func (d *Daemon) nudgeBatchFor(terminalID string, viaHook, nativeOnly bool) nudg
 			ids:           nativeIDs,
 			isNative:      true,
 			workerTaskIDs: nativeTaskIDs,
+			workerExecIDs: nativeExecIDs,
 		}
 	}
 	return nudgeBatch{text: text, ids: ids, workerTaskIDs: regularTaskIDs}
@@ -2852,10 +3035,15 @@ func (d *Daemon) takeNudgeFor(terminalID string, viaHook, nativeOnly bool) (stri
 
 func (d *Daemon) takeNudgeBatch(terminalID string, viaHook, nativeOnly bool) nudgeBatch {
 	d.nudgeMu.Lock()
-	defer d.nudgeMu.Unlock()
 	b := d.nudgeBatchFor(terminalID, viaHook, nativeOnly)
 	if b.text != "" {
 		d.store.MarkNudged(b.ids, time.Now())
+	}
+	d.nudgeMu.Unlock()
+	// 原生机器人终端收到系统提醒（如 LocalOnly 子任务 taskAsk）时记录去重摘要，
+	// 防止反向同步把系统提醒文本和内部协调回复误写成房主发言污染聊天窗。
+	if b.text != "" && !b.isNative && len(b.ids) > 0 {
+		b.nudgeDigestKey = d.recordNativeSyncNudgeDigest(terminalID, b.text, b.ids[0])
 	}
 	return b
 }
@@ -2873,6 +3061,9 @@ func (d *Daemon) checkStopDelivery(s *session, gen, seq uint64, ids []string, bg
 		return
 	}
 	d.store.UnmarkNudged(ids)
+	if len(ids) > 0 && d.store != nil {
+		_ = d.store.DeleteNativeSyncDigestsByExec("nudge:" + ids[0])
+	}
 	st := s.Agent()
 	st.Status, st.At = agent.StatusIdle, time.Now()
 	st.BackgroundWait = bgWait

@@ -449,6 +449,11 @@ func (d *Daemon) syncMemberNativeSessionFor(m store.Member, s *session) {
 	path := history.TranscriptPath(agentName, sid, a.TranscriptPath)
 	cwd := cmp.Or(s.origDir, s.Dir)
 	_ = d.store.UpdateMemberNativeSession(m.ID, agentName, sid, path, cwd)
+	if d.isColdNativeSyncPending(m.ID, s.ID) {
+		if d.anchorColdNativeSyncCursor(m.ID, sid) {
+			d.clearColdNativeSyncPending(m.ID, s.ID)
+		}
+	}
 }
 
 func roundStartFor(s *session, x store.Execution) time.Time {
@@ -662,6 +667,7 @@ func (d *Daemon) finalizeNativeBotRound(s *session, disc store.Discussion, t sto
 		return false
 	}
 	s.resetDiscussionTurn()
+	d.cleanupGrokHookOnlyUserDigest(x.Member, x.ID, s)
 	d.dropNativeDrafter(x.ID)
 	d.freezeExecModel(x.ID, x.Agent, s.ID)
 	d.finalizeTraceAsync(x.ID, s.ID)

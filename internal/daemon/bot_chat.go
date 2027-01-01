@@ -1028,6 +1028,7 @@ func (d *Daemon) archiveBotChatLocked(ctx context.Context, discKey, reason strin
 	if aerr != nil {
 		return aerr
 	}
+	d.dropNativeBotSyncForDiscussion(discKey)
 	d.removeDiscAttachmentDirsByKey(discKey, cleanupAttIDs)
 	for _, x := range stoppedExecs {
 		d.freezeExecModel(x.ID, x.Agent, x.Worker)

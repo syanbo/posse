@@ -193,18 +193,16 @@ type session struct {
 	lastStopReply          string    // 本轮 Stop hook 携带的最后一条助手回复（未按状态摘要二次截断，受 Grok 32KB 载荷上限约束）
 	lastStopReplyTruncated bool      // Stop hook 是否标记 last_assistant_message_truncated=true
 	lastStopReplyAt        time.Time
-	// lastSyncStop* 与 lastGrokPrompt* 专供原生机器人反向同步消费，不受 UserPromptSubmit 清除 lastStopReply 影响。
-	lastSyncStopReply     string
-	lastSyncStopTruncated bool
-	lastSyncStopAt        time.Time
-	lastSyncStopSeq       uint64
-	lastGrokPrompt        string
-	lastGrokPromptAt      time.Time
-	lastGrokPromptSeq     uint64
-	pushAt                time.Time     // 上次给手机推送这个终端的时间（push.go）
-	closed                bool          // session.Close 已触发，用于立即取消待确认的后台投递定时器
-	closedCh              chan struct{} // 懒初始化，在 Close 时关闭
-	confirmSeq            atomic.Uint64 // 单调递增的投递确认代次，较新投递自动令旧确认失效
+	// syncStopEvents 与 grokPromptEvents 为有界 FIFO 队列，专供原生机器人反向同步按序消费，
+	// 不受 UserPromptSubmit 清除 lastStopReply 影响，也避免极快连发覆盖未消费快照。
+	syncStopEvents    []sessionSyncStopEvent
+	lastSyncStopSeq   uint64
+	grokPromptEvents  []sessionGrokPromptEvent
+	lastGrokPromptSeq uint64
+	pushAt            time.Time     // 上次给手机推送这个终端的时间（push.go）
+	closed            bool          // session.Close 已触发，用于立即取消待确认的后台投递定时器
+	closedCh          chan struct{} // 懒初始化，在 Close 时关闭
+	confirmSeq        atomic.Uint64 // 单调递增的投递确认代次，较新投递自动令旧确认失效
 }
 
 func (s *session) closedDone() <-chan struct{} {
@@ -357,6 +355,21 @@ func (s *session) lastRoundStart() time.Time {
 	return s.lastRoundAt
 }
 
+const maxSessionSyncHookEvents = 16
+
+type sessionSyncStopEvent struct {
+	seq       uint64
+	reply     string
+	truncated bool
+	at        time.Time
+}
+
+type sessionGrokPromptEvent struct {
+	seq    uint64
+	prompt string
+	at     time.Time
+}
+
 func (s *session) noteStopReplyLocked(reply string, truncated bool, at time.Time) {
 	reply = strings.TrimSpace(reply)
 	if reply == "" {
@@ -368,10 +381,16 @@ func (s *session) noteStopReplyLocked(reply string, truncated bool, at time.Time
 	s.lastStopReply = reply
 	s.lastStopReplyTruncated = truncated
 	s.lastStopReplyAt = at
-	s.lastSyncStopReply = reply
-	s.lastSyncStopTruncated = truncated
-	s.lastSyncStopAt = at
 	s.lastSyncStopSeq++
+	s.syncStopEvents = append(s.syncStopEvents, sessionSyncStopEvent{
+		seq:       s.lastSyncStopSeq,
+		reply:     reply,
+		truncated: truncated,
+		at:        at,
+	})
+	if len(s.syncStopEvents) > maxSessionSyncHookEvents {
+		s.syncStopEvents = append([]sessionSyncStopEvent(nil), s.syncStopEvents[len(s.syncStopEvents)-maxSessionSyncHookEvents:]...)
+	}
 }
 
 func (s *session) noteGrokPromptLocked(prompt string, at time.Time) {
@@ -382,27 +401,76 @@ func (s *session) noteGrokPromptLocked(prompt string, at time.Time) {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	s.lastGrokPrompt = prompt
-	s.lastGrokPromptAt = at
 	s.lastGrokPromptSeq++
+	s.grokPromptEvents = append(s.grokPromptEvents, sessionGrokPromptEvent{
+		seq:    s.lastGrokPromptSeq,
+		prompt: prompt,
+		at:     at,
+	})
+	if len(s.grokPromptEvents) > maxSessionSyncHookEvents {
+		s.grokPromptEvents = append([]sessionGrokPromptEvent(nil), s.grokPromptEvents[len(s.grokPromptEvents)-maxSessionSyncHookEvents:]...)
+	}
+}
+
+func (s *session) latestSyncHookSeqs() (stopSeq, promptSeq uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastSyncStopSeq, s.lastGrokPromptSeq
+}
+
+func (s *session) syncStopEventsSince(afterSeq uint64) ([]sessionSyncStopEvent, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []sessionSyncStopEvent
+	for _, ev := range s.syncStopEvents {
+		if ev.seq > afterSeq {
+			out = append(out, ev)
+		}
+	}
+	return out, s.lastSyncStopSeq
+}
+
+func (s *session) grokPromptEventsSince(afterSeq uint64) ([]sessionGrokPromptEvent, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []sessionGrokPromptEvent
+	for _, ev := range s.grokPromptEvents {
+		if ev.seq > afterSeq {
+			out = append(out, ev)
+		}
+	}
+	return out, s.lastGrokPromptSeq
 }
 
 func (s *session) syncStopReplySnapshot() (reply string, truncated bool, seq uint64, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lastSyncStopReply, s.lastSyncStopTruncated, s.lastSyncStopSeq, s.lastSyncStopAt
+	if n := len(s.syncStopEvents); n > 0 {
+		ev := s.syncStopEvents[n-1]
+		return ev.reply, ev.truncated, s.lastSyncStopSeq, ev.at
+	}
+	return "", false, s.lastSyncStopSeq, time.Time{}
 }
 
 func (s *session) grokPromptSnapshot() (prompt string, seq uint64, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lastGrokPrompt, s.lastGrokPromptSeq, s.lastGrokPromptAt
+	if n := len(s.grokPromptEvents); n > 0 {
+		ev := s.grokPromptEvents[n-1]
+		return ev.prompt, s.lastGrokPromptSeq, ev.at
+	}
+	return "", s.lastGrokPromptSeq, time.Time{}
 }
 
 func (s *session) discardSyncStopReply() {
 	s.mu.Lock()
-	s.lastSyncStopReply, s.lastSyncStopTruncated, s.lastSyncStopAt = "", false, time.Time{}
+	s.syncStopEvents = nil
 	s.mu.Unlock()
+}
+
+func (s *session) clearSyncHookBuffersLocked() {
+	s.syncStopEvents = nil
+	s.grokPromptEvents = nil
 }
 
 func (s *session) agentProcessGroup() int {
@@ -442,8 +510,7 @@ func (s *session) resetDiscTrackingLocked() {
 	s.lastBusyAt, s.lastIdleAt = time.Time{}, time.Time{}
 	s.lastInterruptAt, s.lastUserTypingAt, s.lastRoundAt = time.Time{}, time.Time{}, time.Time{}
 	s.lastStopReply, s.lastStopReplyTruncated, s.lastStopReplyAt = "", false, time.Time{}
-	s.lastSyncStopReply, s.lastSyncStopTruncated, s.lastSyncStopAt = "", false, time.Time{}
-	s.lastGrokPrompt, s.lastGrokPromptAt = "", time.Time{}
+	s.clearSyncHookBuffersLocked()
 }
 
 func (s *session) userName() string {

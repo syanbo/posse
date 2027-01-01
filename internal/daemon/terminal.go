@@ -1770,8 +1770,7 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 		case p.Event == "UserPromptSubmit" || p.Event == "SessionStart" || (p.Event == "Stop" && continued):
 			s.clearStopReplyLocked()
 			if p.Event == "SessionStart" {
-				s.lastSyncStopReply, s.lastSyncStopTruncated, s.lastSyncStopAt = "", false, time.Time{}
-				s.lastGrokPrompt, s.lastGrokPromptAt = "", time.Time{}
+				s.clearSyncHookBuffersLocked()
 			}
 			if p.Agent == "grok" && p.Event == "UserPromptSubmit" {
 				if prompt := extractHookUserPrompt(p.Payload); prompt != "" {

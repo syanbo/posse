@@ -322,6 +322,7 @@ func Open(path string) (*Store, error) {
 		{"task_origins", "coord_notified_at", "INTEGER"},
 		{"task_origins", "coord_notified_exec", "TEXT NOT NULL DEFAULT ''"},
 		{"task_origins", "local_only", "INTEGER NOT NULL DEFAULT 0"},
+		{"disc_native_sync_digests", "exec_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_task_runs", "generation", "INTEGER NOT NULL DEFAULT 1"},
 		{"lark_task_runs", "app_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_task_runs", "execution_id", "TEXT NOT NULL DEFAULT ''"},
@@ -351,7 +352,8 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("migrate task_origins coord_notified_at: %w", err)
 		}
 	}
-	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS task_origins_retry_of ON task_origins(retry_of) WHERE retry_of != '';`); err != nil {
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS task_origins_retry_of ON task_origins(retry_of) WHERE retry_of != '';
+		CREATE INDEX IF NOT EXISTS disc_native_sync_digests_exec ON disc_native_sync_digests(exec_id) WHERE exec_id != '';`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate task_origins_retry_of: %w", err)
 	}

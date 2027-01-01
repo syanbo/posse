@@ -218,6 +218,7 @@ func (d *Daemon) commitMemberConfig(m, next store.Member) (out store.Member, pen
 	if runtimeChanged || m.ApplyPending || next.ApplyPending {
 		old, updated, aerr := d.store.UpdateMemberApplyNow(next)
 		if aerr == nil {
+			d.dropNativeBotSync(updated.ID)
 			if old.Worker != "" {
 				d.perms.ClearTerminal(old.Worker)
 				d.destroyTerminal(old.Worker, 2*time.Second)

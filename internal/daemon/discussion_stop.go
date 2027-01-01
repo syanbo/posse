@@ -87,11 +87,24 @@ func (d *Daemon) stopActiveExecution(ctx context.Context, x store.Execution, opt
 		d.freezeExecModel(x.ID, x.Agent, x.Worker)
 		d.finalizeTraceAsync(x.ID, x.Worker)
 
+		cancelOrigins := func() {
+			// 单轮用户主动停止只取消显式 --dispatch 托管查询子任务，不误杀同轮派出的独立纯本地开发子任务；
+			// 强制抢占（stopExecForceHard）仍连同本轮全部子任务一起终止。
+			if opts.mode == stopExecUser {
+				d.cancelManagedOriginTasksForExecBy(x.Discussion, x.ID, stopReason, opts.actorID, opts.actorName)
+			} else {
+				d.cancelOriginTasksForExecBy(x.Discussion, x.ID, stopReason, opts.actorID, opts.actorName)
+			}
+		}
+
 		if d.shouldSoftStopExecution(x, opts.mode) {
 			if _, ok, serr := d.store.StopRunningExecutionKeepWorker(x.TaskID, x.ID, stopReason, opts.pauseLocalQueue, time.Now()); serr == nil && ok {
-				d.cancelOriginTasksForExecBy(x.Discussion, x.ID, stopReason, opts.actorID, opts.actorName)
+				s := d.liveSession(x.Worker)
+				d.cleanupUndeliveredNativeSyncDigests(x, s)
+				d.cleanupGrokHookOnlyUserDigest(x.Member, x.ID, s)
+				cancelOrigins()
 				d.perms.CancelTerminal(x.Worker)
-				if s := d.liveSession(x.Worker); s != nil && s.Running() {
+				if s != nil && s.Running() {
 					stopAt := time.Now()
 					prevRoundAt := s.lastRoundStart()
 					runGen := s.runGen
@@ -124,8 +137,11 @@ func (d *Daemon) stopActiveExecution(ctx context.Context, x store.Execution, opt
 			}
 		}
 
+		s := d.liveSession(x.Worker)
 		d.store.EndTaskWithQueuePause(x.TaskID, store.TaskStopped, nil, store.ExecStopped, stopReason, false, opts.pauseLocalQueue, time.Now())
-		d.cancelOriginTasksForExecBy(x.Discussion, x.ID, stopReason, opts.actorID, opts.actorName)
+		d.cleanupUndeliveredNativeSyncDigests(x, s)
+		d.cleanupGrokHookOnlyUserDigest(x.Member, x.ID, s)
+		cancelOrigins()
 		d.perms.CancelTerminal(x.Worker)
 		d.destroyTerminal(x.Worker, 2*time.Second)
 		d.taskNotify()

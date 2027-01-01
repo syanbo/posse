@@ -200,6 +200,31 @@ func saveTaskOrigin(db execer, o TaskOrigin) error {
 
 func (s *Store) SaveTaskOrigin(o TaskOrigin) error { return saveTaskOrigin(s.db, o) }
 
+// DeleteTaskOrigin 删除指定任务的托管归属记录（用于 taskStartGroup 启动半途回滚，避免遗留虚假停止注记）。
+func (s *Store) DeleteTaskOrigin(taskID string) error {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil
+	}
+	return s.withTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM task_origins WHERE task_id=?`, taskID)
+		return err
+	})
+}
+
+// UpdateTaskCoordinator 更新运行中任务的协调者终端 ID（用于原生机器人 worker 轮换后恢复 LocalOnly 子任务提问投递）。
+func (s *Store) UpdateTaskCoordinator(taskID, coordinator string) error {
+	taskID = strings.TrimSpace(taskID)
+	coordinator = strings.TrimSpace(coordinator)
+	if taskID == "" || coordinator == "" {
+		return nil
+	}
+	return s.withTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE tasks SET coordinator=? WHERE id=? AND status='running'`, coordinator, taskID)
+		return err
+	})
+}
+
 // StopOriginTask 在单个 SQLite 事务内原子结算运行中的托管子任务为 stopped，
 // 并同步写入停止操作人与协调者通知标记，消除 FinishTask 与 MarkTaskOriginStopped 分两步写库的竞态窗口。
 func (s *Store) StopOriginTask(taskID, summary, actorID, actorName string, markNotified bool, at time.Time) (bool, error) {

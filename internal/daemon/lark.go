@@ -26,8 +26,45 @@ type larkState struct {
 type larkPermAdapter struct{ d *Daemon }
 
 func (a larkPermAdapter) WatchPermission(req PermRequest) bool {
+	if a.d == nil {
+		return false
+	}
 	if req.ExecID != "" && a.d.isLocalOnlyExec(req.ExecID) {
 		return false
+	}
+	// 安全红线：属于讨论成员 worker 的终端（含绑定飞书群或主人 p2p 单聊的原生机器人），
+	// 在无活跃执行轮次（req.ExecID == ""，如终端直输回合或轮次刚结算后的残余 hook）时严禁外发飞书审批卡；
+	// 有活跃轮次但未配置专属审批群时，还需经 SyncTarget 核验该轮次确实面向飞书会话。
+	isDiscWorker := false
+	var member store.Member
+	if a.d.store != nil && req.TerminalID != "" {
+		if m, err := a.d.store.MemberByWorker(req.TerminalID); err == nil && m.RemovedAt == nil {
+			isDiscWorker = true
+			member = m
+		}
+	}
+	if !isDiscWorker && req.TerminalID != "" {
+		if s := a.d.liveSession(req.TerminalID); s != nil && s.discWorker.Load() {
+			isDiscWorker = true
+		}
+	}
+	if isDiscWorker {
+		if req.ExecID == "" {
+			return false
+		}
+		if member.Discussion != "" {
+			if b, ok := a.d.activeLarkBinding(member.Discussion); ok {
+				hasApprovalInbox := false
+				if bot, bok := a.d.larkBotByID(b.BotID); bok && bot.EffectiveApprovalChatID() != "" {
+					hasApprovalInbox = true
+				}
+				if !hasApprovalInbox {
+					if _, _, _, syncOK := (larkHost{d: a.d}).SyncTarget(member.Discussion, req.ExecID, true); !syncOK {
+						return false
+					}
+				}
+			}
+		}
 	}
 	gw := a.d.larkGateway()
 	if gw == nil {

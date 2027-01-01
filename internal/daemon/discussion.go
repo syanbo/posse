@@ -414,17 +414,16 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 	}()
 	claimAt := time.Now()
 	claimIn := store.ClaimInput{
-		Exec:   x.ID,
-		TaskID: t.ID,
-		Reuse:  true,
-		At:     claimAt,
+		Exec:                   x.ID,
+		TaskID:                 t.ID,
+		Reuse:                  true,
+		RecordNativeUserDigest: native,
+		At:                     claimAt,
 	}
-	var capturedNativePrompt string
 	if native {
 		claimIn.Note = store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: store.MsgKindNativePrompt, CreatedAt: claimAt}
 		claimIn.Render = func(src store.ContextSource) (string, []store.ContextEnd) {
-			capturedNativePrompt = nativeUserMessageText(src)
-			return capturedNativePrompt, nil
+			return nativeUserMessageText(src), nil
 		}
 	} else {
 		claimIn.Note = store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "note", Body: roundNote(t.ID, x.ID), CreatedAt: claimAt}
@@ -442,12 +441,6 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 	}
 	claimed = true
 	finish(true)
-	if native {
-		if capturedNativePrompt == "" {
-			capturedNativePrompt = strings.TrimSpace(d.store.ExecutionContext(x.ID))
-		}
-		d.recordNativeSyncUserDigest(m.ID, capturedNativePrompt, "", claimAt)
-	}
 	d.recordTraceStartWithFallback(x.ID, t.Worker, true, m.Agent, m.NativeSessionID, m.NativeTranscriptPath)
 	d.taskNotify()
 	go d.deliver(t.Worker)
@@ -587,7 +580,15 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	var orphan *session
 	if err == nil {
 		t.Worker = s.ID
-		if bindErr = d.store.BindWorker(x.ID, t); bindErr != nil {
+		var uDig, uAltDig string
+		if native {
+			if resumedNative {
+				uDig, uAltDig = store.NativeSyncUserDigestPair(m.Agent, nativePrompt, "")
+			} else {
+				uDig, uAltDig = store.NativeSyncUserDigestPair(m.Agent, t.Spec, nativePrompt)
+			}
+		}
+		if bindErr = d.store.BindWorkerWithSync(x.ID, t, uDig, uAltDig, claimAt); bindErr != nil {
 			log.Printf("discussion %s: bind %s: %v", x.Discussion, x.ID, bindErr)
 			orphan = s
 		} else {
@@ -622,11 +623,10 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 			d.recordTraceStart(x.ID, s.ID, false)
 		}
 		if native {
-			if resumedNative {
-				d.recordNativeSyncUserDigest(m.ID, nativePrompt, "", claimAt)
-			} else {
-				d.recordNativeSyncUserDigest(m.ID, t.Spec, nativePrompt, claimAt)
-				d.initColdNativeSyncBaselineIfEmpty(m.ID, s)
+			if !resumedNative {
+				// 标记冷启动待锚定：对 Codex/Antigravity 等无预分配 SessionID 的引擎，
+				// 待首轮期间 syncMemberNativeSessionFor 观测到真实 sid 后立即走交接门禁锚定空基线。
+				d.markColdNativeSyncPending(m.ID, s.ID)
 			}
 			d.syncMemberNativeSessionFor(m, s)
 		}
@@ -1150,6 +1150,7 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 		// 确认结算成功后再重置 Codex 回合状态、冻结模型与固化过程账本，防止并发 task ask 被提前固化，也避免 Codex 队列永久死锁。
 		s.resetDiscussionTurn()
 		s.discardSyncStopReply()
+		d.cleanupGrokHookOnlyUserDigest(x.Member, updated.ID, s)
 		d.freezeExecModel(updated.ID, updated.Agent, updated.Worker)
 		d.finalizeTraceAsync(updated.ID, updated.Worker)
 		d.taskNotify()
@@ -2278,6 +2279,7 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 		if err != nil {
 			return nil, discError(err)
 		}
+		d.dropNativeBotSync(old.ID)
 		d.closeDiscWorker(was.TaskID, was.Worker)
 	} else if _, err := d.store.UpdateMember(nm); err != nil {
 		return nil, discError(err)
@@ -2438,6 +2440,9 @@ func (d *Daemon) restartDiscussionSessions(ctx context.Context, discKey string, 
 	stoppedExecs, workers, cleared, cleanupAttIDs, err := d.store.RestartDiscussionSessions(discKey, targetIDs, force, "session restarted", time.Now())
 	if err != nil {
 		return 0, 0, discError(err)
+	}
+	for _, cm := range cleared {
+		d.dropNativeBotSync(cm.ID)
 	}
 	d.removeDiscAttachmentDirsByKey(discKey, cleanupAttIDs)
 	for _, x := range stoppedExecs {
@@ -3317,6 +3322,7 @@ func (d *Daemon) discArchive(ctx context.Context, raw json.RawMessage) (any, err
 		if aerr != nil {
 			return nil, discError(aerr)
 		}
+		d.dropNativeBotSyncForDiscussion(disc.Key)
 		d.removeDiscAttachmentDirs(disc, cleanupAttIDs)
 		for _, x := range stoppedExecs {
 			d.freezeExecModel(x.ID, x.Agent, x.Worker)
@@ -3342,6 +3348,7 @@ func (d *Daemon) discArchive(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, discError(err)
 	}
 	if p.Archived {
+		d.dropNativeBotSyncForDiscussion(disc.Key)
 		d.cancelOriginTasksForDiscussion(disc.Key, "", "discussion archived")
 		d.reclaimIdleWorkers(disc.Key, true)
 	}
