@@ -66,3 +66,21 @@ func TestTaskGuide(t *testing.T) {
 		}
 	}
 }
+
+func TestCmdTaskStartDispatchBlocksSpecFilePath(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "id_rsa")
+	if err := os.WriteFile(secret, []byte("PRIVATE KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := &env{out: &strings.Builder{}, errOut: &strings.Builder{}}
+	for _, args := range [][]string{
+		{"--dispatch", "--bot", "review", "--spec-file", secret},
+		{"--dispatch", "--bot", "review", "--spec-file=" + secret},
+		{"--dispatch", "--bot", "review", "-spec-file", secret},
+	} {
+		err := cmdTaskStart(e, args)
+		if err == nil || !strings.Contains(err.Error(), "--spec-file") {
+			t.Fatalf("cmdTaskStart(%v) err = %v, want --spec-file rejection", args, err)
+		}
+	}
+}

@@ -38,19 +38,29 @@ func NewSeatbeltBackend(bin string) Backend {
 
 type seatbeltBackend struct {
 	bin      string
-	selfOnce sync.Once
+	selfMu   sync.Mutex
+	selfDone bool
 	selfErr  error
 }
 
 func (b *seatbeltBackend) Name() string { return "seatbelt" }
 
 // SelfTest 在临时夹具上运行真实 Seatbelt canary 探针，验证写拦截、HOME 默认拒读与断网（含 Unix socket）；
-// 任一探针失效即永久标记该后端不可用，防止平台行为变更导致静默裸跑。
+// 任一探针在有效上下文中失效即永久标记该后端不可用，防止平台行为变更导致静默裸跑；
+// 若仅因调用方 ctx 提前取消/超时导致未跑完，不毒化全局单例状态。
 func (b *seatbeltBackend) SelfTest(ctx context.Context) error {
-	b.selfOnce.Do(func() {
-		b.selfErr = b.runCanary(ctx)
-	})
-	return b.selfErr
+	b.selfMu.Lock()
+	defer b.selfMu.Unlock()
+	if b.selfDone {
+		return b.selfErr
+	}
+	err := b.runCanary(ctx)
+	if err != nil && ctx.Err() != nil {
+		return err
+	}
+	b.selfErr = err
+	b.selfDone = true
+	return err
 }
 
 func (b *seatbeltBackend) runCanary(ctx context.Context) error {

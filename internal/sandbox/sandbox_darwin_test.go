@@ -1118,3 +1118,15 @@ print("MODE_WORKSPACE_GIT_RENAME_BLOCKED_OK")
 		t.Fatalf("ModeWorkspace git rename guard failed: code=%d err=%v stdout=%q stderr=%q", code, err, out3.String(), err3.String())
 	}
 }
+
+func TestSeatbeltSelfTestCanceledContextDoesNotPoison(t *testing.T) {
+	b := NewSeatbeltBackend(defaultSeatbeltBin)
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := b.SelfTest(canceledCtx); err == nil {
+		t.Fatal("expected canceled SelfTest to return error")
+	}
+	if err := b.SelfTest(context.Background()); err != nil {
+		t.Fatalf("subsequent SelfTest with valid context failed after canceled call: %v", err)
+	}
+}

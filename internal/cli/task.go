@@ -73,6 +73,9 @@ func cmdTaskStart(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
+	if *dispatch && *specFile != "" && *specFile != "-" {
+		return fmt.Errorf("--dispatch does not allow reading --spec-file from a file path; use --spec or --spec-file -")
+	}
 	text, err := readSpec(*spec, *specFile)
 	if err != nil {
 		return err

@@ -1629,3 +1629,136 @@ func TestReadOnlyScheduleMemoryReadAndScheduleQueryCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestIsSafeManagedDispatchCommandLineSecurityHardening(t *testing.T) {
+	allowed := []string{
+		`posse task start --dispatch --bot review --spec "check log"`,
+		`posse task start --dispatch --bot=review --title="报障 (P0)" --spec="check func(x)"`,
+		"posse task start --dispatch --bot \"猎荒者·排查员\" --reply-to om_123 --spec \"line 1\nline 2\"",
+		"posse task start --dispatch --bot review --spec-file - <<'SPEC'\nline 1\n$(not_executed) $SENTRY_AUTH_TOKEN\nSPEC",
+		"posse task start --dispatch --bot review --spec-file=- << 'SPEC'\nline 1\nSPEC\n",
+		"posse task start --dispatch \\\n  --bot review \\\n  --spec-file - \\\n  <<'SPEC'\nline 1\nSPEC",
+		`posse --json task send k_1 'literal $SENTRY_AUTH_TOKEN ${SECRET} $(id) =(id) /etc/hosts(e:"id":)'`,
+		`posse task send k_1 "escaped \$SENTRY_AUTH_TOKEN and literal (parens)"`,
+		`posse task close k_1 --json`,
+	}
+	for _, cmd := range allowed {
+		if !IsSafeManagedDispatchCommandLine(cmd) {
+			t.Errorf("expected managed dispatch command allowed:\n%s", cmd)
+		}
+	}
+
+	blocked := []string{
+		// 1. 双引号与裸参数内的反斜杠续行（含 bash/sh 命令替换拼接）
+		"posse task send k_1 \"$\\\n(id)\"",
+		"posse task send k_1 \"$\\\n{SECRET}\"",
+		"posse task send k_1 \"foo\\\nbar\"",
+		"posse task send k_1 \"$\\\\\\\n(id)\"",
+		"posse task send k_1 $\\\n(id)",
+		"posse task start --dispatch --bot review --spec \"$\\\n(id)\"",
+
+		// 2. zsh 进程替换与词首 =cmd 展开
+		`posse task send k_1 =(id)`,
+		`posse task send k_1 =(uname -a)`,
+		`posse task send k_1 <(id)`,
+		`posse task send k_1 >(id)`,
+		`posse task send k_1 =id`,
+		`posse task start --dispatch --bot review --spec==(id)`,
+
+		// 3. zsh glob 限定符、未引号括号、glob/花括号/波浪号/注释
+		`posse task send k_1 /etc/hosts(e:"id":)`,
+		`posse task send k_1 "/etc/hosts"(e:"id":)`,
+		`posse task send k_1 *(e:'id':)`,
+		`posse task send k_1 (id)`,
+		`posse task send k_1 foo*`,
+		`posse task send k_1 foo?`,
+		`posse task send k_1 [a-z]`,
+		`posse task send k_1 {a,b}`,
+		`posse task send k_1 ~root`,
+		`posse task send k_1 hi # comment`,
+
+		// 4. 双引号与裸参数中的环境变量/命令展开
+		`posse task send k_1 "$SENTRY_AUTH_TOKEN"`,
+		`posse task send k_1 "${SECRET}"`,
+		`posse task send k_1 "$HOME"`,
+		`posse task send k_1 "$POSSE_NOTES"`,
+		`posse task send k_1 "$1"`,
+		`posse task send k_1 "$((1+1))"`,
+		`posse task send k_1 "\\$SENTRY_AUTH_TOKEN"`,
+		`posse task send k_1 $SENTRY_AUTH_TOKEN`,
+		`posse task send k_1 ${SECRET}`,
+		`posse task send k_1 $'id'`,
+		`posse task send k_1 $"hi"`,
+		`posse task start --dispatch --bot review --spec "$SENTRY_AUTH_TOKEN"`,
+		`posse task start --dispatch --bot review --spec "` + "`id`" + `"`,
+
+		// 5. --spec-file 读取宿主机任意文件或无 heredoc 的 --spec-file -
+		`posse task start --dispatch --bot review --spec-file ~/.ssh/id_rsa`,
+		`posse task start --dispatch --bot review --spec-file=~/.ssh/id_rsa`,
+		`posse task start --dispatch --bot review --spec-file "/etc/passwd"`,
+		`posse task start --dispatch --bot review --spec-file="/etc/passwd"`,
+		"posse task start --dispatch --bot review --spec-file /etc/passwd <<'SPEC'\nhi\nSPEC",
+		`posse task start --dispatch --bot review --spec-file -`,
+		`posse task start --dispatch --bot review --spec-file=-`,
+		"posse task start --dispatch --bot review --spec-file - --spec-file /etc/passwd <<'SPEC'\nhi\nSPEC",
+		`posse task start --dispatch --bot review -spec-file /etc/passwd`,
+		"posse task start --dispatch --bot review --spec-file -0<<'SPEC'\nhi\nSPEC",
+
+		// 6. --host 与 --json 旗标值错位走私与非 start 的 heredoc
+		`posse task start --dispatch --bot review --title --host=remote1 --spec ok`,
+		`posse task start --dispatch --bot review --title --json --spec --spec-file=/etc/passwd`,
+		"posse task send k_1 hi <<'SPEC'\nbody\nSPEC",
+		"posse task close k_1 <<'SPEC'\nbody\nSPEC",
+	}
+	for _, cmd := range blocked {
+		if IsSafeManagedDispatchCommandLine(cmd) {
+			t.Errorf("expected unsafe managed dispatch command blocked:\n%s", cmd)
+		}
+	}
+
+	// 同源 splitSafeManagedDispatchHeader 修复也必须拦截 report heredoc 路径里的双引号反斜杠续行拼接。
+	ws := t.TempDir()
+	if IsSafeReadOnlyCommandLineWithBaseDir("posse task done k_1 --summary \"$\\\n(id)\"", ws, ScratchRoots{TmpDir: "/tmp"}) {
+		t.Fatal("expected report command with double-quoted $\\<newline>(id) blocked")
+	}
+}
+
+func TestCommandTouchesSensitiveRoundPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := filepath.Join(home, "repo")
+	if err := os.MkdirAll(filepath.Join(ws, ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roots := ScratchRoots{TmpDir: os.TempDir()}
+
+	for _, cmd := range []string{
+		"cat ~/.ssh/id_rsa",
+		"cat ~/.aws/credentials",
+		"cat ~/.gnupg/secring.gpg",
+		"cat ~/.zshrc",
+		"echo pwn >> ~/.zshrc",
+		"cat /etc/passwd",
+		"echo ok && cat /etc/shadow",
+		"cat /etc/passwd && go test ./...",
+		"cd /etc && cat hosts",
+		"cat .git/hooks/pre-commit",
+		"cat .git/config",
+		"cat -- /etc/passwd",
+	} {
+		if !CommandTouchesSensitiveRoundPath(cmd, ws, roots) {
+			t.Errorf("CommandTouchesSensitiveRoundPath(%q) = false, want true", cmd)
+		}
+	}
+
+	for _, cmd := range []string{
+		"go test ./...",
+		"cat main.go",
+		"git status",
+		`go test ./... | jq -r '.Action' | grep -E "PASS|FAIL" | head -n 5`,
+	} {
+		if CommandTouchesSensitiveRoundPath(cmd, ws, roots) {
+			t.Errorf("CommandTouchesSensitiveRoundPath(%q) = true, want false", cmd)
+		}
+	}
+}

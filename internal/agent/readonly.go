@@ -4881,17 +4881,17 @@ func overlapsWritableRoots(p string, writableRoots []string) bool {
 
 // IsSafeManagedDispatchCommandLine 校验 ask 外部审批模式下的托管派单命令形态（供 hook 快速放行，
 // 实际机器人 readonly 属性、工作区锁定、并发上限与任务归属均由 daemon 强制二次裁决）：
-//  1. 仅允许单条无管道/重定向的 posse 命令（支持 `\` 续行、安全多行引号字符串，以及末尾单个单引号 heredoc `<<'SPEC'` / `<< 'SPEC'`，
-//     并严禁 heredoc 正文中间提前出现定界符行）；
-//  2. 仅允许 `posse task start --dispatch`（白名单 flag：--dispatch/--bot/--title/--spec/--spec-file/--reply-to/--json，
-//     严禁裸位置参数及 --worktree/--workspace/--base/--repos/--agent/--model/--effort/--fast/--no-fast/--）、
+//  1. 仅允许单条无管道/重定向/变量展开/进程替换/glob 限定符的 posse 命令（支持空白后 `\` 续行、安全多行引号字符串，
+//     以及末尾单个单引号 heredoc `<<'SPEC'` / `<< 'SPEC'`，严禁双引号内 `\<newline>` 续行与 heredoc 提前闭合）；
+//  2. 仅允许 `posse task start --dispatch`（白名单 flag：--dispatch/--bot/--title/--spec/--reply-to/--json，
+//     以及仅配对单引号 heredoc 使用的 `--spec-file -`，严禁从宿主机路径读文件、裸位置参数及 --worktree/--workspace/--base/--repos/--agent/--model/--effort/--fast/--no-fast/--host/--）、
 //     `posse task send k_xxx ...` 与 `posse task close k_xxx`。
 func IsSafeManagedDispatchCommandLine(cmdLine string) bool {
 	cmdLine = strings.TrimSpace(cmdLine)
 	if cmdLine == "" || strings.ContainsAny(cmdLine, "\r\x00") {
 		return false
 	}
-	header, ok := splitSafeManagedDispatchHeader(cmdLine)
+	header, hasHeredoc, ok := splitSafeManagedDispatchHeader(cmdLine)
 	if !ok {
 		return false
 	}
@@ -4903,39 +4903,40 @@ func IsSafeManagedDispatchCommandLine(cmdLine string) bool {
 	if !ok || cmd != "posse" {
 		return false
 	}
+	// 与 CLI Main 的全局旗标预处理保持一致：提前拒绝 -- 与 --host，并剥离 --json，
+	// 防止把 --host=x 或 --json 塞入旗标值引发后续解析错位绕过白名单。
 	args := make([]string, 0, len(toks)-1)
 	for _, t := range toks[1:] {
+		if t.val == "--" || t.val == "--host" || strings.HasPrefix(t.val, "--host=") {
+			return false
+		}
+		if t.val == "--json" {
+			continue
+		}
 		args = append(args, t.val)
 	}
-	// 跳过前置 --json
-	i := 0
-	for i < len(args) && args[i] == "--json" {
-		i++
-	}
-	if i+1 >= len(args) || args[i] != "task" {
+	if len(args) < 2 || args[0] != "task" {
 		return false
 	}
-	sub := args[i+1]
-	rest := args[i+2:]
+	sub := args[1]
+	rest := args[2:]
 	switch sub {
 	case "start":
 		hasDispatch := false
 		hasBot := false
 		for j := 0; j < len(rest); j++ {
 			a := rest[j]
-			if a == "--" || !strings.HasPrefix(a, "-") {
+			if !strings.HasPrefix(a, "-") {
 				return false
 			}
 			if a == "--dispatch" || a == "--dispatch=true" {
 				hasDispatch = true
 				continue
 			}
-			if a == "--json" {
-				continue
-			}
-			name, hasEq := a, false
+			name, val, hasEq := a, "", false
 			if eq := strings.IndexByte(a, '='); eq >= 0 {
 				name = a[:eq]
+				val = a[eq+1:]
 				hasEq = true
 			}
 			switch name {
@@ -4947,12 +4948,24 @@ func IsSafeManagedDispatchCommandLine(cmdLine string) bool {
 						return false
 					}
 				}
-			case "--title", "--spec", "--spec-file", "--reply-to":
+			case "--title", "--spec", "--reply-to":
 				if !hasEq {
 					j++
 					if j >= len(rest) {
 						return false
 					}
+				}
+			case "--spec-file":
+				if !hasEq {
+					j++
+					if j >= len(rest) {
+						return false
+					}
+					val = rest[j]
+				}
+				// 只允许配合单引号 heredoc 从 stdin 读取（--spec-file -），禁止读取宿主机任意文件。
+				if !hasHeredoc || val != "-" {
+					return false
 				}
 			default:
 				return false
@@ -4960,11 +4973,11 @@ func IsSafeManagedDispatchCommandLine(cmdLine string) bool {
 		}
 		return hasDispatch && hasBot
 	case "send":
+		if hasHeredoc {
+			return false
+		}
 		pos := make([]string, 0, len(rest))
 		for _, a := range rest {
-			if a == "--json" {
-				continue
-			}
 			if strings.HasPrefix(a, "-") {
 				return false
 			}
@@ -4972,11 +4985,11 @@ func IsSafeManagedDispatchCommandLine(cmdLine string) bool {
 		}
 		return len(pos) >= 2 && strings.HasPrefix(pos[0], "k_")
 	case "close":
+		if hasHeredoc {
+			return false
+		}
 		pos := make([]string, 0, len(rest))
 		for _, a := range rest {
-			if a == "--json" {
-				continue
-			}
 			if strings.HasPrefix(a, "-") {
 				return false
 			}
@@ -4989,9 +5002,12 @@ func IsSafeManagedDispatchCommandLine(cmdLine string) bool {
 }
 
 // splitSafeManagedDispatchHeader 解析托管派单命令的头部与可选单引号 heredoc：
-// 允许引号内换行与空白后的 `\` 续行，禁止任何未引用换行、管道/逻辑操作符/命令替换，
+// 允许引号内换行与空白后的 `\` 续行，禁止双引号内 `\<newline>` 续行与任何未引用换行、管道/逻辑操作符/命令替换，
 // 并校验单引号 heredoc 仅在最后一行出现定界符（杜绝提前闭合后注入任意命令）。
-func splitSafeManagedDispatchHeader(cmdLine string) (string, bool) {
+func splitSafeManagedDispatchHeader(cmdLine string) (string, bool, bool) {
+	if strings.ContainsAny(cmdLine, "\r\x00") {
+		return "", false, false
+	}
 	var b strings.Builder
 	b.Grow(len(cmdLine))
 	var quote byte
@@ -5008,15 +5024,17 @@ func splitSafeManagedDispatchHeader(cmdLine string) (string, bool) {
 		}
 		if quote == '"' {
 			if ch == '`' || (ch == '$' && i+1 < len(cmdLine) && cmdLine[i+1] == '(') {
-				return "", false
+				return "", false, false
 			}
 			if ch == '\\' {
-				if i+1 >= len(cmdLine) {
-					return "", false
+				// POSIX/bash/zsh 会删除双引号内 \<newline>，导致 "$\<newline>(id)" 拼接成命令替换，一律拒绝。
+				if i+1 >= len(cmdLine) || cmdLine[i+1] == '\n' {
+					return "", false, false
 				}
 				b.WriteByte(ch)
 				i++
 				b.WriteByte(cmdLine[i])
+				prevWasSpace = false
 				continue
 			}
 			b.WriteByte(ch)
@@ -5040,7 +5058,7 @@ func splitSafeManagedDispatchHeader(cmdLine string) (string, bool) {
 				prevWasSpace = false
 				continue
 			}
-			return "", false
+			return "", false, false
 		}
 		if ch == '\'' || ch == '"' {
 			quote = ch
@@ -5049,45 +5067,48 @@ func splitSafeManagedDispatchHeader(cmdLine string) (string, bool) {
 			continue
 		}
 		if ch == '<' && i+1 < len(cmdLine) && cmdLine[i+1] == '<' {
-			// 仅允许命令头末尾的字面单引号 heredoc：`<<'DELIM'\n...\nDELIM` 或 `<< 'DELIM'\n...\nDELIM`
+			// 仅允许前置空白后位于命令头末尾的字面单引号 heredoc：`<<'DELIM'\n...\nDELIM` 或 `<< 'DELIM'\n...\nDELIM`。
+			if !prevWasSpace {
+				return "", false, false
+			}
 			rest := cmdLine[i+2:]
 			nl := strings.IndexByte(rest, '\n')
 			if nl < 0 {
-				return "", false
+				return "", false, false
 			}
-			spec := strings.TrimSpace(rest[:nl])
+			spec := strings.Trim(rest[:nl], " \t")
 			if len(spec) < 3 || spec[0] != '\'' || spec[len(spec)-1] != '\'' {
-				return "", false
+				return "", false, false
 			}
 			delim := spec[1 : len(spec)-1]
 			if !isSafeHeredocDelim(delim) {
-				return "", false
+				return "", false, false
 			}
 			body := strings.TrimRight(rest[nl+1:], "\n")
 			lines := strings.Split(body, "\n")
 			if len(lines) < 1 || lines[len(lines)-1] != delim {
-				return "", false
+				return "", false, false
 			}
 			for _, line := range lines[:len(lines)-1] {
 				if line == delim {
-					return "", false
+					return "", false, false
 				}
 			}
-			return strings.TrimSpace(b.String()), true
+			return strings.TrimSpace(b.String()), true, true
 		}
 		if ch == '\n' || ch == ';' || ch == '|' || ch == '&' || ch == '<' || ch == '>' || ch == '`' {
-			return "", false
+			return "", false, false
 		}
 		if ch == '$' && i+1 < len(cmdLine) && cmdLine[i+1] == '(' {
-			return "", false
+			return "", false, false
 		}
 		prevWasSpace = ch == ' ' || ch == '\t'
 		b.WriteByte(ch)
 	}
 	if quote != 0 {
-		return "", false
+		return "", false, false
 	}
-	return strings.TrimSpace(b.String()), true
+	return strings.TrimSpace(b.String()), false, true
 }
 
 func isSafeHeredocDelim(delim string) bool {
@@ -5103,6 +5124,18 @@ func isSafeHeredocDelim(delim string) bool {
 	return true
 }
 
+func isUnsafeManagedDispatchBareByte(ch byte, atStart bool) bool {
+	switch ch {
+	case '$', '`', '(', ')', '*', '?', '[', ']', '{', '}', '~', '#', ';', '|', '&', '<', '>', '\n', '\r', '\x00':
+		return true
+	case '=':
+		// 拒绝 zsh 词首 `=cmd` / `=(cmd)` 展开，保留 `--bot=name` 等旗标赋值。
+		return atStart
+	default:
+		return false
+	}
+}
+
 func parseManagedDispatchTokens(s string) ([]shellToken, bool) {
 	var toks []shellToken
 	for i := 0; i < len(s); {
@@ -5114,6 +5147,8 @@ func parseManagedDispatchTokens(s string) ([]shellToken, bool) {
 		}
 		var b strings.Builder
 		quoted := false
+		singleQuoted := false
+		hasToken := false
 		for i < len(s) {
 			ch := s[i]
 			if ch == ' ' || ch == '\t' {
@@ -5122,6 +5157,10 @@ func parseManagedDispatchTokens(s string) ([]shellToken, bool) {
 			switch ch {
 			case '\'':
 				quoted = true
+				if !hasToken {
+					singleQuoted = true
+				}
+				hasToken = true
 				i++
 				closed := false
 				for i < len(s) {
@@ -5138,6 +5177,8 @@ func parseManagedDispatchTokens(s string) ([]shellToken, bool) {
 				}
 			case '"':
 				quoted = true
+				singleQuoted = false
+				hasToken = true
 				i++
 				closed := false
 				for i < len(s) {
@@ -5146,13 +5187,23 @@ func parseManagedDispatchTokens(s string) ([]shellToken, bool) {
 						closed = true
 						break
 					}
-					if s[i] == '\\' && i+1 < len(s) {
+					if s[i] == '\\' {
+						if i+1 >= len(s) || s[i+1] == '\n' {
+							return nil, false
+						}
 						next := s[i+1]
 						if next == '"' || next == '\\' || next == '$' || next == '`' {
 							b.WriteByte(next)
 							i += 2
 							continue
 						}
+						b.WriteByte('\\')
+						i++
+						continue
+					}
+					// 双引号内禁止任何未转义变量或命令展开，防止敏感环境变量外泄与命令替换。
+					if s[i] == '$' || s[i] == '`' {
+						return nil, false
 					}
 					b.WriteByte(s[i])
 					i++
@@ -5161,17 +5212,24 @@ func parseManagedDispatchTokens(s string) ([]shellToken, bool) {
 					return nil, false
 				}
 			case '\\':
-				if i+1 >= len(s) {
+				if i+1 >= len(s) || s[i+1] == '\n' {
 					return nil, false
 				}
+				singleQuoted = false
 				b.WriteByte(s[i+1])
+				hasToken = true
 				i += 2
 			default:
+				if isUnsafeManagedDispatchBareByte(ch, !hasToken) {
+					return nil, false
+				}
+				singleQuoted = false
 				b.WriteByte(ch)
+				hasToken = true
 				i++
 			}
 		}
-		toks = append(toks, shellToken{val: b.String(), quoted: quoted})
+		toks = append(toks, shellToken{val: b.String(), quoted: quoted, singleQuoted: singleQuoted})
 	}
 	return toks, true
 }
@@ -5260,7 +5318,7 @@ func isSafePosseSandboxHeredoc(cmdLine string) bool {
 	if cmdLine == "" || strings.ContainsAny(cmdLine, "\r\x00") {
 		return false
 	}
-	header, ok := splitSafeManagedDispatchHeader(cmdLine)
+	header, _, ok := splitSafeManagedDispatchHeader(cmdLine)
 	if !ok || HasUnsafeShellSyntax(header) {
 		return false
 	}
@@ -5287,7 +5345,7 @@ func isSafePosseReportHeredoc(cmdLine, baseDir string, roots ScratchRoots) bool 
 	if cmdLine == "" || strings.ContainsAny(cmdLine, "\r\x00") {
 		return false
 	}
-	header, ok := splitSafeManagedDispatchHeader(cmdLine)
+	header, _, ok := splitSafeManagedDispatchHeader(cmdLine)
 	if !ok {
 		return false
 	}
@@ -5361,7 +5419,7 @@ func isSafeTrustedScriptHeredoc(cmdLine string, roots ScratchRoots) bool {
 	if cmdLine == "" || strings.ContainsAny(cmdLine, "\r\x00") {
 		return false
 	}
-	header, ok := splitSafeManagedDispatchHeader(cmdLine)
+	header, _, ok := splitSafeManagedDispatchHeader(cmdLine)
 	if !ok || HasUnsafeShellSyntax(header) {
 		return false
 	}
@@ -5450,6 +5508,131 @@ func isPathTrustedScript(targetPath string, roots ScratchRoots) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// IsSensitiveRoundPathInDir 报告路径是否指向高危凭证/系统配置/主目录敏感文件或 git hook/config，
+// 供 allow_round / OwnerBypass 判定统一拦截读/写敏感目标。
+func IsSensitiveRoundPathInDir(raw, baseDir string, roots ScratchRoots) bool {
+	s, ok := NormalizeLocalPath(raw)
+	if !ok {
+		return true
+	}
+	if s == "" {
+		return false
+	}
+	if IsSensitiveReadPathInDir(s, baseDir, roots) || IsSensitiveAncestorPathInDir(s, baseDir, roots) {
+		return true
+	}
+	home, _ := os.UserHomeDir()
+	p := expandHomePrefix(s, home)
+	if !filepath.IsAbs(p) && baseDir != "" {
+		p = filepath.Join(baseDir, p)
+	}
+	check := func(cand string) bool {
+		lower := strings.ToLower(normalizeSensitiveSlashPath(cand))
+		if lower == "/etc" || strings.HasPrefix(lower, "/etc/") || lower == "/private/etc" {
+			return true
+		}
+		return strings.Contains(lower, "/.git/hooks/") || strings.HasSuffix(lower, "/.git/hooks") ||
+			strings.HasPrefix(lower, ".git/hooks/") || lower == ".git/hooks" ||
+			strings.HasSuffix(lower, "/.git/config") || lower == ".git/config"
+	}
+	if check(p) {
+		return true
+	}
+	if filepath.IsAbs(p) {
+		if resolved, ok := resolveExistingSymlinkPath(p); ok && resolved != p && check(resolved) {
+			return true
+		}
+	}
+	return false
+}
+
+func anyBaseSensitiveRoundPath(raw string, baseDirs []string, cwdUnknown bool, roots ScratchRoots) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "-" {
+		return false
+	}
+	if cwdUnknown && !filepath.IsAbs(expandCDTarget(s, roots)) {
+		return true
+	}
+	for _, base := range baseDirs {
+		if IsSensitiveRoundPathInDir(s, base, roots) {
+			return true
+		}
+	}
+	return false
+}
+
+// CommandTouchesSensitiveRoundPath 复用只读命令分段与词法解析器，检查整条命令行（含 && / || / ; / | 与重定向目标）
+// 是否触及高敏路径（~/.ssh、~/.aws、~/.gnupg、shell rc、.git/hooks、.git/config、/etc/ 等）。
+func CommandTouchesSensitiveRoundPath(cmdLine, baseDir string, roots ScratchRoots) bool {
+	normalized := NormalizeShellLine(cmdLine)
+	if HasUnsafeShellSyntax(normalized) {
+		return false
+	}
+	segs, ok := splitShellSegmentsWithOps(normalized)
+	if !ok {
+		return true
+	}
+	initBase := strings.TrimSpace(baseDir)
+	if initBase == "" {
+		initBase = defaultSensitiveBaseDir()
+	}
+	cwdCandidates := []string{initBase}
+	cwdUnknown := false
+	inPipeline := false
+	for _, seg := range segs {
+		isPipeNext := seg.nextOp == "|" || seg.nextOp == "|&"
+		toks, redirs, parsed := parseShellSegment(seg.text, true)
+		if !parsed {
+			return true
+		}
+		for _, r := range redirs {
+			if !r.isDup && anyBaseSensitiveRoundPath(r.target.val, cwdCandidates, cwdUnknown, roots) {
+				return true
+			}
+		}
+		if len(toks) > 0 {
+			afterDash := false
+			for _, tok := range toks[1:] {
+				v := tok.val
+				if v == "" {
+					continue
+				}
+				if !afterDash && v == "--" {
+					afterDash = true
+					continue
+				}
+				if !afterDash && strings.HasPrefix(v, "-") {
+					if _, val, hasEq := strings.Cut(v, "="); hasEq && val != "" && anyBaseSensitiveRoundPath(val, cwdCandidates, cwdUnknown, roots) {
+						return true
+					}
+					if !strings.HasPrefix(v, "--") && len(v) > 2 && anyBaseSensitiveRoundPath(v[2:], cwdCandidates, cwdUnknown, roots) {
+						return true
+					}
+					continue
+				}
+				if anyBaseSensitiveRoundPath(v, cwdCandidates, cwdUnknown, roots) {
+					return true
+				}
+			}
+			if !inPipeline && !isPipeNext {
+				if _, isCD := classifyScratchCD(seg.text, roots); isCD {
+					nextDirs, ok := resolveCDTargets(seg.text, cwdCandidates, roots)
+					if !ok {
+						cwdUnknown = true
+					} else if seg.nextOp == "&&" {
+						cwdCandidates = nextDirs
+					} else {
+						cwdCandidates = mergeDirCandidates(cwdCandidates, nextDirs)
+					}
+				}
+			}
+		}
+		inPipeline = isPipeNext
 	}
 	return false
 }
