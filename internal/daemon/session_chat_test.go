@@ -601,4 +601,146 @@ func TestSessionChatSeededTodosAndAgentExitToShell(t *testing.T) {
 	}
 }
 
+func TestSessionChatSubscribeWakeCoalescingAndMetaCache(t *testing.T) {
+	origCoalesce := sessionChatWakeCoalesce
+	sessionChatWakeCoalesce = 80 * time.Millisecond
+	t.Cleanup(func() { sessionChatWakeCoalesce = origCoalesce })
+
+	d, w := newTestDaemon(t)
+	d.handoff.startMu.RLock()
+	s, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch stub terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{s}, time.Second) })
+
+	tpath := filepath.Join(t.TempDir(), "claude-cache.jsonl")
+	l1 := `{"type":"assistant","uuid":"a1","timestamp":"2026-12-30T01:00:00Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input_tokens":12000,"output_tokens":100},"content":[{"type":"text","text":"hello"}]}}` + "\n"
+	if err := os.WriteFile(tpath, []byte(l1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.SetAgent(host.AgentState{Status: agent.StatusWorking, SessionID: "sid-cache", TranscriptPath: tpath, At: time.Now()})
+
+	// 1. buildSessionChatMeta 缓存：文件未变时连续调用 10 次仅读盘 1 次；文件追加后立即失效重读
+	d.chatMetaDiskReads.Store(0)
+	for i := 0; i < 10; i++ {
+		meta := d.buildSessionChatMeta(s, "claude", "sid-cache", tpath)
+		if meta.Model != "claude-sonnet-4-6" || meta.Context == nil || meta.Context.Used != 12000 {
+			t.Fatalf("iter %d unexpected meta: %+v", i, meta)
+		}
+	}
+	if reads := d.chatMetaDiskReads.Load(); reads != 1 {
+		t.Fatalf("expected 1 disk read across 10 cached buildSessionChatMeta calls, got %d", reads)
+	}
+	l2 := `{"type":"assistant","uuid":"a2","timestamp":"2026-12-30T01:00:05Z","message":{"role":"assistant","model":"claude-opus-4-6","usage":{"input_tokens":28000,"output_tokens":150},"content":[{"type":"text","text":"updated"}]}}` + "\n"
+	f, err := os.OpenFile(tpath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(l2)
+	_ = f.Close()
+	meta2 := d.buildSessionChatMeta(s, "claude", "sid-cache", tpath)
+	if meta2.Model != "claude-opus-4-6" || meta2.Context == nil || meta2.Context.Used != 28000 {
+		t.Fatalf("cache did not invalidate on transcript change: %+v", meta2)
+	}
+	if reads := d.chatMetaDiskReads.Load(); reads != 2 {
+		t.Fatalf("expected 2 disk reads after transcript update, got %d", reads)
+	}
+
+	// 2. collectWorkerTaskTree 缓存：任务版本不变时连续 10 次仅查库 1 次；taskNotify 后立即失效
+	now := time.Now()
+	d.workerTreeDBQueries.Store(0)
+	for i := 0; i < 10; i++ {
+		_ = d.collectWorkerTaskTree(context.Background(), s.ID, nil, now)
+	}
+	if q := d.workerTreeDBQueries.Load(); q != 1 {
+		t.Fatalf("expected 1 SQLite query across 10 cached collectWorkerTaskTree calls, got %d", q)
+	}
+	if err := d.store.AddTask(store.Task{
+		ID: "k_cache_inv", Title: "New Subtask", Spec: "s", Coordinator: s.ID,
+		WorkspaceID: w.ID, Worker: "t_sub_cache", Agent: "claude", Status: store.TaskRunning, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d.taskNotify()
+	nodes := d.collectWorkerTaskTree(context.Background(), s.ID, nil, now)
+	if len(nodes) != 1 || nodes[0].Task.ID != "k_cache_inv" {
+		t.Fatalf("worker tree cache did not invalidate after taskNotify: %+v", nodes)
+	}
+	if q := d.workerTreeDBQueries.Load(); q != 2 {
+		t.Fatalf("expected 2 SQLite queries after taskNotify, got %d", q)
+	}
+
+	// 3. session.chat.subscribe 的 <-wake 突发合并节流与完成态即时透传：
+	// 在 80ms 窗口内快速注入 25 次 PTY 输出，DB 查询与磁盘读均保持低频；状态切为 idle 时立刻推送新 meta 帧。
+	sock, deskID := startSessionChatServer(t, d)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var init rpc.SessionChatSubscribeInit
+	conn, br, err := rpc.Open(ctx, sock, "session.chat.subscribe", rpc.SessionChatSubscribeParams{
+		Terminal:  s.ID,
+		From:      int64(len(l1) + len(l2)),
+		SessionID: "sid-cache",
+		Desktop:   &deskID,
+	}, &init)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer conn.Close()
+
+	// 先读掉首帧 tick + 初始 meta/tasks
+	gotInitialMeta := false
+	for i := 0; i < 8 && !gotInitialMeta; i++ {
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		line, err := br.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read initial frame: %v", err)
+		}
+		var fr rpc.SessionChatFrame
+		if json.Unmarshal(line, &fr) == nil && fr.Type == rpc.ChatFrameMeta && fr.Meta != nil && fr.Meta.Status == agent.StatusWorking {
+			gotInitialMeta = true
+		}
+	}
+	if !gotInitialMeta {
+		t.Fatal("did not receive initial working meta frame")
+	}
+
+	diskBefore := d.chatMetaDiskReads.Load()
+	dbBefore := d.workerTreeDBQueries.Load()
+	for i := 0; i < 25; i++ {
+		_ = s.SendContext(ctx, []byte("burst\n"))
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(120 * time.Millisecond)
+	if delta := d.chatMetaDiskReads.Load() - diskBefore; delta > 1 {
+		t.Fatalf("expected cached buildSessionChatMeta during PTY burst, extra disk reads=%d", delta)
+	}
+	if delta := d.workerTreeDBQueries.Load() - dbBefore; delta > 2 {
+		t.Fatalf("expected cached collectWorkerTaskTree during PTY burst, extra DB queries=%d", delta)
+	}
+
+	// 状态切回 idle 必须绕过合并窗口立即推送 meta（status=idle）
+	startSwitch := time.Now()
+	s.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "Stop", SessionID: "sid-cache", TranscriptPath: tpath, At: time.Now()})
+	gotIdleMeta := false
+	for i := 0; i < 16 && !gotIdleMeta; i++ {
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		line, err := br.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read idle meta frame: %v", err)
+		}
+		var fr rpc.SessionChatFrame
+		if json.Unmarshal(line, &fr) == nil && fr.Type == rpc.ChatFrameMeta && fr.Meta != nil && fr.Meta.Status == agent.StatusIdle {
+			gotIdleMeta = true
+		}
+	}
+	if !gotIdleMeta {
+		t.Fatal("expected immediate idle meta frame on status transition")
+	}
+	if elapsed := time.Since(startSwitch); elapsed > 500*time.Millisecond {
+		t.Fatalf("idle transition meta frame delayed too long: %v", elapsed)
+	}
+}
+
 var _ = errors.New

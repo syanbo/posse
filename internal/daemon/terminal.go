@@ -561,7 +561,13 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 	isTaskWorker := slices.ContainsFunc(extraEnv, func(kv string) bool {
 		return strings.HasPrefix(kv, "POSSE_TASK_ID=")
 	})
-	s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, BotID: revive.BotID, taskWorker: isTaskWorker, Dir: info.Dir, origDir: origDir, Command: cmd, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
+	initSandbox := envLastValue(env, "POSSE_SANDBOX")
+	if envLastValue(env, "POSSE_READONLY") == "1" {
+		initSandbox = agent.SandboxReadOnly
+	} else if workspaceSandboxed {
+		initSandbox = agent.SandboxWorkspace
+	}
+	s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, BotID: revive.BotID, sandbox: initSandbox, taskWorker: isTaskWorker, Dir: info.Dir, origDir: origDir, Command: cmd, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
 		agent: agentName, agentGen: agentGen, model: initModel, effort: initEffort, fast: cloneBoolPtr(initFast), permission: initPerm, hooked: agentName != "", name: revive.Title, pinned: revive.Pinned,
 		grokName: grokName, agentTitle: agentTitle, exitedSessionTitle: exitedSessionTitle, exitedTitle: exitedTitle,
 		runtime: d.runtime}
@@ -2297,13 +2303,18 @@ func envHasKey(env []string, key string) bool {
 }
 
 func shouldWrapWorkspaceProcess(agentName string, env, argv []string) bool {
-	if len(argv) == 0 || !sandbox.SupportsWorkspaceProcessAgent(agentName) {
+	if len(argv) == 0 {
 		return false
 	}
 	if envLastValue(env, "POSSE_READONLY") == "1" {
 		return false
 	}
-	return strings.EqualFold(envLastValue(env, "POSSE_SANDBOX"), agent.SandboxWorkspace)
+	if !strings.EqualFold(envLastValue(env, "POSSE_SANDBOX"), agent.SandboxWorkspace) {
+		return false
+	}
+	// Codex 使用自身原生 -s workspace-write Seatbelt，不重复包裹外层进程沙箱；
+	// 其余引擎（含自定义 command 与 grok/opencode）必须进入 wrapWorkspaceProcess，无法包裹时 fail-closed 拒绝启动。
+	return agent.NormalizeName(agentName) != "codex"
 }
 
 // wrapWorkspaceProcess 为工作区档（sandbox=workspace）下的 Claude / Antigravity 整进程包裹 OS 级 Seatbelt 写隔离，

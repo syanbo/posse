@@ -374,6 +374,8 @@ type fakeTaskHost struct {
 	stoppedIDs  []string
 	stopOutcome store.TaskStopOutcome
 	wsDirs      map[string]string
+	onEnqueue   func(execID string)
+	onStop      func(execID string)
 }
 
 func newFakeTaskHost() *fakeTaskHost {
@@ -546,21 +548,29 @@ func (h *fakeTaskHost) EnqueueTaskOnce(b store.LarkBinding, clientID, body, meta
 		return "", err
 	}
 	h.taskMu.Lock()
-	defer h.taskMu.Unlock()
 	h.execSeq++
 	id := "x_task_" + string(rune('0'+h.execSeq))
 	if clientID != "" {
 		h.clientExecs[clientID] = id
 	}
+	hook := h.onEnqueue
+	h.taskMu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
 	return id, nil
 }
 func (h *fakeTaskHost) StopTaskExecIfCurrent(execID, _ string) (store.TaskStopResult, error) {
 	h.taskMu.Lock()
-	defer h.taskMu.Unlock()
 	h.stoppedIDs = append(h.stoppedIDs, execID)
 	out := h.stopOutcome
 	if out == "" {
 		out = store.TaskStopStoppedActive
+	}
+	hook := h.onStop
+	h.taskMu.Unlock()
+	if hook != nil {
+		hook(execID)
 	}
 	return store.TaskStopResult{Outcome: out}, nil
 }
@@ -1538,4 +1548,219 @@ esac
 			t.Fatalf("expected wire log to contain %q, got:\n%s", want, logged)
 		}
 	}
+}
+
+// TestTaskAgentControlledRacesAndUnretryableWriteConvergence 验证 TaskAgent 三处竞态与不可重试写错误收敛：
+// 1. handleControlledStart 解锁窗口并发到达 STOP 时，提交前复查 StopSeen 并清理孤儿执行，绝不误报 START ACCEPTED/RUNNING；
+// 2. handleControlledStop 在调用 StopTaskExecIfCurrent 之前已提交 StopRequested=true，同步重入 OnExecFinished 不会越权报裸 STOPPED 或重复上报；
+// 3. 不可重试写回错误在重试阈值达到后锁定 FAILED、上报 FAILED 并标记 ResultApplied=true，不再死循环重试。
+func TestTaskAgentControlledRacesAndUnretryableWriteConvergence(t *testing.T) {
+	bot := NormalizeBot(BotConfig{
+		ID:          "b_race",
+		Name:        "RaceBot",
+		Profile:     "prof_race",
+		Enabled:     true,
+		WorkspaceID: "ws_1",
+		TaskAgent:   &TaskAgentConfig{Enabled: true, Registered: true},
+	})
+	cfg := Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}}
+
+	// 1. handleControlledStart 解锁窗口并发 STOP 竞态
+	t.Run("start_unlocked_window_stop_race", func(t *testing.T) {
+		client := &fakeTaskClient{
+			tasks: map[string]TaskDetail{
+				"guid_race_start": {
+					GUID:    "guid_race_start",
+					Summary: "并发停止测试",
+					Status:  "todo",
+					Creator: TaskMember{ID: "ou_owner", Type: "user"},
+					Members: []TaskMember{{ID: "cli_race", Type: "app", Role: "assignee"}},
+				},
+			},
+		}
+		host := newFakeTaskHost()
+		gw := NewGateway(t.TempDir(), client, host)
+		gw.Reload(cfg)
+
+		// 在 EnqueueTaskOnce（handleControlledStart 解锁窗口内）同步注入同 execution_id 的 STOP 事件
+		host.onEnqueue = func(_ string) {
+			gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+				EventID:     "ev_stop_during_start",
+				TaskGUID:    "guid_race_start",
+				AppID:       "cli_race",
+				ExecutionID: "exec_race_1",
+				Action:      "STOP",
+				CreateTime:  "1798620600001",
+				EventTypes:  []string{"task_agent_stop"},
+			})
+		}
+
+		gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+			EventID:     "ev_start_during_race",
+			TaskGUID:    "guid_race_start",
+			AppID:       "cli_race",
+			ExecutionID: "exec_race_1",
+			Action:      "START",
+			CreateTime:  "1798620600000",
+			EventTypes:  []string{"task_agent_start"},
+		})
+
+		// 必须取消孤儿本地执行，且绝不提交 Running run 或上报 START ACCEPTED/RUNNING
+		if len(host.stoppedIDs) != 1 {
+			t.Fatalf("expected orphan exec stopped once, got stoppedIDs=%v", host.stoppedIDs)
+		}
+		if _, err := host.GetTaskRun(bot.ID, "guid_race_start"); err == nil {
+			t.Fatal("aborted START must not persist LarkTaskRun")
+		}
+		if len(client.commandResults) != 0 || len(client.execStates) != 0 {
+			t.Fatalf("aborted START must not report ACCEPTED/RUNNING: cmds=%+v states=%+v", client.commandResults, client.execStates)
+		}
+	})
+
+	// 2. handleControlledStop 调 StopTaskExecIfCurrent 期间同步重入 OnExecFinished 必须读到 StopRequested=true
+	t.Run("stop_reentrant_on_exec_finished", func(t *testing.T) {
+		client := &fakeTaskClient{
+			tasks: map[string]TaskDetail{
+				"guid_race_stop": {
+					GUID:    "guid_race_stop",
+					Summary: "重入停止测试",
+					Status:  "todo",
+					Creator: TaskMember{ID: "ou_owner", Type: "user"},
+					Members: []TaskMember{{ID: "cli_race", Type: "app", Role: "assignee"}},
+				},
+			},
+		}
+		host := newFakeTaskHost()
+		gw := NewGateway(t.TempDir(), client, host)
+		gw.Reload(cfg)
+
+		gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+			EventID:     "ev_start_reent",
+			TaskGUID:    "guid_race_stop",
+			AppID:       "cli_race",
+			ExecutionID: "exec_reent_1",
+			Action:      "START",
+			CreateTime:  "1798620610000",
+			EventTypes:  []string{"task_agent_start"},
+		})
+		run, err := host.GetTaskRun(bot.ID, "guid_race_stop")
+		if err != nil {
+			t.Fatalf("GetTaskRun: %v", err)
+		}
+		client.commandResults = nil
+		client.execStates = nil
+
+		// 模拟 StopTaskExecIfCurrent 同步重入 OnExecFinished
+		sawStopReqInCallback := false
+		host.onStop = func(execID string) {
+			if cur, rerr := host.GetTaskRun(bot.ID, "guid_race_stop"); rerr == nil && cur.StopRequested {
+				sawStopReqInCallback = true
+			}
+			gw.OnExecFinished(run.DiscussionKey, execID, store.ExecStopped, "stopped")
+		}
+
+		gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+			EventID:     "ev_stop_reent",
+			TaskGUID:    "guid_race_stop",
+			AppID:       "cli_race",
+			ExecutionID: "exec_reent_1",
+			Action:      "STOP",
+			CreateTime:  "1798620611000",
+			EventTypes:  []string{"task_agent_stop"},
+		})
+		if !sawStopReqInCallback {
+			t.Fatal("StopRequested must be committed before StopTaskExecIfCurrent invokes callbacks")
+		}
+		// 必须先报 STOP ACCEPTED，且仅上报一次 STOPPED（无重复上报）
+		stopAcceptCount := 0
+		for _, cr := range client.commandResults {
+			if cr.action == TaskCommandActionStop && cr.result == TaskCommandResultAccepted {
+				stopAcceptCount++
+			}
+		}
+		stoppedStateCount := 0
+		for _, st := range client.execStates {
+			if st.state == TaskExecStateStopped {
+				stoppedStateCount++
+			}
+		}
+		if stopAcceptCount != 1 || stoppedStateCount != 1 {
+			t.Fatalf("expected exactly 1 STOP ACCEPTED and 1 STOPPED, got cmds=%+v states=%+v", client.commandResults, client.execStates)
+		}
+		finalRun, _ := host.GetTaskRun(bot.ID, "guid_race_stop")
+		if finalRun.State != store.LarkTaskRunStopped || finalRun.ConfirmedTerminalState != "STOPPED" || !finalRun.ResultApplied {
+			t.Fatalf("unexpected final run after reentrant stop: %+v", finalRun)
+		}
+	})
+
+	// 3. 不可重试写错误（如 1470400 invalid_parameters）在补偿重试时锁定 FAILED 并收敛 ResultApplied=true
+	t.Run("unretryable_write_error_converges_to_failed", func(t *testing.T) {
+		client := &fakeTaskClient{
+			tasks: map[string]TaskDetail{
+				"guid_unretry": {
+					GUID:    "guid_unretry",
+					Summary: "不可重试写回测试",
+					Status:  "todo",
+					Creator: TaskMember{ID: "ou_owner", Type: "user"},
+					Members: []TaskMember{{ID: "cli_race", Type: "app", Role: "assignee"}},
+				},
+			},
+		}
+		host := newFakeTaskHost()
+		gw := NewGateway(t.TempDir(), client, host)
+		gw.Reload(cfg)
+
+		gw.HandleTaskEvent(context.Background(), bot, TaskEvent{
+			EventID:     "ev_start_unretry",
+			TaskGUID:    "guid_unretry",
+			AppID:       "cli_race",
+			ExecutionID: "exec_unretry_1",
+			Action:      "START",
+			CreateTime:  "1798620620000",
+			EventTypes:  []string{"task_agent_start"},
+		})
+		run, _ := host.GetTaskRun(bot.ID, "guid_unretry")
+		host.execSnaps[run.CurrentExecID] = ExecSnap{ID: run.CurrentExecID, Discussion: run.DiscussionKey, State: store.ExecDone}
+		host.execResults[run.CurrentExecID] = store.LarkTaskExecResult{
+			ExecID:        run.CurrentExecID,
+			DiscussionKey: run.DiscussionKey,
+			RawBody:       "最终结果正文",
+			CleanBody:     "最终结果正文",
+		}
+
+		// 注入不可重试的业务参数错误
+		client.failCommentErr = &CLIEnvelopeError{Code: 1470400, Subtype: "invalid_parameters", Message: "comment rejected"}
+
+		// 第 1 次失败（WriteRetryCount 0 -> 1）：尚不锁定终态，等待补偿重试
+		gw.OnExecFinished(run.DiscussionKey, run.CurrentExecID, "done", "最终结果正文")
+		after1, _ := host.GetTaskRun(bot.ID, "guid_unretry")
+		if after1.ResultApplied || after1.WriteRetryCount != 1 {
+			t.Fatalf("after 1st non-retryable write error = %+v, want ResultApplied=false WriteRetryCount=1", after1)
+		}
+
+		// 跳过退避窗触发第 2 次（WriteRetryCount >= 1）：必须上报 FAILED 并收敛为 ResultApplied=true、ConfirmedTerminalState=FAILED
+		after1.NextRetryAt = time.Time{}
+		_ = host.SaveTaskRun(after1)
+		gw.reconcileTaskRunsOnReady(context.Background(), bot)
+
+		after2, _ := host.GetTaskRun(bot.ID, "guid_unretry")
+		if !after2.ResultApplied || after2.State != store.LarkTaskRunFailed || after2.ConfirmedTerminalState != "FAILED" || after2.WriteRetryCount != 0 {
+			t.Fatalf("expected converged terminal FAILED with ResultApplied=true, got %+v", after2)
+		}
+		reportedFailed := false
+		for _, st := range client.execStates {
+			if st.executionID == "exec_unretry_1" && st.state == TaskExecStateFailed {
+				reportedFailed = true
+			}
+		}
+		if !reportedFailed {
+			t.Fatalf("expected TaskExecStateFailed reported to Feishu, got %+v", client.execStates)
+		}
+		// 再次 reconcile 不得重复上报
+		statesBefore := len(client.execStates)
+		gw.reconcileTaskRunsOnReady(context.Background(), bot)
+		if len(client.execStates) != statesBefore {
+			t.Fatalf("reconcile re-reported already-settled FAILED run: before=%d after=%d", statesBefore, len(client.execStates))
+		}
+	})
 }

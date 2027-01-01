@@ -306,10 +306,14 @@ func TestDeskLockOrderASTGuard(t *testing.T) {
 	files := []string{"desk.go", "desk_session.go"}
 	forbidden := []string{
 		"takeoverMu.Lock",
+		"castCtrlMu.Lock",
 		"desk.WriteControl",
 		"SetPaused",
+		"SetPausedAt",
 		"Detach",
+		"DetachAt",
 		"Attach",
+		"AttachAt",
 		"sink.send",
 		"closeWithEnd",
 		"deskBroadcast",
@@ -446,6 +450,71 @@ func isDeskMuUnlock(st ast.Stmt) bool {
 	}
 	call, ok := expr.X.(*ast.CallExpr)
 	return ok && callName(call.Fun) == "d.desk.mu.Unlock"
+}
+
+// 验证旧连接断链（deskWatchAttach Detach）与同设备快速 deskResume / Pause 并发交错时，
+// 代次守卫确保新连接始终保持 attached 且非 detached/paused，不会出现黑屏死锁。
+func TestDeskSessionStaleDetachDoesNotClobberResumedAttach(t *testing.T) {
+	withDeskSpawn(t, func(args []string) (deskProc, error) {
+		return newFakeDeskProc(t, []desk.Frame{configFrame()}, true), nil
+	})
+	d := &Daemon{}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	req1 := deskRequestForDevice("dev-race", "iPhone")
+	ready1, err := d.deskStart(ctx1, req1, func(mobile.DeskEvent) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := ready1.ResumeToken
+	curCancel := cancel1
+	var curReady mobile.DeskReady = ready1
+
+	// 连续 8 轮并发执行旧连接取消与新连接 deskResume，确保从未留下 detached/paused 黑屏态
+	for i := 0; i < 8; i++ {
+		nextCtx, nextCancel := context.WithCancel(context.Background())
+		reqN := deskRequestForDevice("dev-race", "iPhone")
+		doneCancel := make(chan struct{})
+		go func(c context.CancelFunc) {
+			c()
+			close(doneCancel)
+		}(curCancel)
+		resumed, rerr := d.deskResume(nextCtx, mobile.DeskResumeRequest{
+			DeviceID: "dev-race", Device: "iPhone", Token: token,
+			Secret: reqN.Secret, Nonce: reqN.Nonce, Codecs: []string{"hevc"},
+		}, func(mobile.DeskEvent) {})
+		<-doneCancel
+		if rerr != nil {
+			nextCancel()
+			t.Fatalf("round %d deskResume failed: %v", i, rerr)
+		}
+		token = resumed.ResumeToken
+		curCancel = nextCancel
+		curReady = resumed
+
+		// 等待旧 watchAttach 退出后验证 caster 仍处于活跃非分离态
+		time.Sleep(15 * time.Millisecond)
+		d.desk.mu.Lock()
+		s := d.desk.session
+		cc := s.castCtrl
+		attached := s.attached
+		paused := s.paused
+		d.desk.mu.Unlock()
+		if !attached || paused || cc == nil || cc.IsDetached() || cc.IsPaused() {
+			t.Fatalf("round %d session clobbered by stale detach: attached=%v paused=%v ccDetached=%v ccPaused=%v",
+				i, attached, paused, cc != nil && cc.IsDetached(), cc != nil && cc.IsPaused())
+		}
+	}
+
+	curReady.Unsubscribe()
+	curCancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if v, _ := d.deskStatus(); v == "" {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("viewer not cleared after stress resume/unsubscribe")
 }
 
 func callName(expr ast.Expr) string {

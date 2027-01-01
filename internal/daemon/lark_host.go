@@ -852,7 +852,6 @@ func (h larkHost) StopTaskExecIfCurrent(execID, reason string) (store.TaskStopRe
 		case store.TaskStopCancelled:
 			h.d.taskNotify()
 			h.d.discKick()
-			h.d.larkOnExecFinished(r.Discussion, execID, store.ExecCancelled, reason)
 		case store.TaskStopStoppedActive:
 			h.d.cancelOriginTasksForExecBy(r.Discussion, execID, reason, "", "")
 			if r.Worker != "" {
@@ -863,7 +862,6 @@ func (h larkHost) StopTaskExecIfCurrent(execID, reason string) (store.TaskStopRe
 			}
 			h.d.taskNotify()
 			h.d.discKick()
-			h.d.larkOnExecFinished(r.Discussion, execID, store.ExecStopped, reason)
 		}
 		return r, nil
 	})

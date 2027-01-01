@@ -4,9 +4,13 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -32,6 +36,9 @@ const (
 	sessionChatStopRetry    = 2500 * time.Millisecond
 	sessionChatStopPoll     = 200 * time.Millisecond
 )
+
+// sessionChatWakeCoalesce 是桌面端 session.chat.subscribe 对高频 PTY 输出 wake 的突发合并防抖窗口；测试可调短。
+var sessionChatWakeCoalesce = 100 * time.Millisecond
 
 func clampChatPageBudget(units, maxRaw int, alignTurn bool) history.ChatPageBudget {
 	if units <= 0 {
@@ -813,18 +820,48 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 		return wait, true
 	}
 
+	var lastObservedStatus string
+	var lastTickRun time.Time
+	updateTickMeta := func() {
+		lastTickRun = time.Now()
+		if cur := d.liveSession(tid); cur != nil {
+			lastObservedStatus = cur.Agent().Status
+		} else {
+			lastObservedStatus = ""
+		}
+	}
+
 	wait, ok := runTick()
 	if !ok {
 		return nil
 	}
+	updateTickMeta()
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
+	var wakeTimer *time.Timer
+	var wakeC <-chan time.Time
+	stopWakeTimer := func() {
+		if wakeTimer != nil {
+			if !wakeTimer.Stop() {
+				select {
+				case <-wakeTimer.C:
+				default:
+				}
+			}
+			wakeTimer = nil
+		}
+		wakeC = nil
+	}
+	defer stopWakeTimer()
 	exiting := d.exitDone()
 
 	for {
 		var wake <-chan struct{}
-		if cur := d.liveSession(tid); cur != nil {
-			wake = cur.Changed()
+		// 突发合并窗口已挂定时器期间不再监听 cur.Changed()，避免高频 PTY 输出空转忙等。
+		if wakeC == nil {
+			if cur := d.liveSession(tid); cur != nil {
+				wake = cur.Changed()
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -849,6 +886,32 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 				return nil
 			}
 		case <-wake:
+			cur := d.liveSession(tid)
+			statusChanged := cur == nil || cur.Agent().Status != lastObservedStatus
+			coalesce := sessionChatWakeCoalesce
+			sinceLast := time.Since(lastTickRun)
+			// 终端关闭、状态切换（如发送后进入 working 或回合完成回到 idle）以及静默后首拍立即响应，
+			// 同状态高频流式输出合并到短防抖窗口，消除高频重复扫盘与查库。
+			if statusChanged || coalesce <= 0 || sinceLast >= coalesce {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				wait, ok = runTick()
+				if !ok {
+					return nil
+				}
+				updateTickMeta()
+				timer.Reset(wait)
+			} else {
+				wakeTimer = time.NewTimer(coalesce - sinceLast)
+				wakeC = wakeTimer.C
+			}
+		case <-wakeC:
+			wakeTimer = nil
+			wakeC = nil
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
@@ -859,15 +922,51 @@ func (d *Daemon) sessionChatSubscribe(ctx context.Context, raw json.RawMessage, 
 			if !ok {
 				return nil
 			}
+			updateTickMeta()
 			timer.Reset(wait)
 		case <-timer.C:
+			stopWakeTimer()
 			wait, ok = runTick()
 			if !ok {
 				return nil
 			}
+			updateTickMeta()
 			timer.Reset(wait)
 		}
 	}
+}
+
+func cloneSessionChatContext(c *rpc.SessionChatContext) *rpc.SessionChatContext {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	if c.Percent != nil {
+		v := *c.Percent
+		cp.Percent = &v
+	}
+	return &cp
+}
+
+func reportedContextFileStamp(home, ag, sid string) string {
+	if home == "" || sid == "" {
+		return ""
+	}
+	key := ""
+	switch ag {
+	case "claude":
+		key = sid
+	case "antigravity":
+		key = "antigravity:" + sid
+	default:
+		return ""
+	}
+	p := filepath.Join(home, "session-context", fmt.Sprintf("%x.json", sha256.Sum256([]byte(key))))
+	fi, err := os.Stat(p)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano())
 }
 
 func (d *Daemon) buildSessionChatMeta(s *session, ag, sid, tpath string) rpc.SessionChatMeta {
@@ -882,7 +981,82 @@ func (d *Daemon) buildSessionChatMeta(s *session, ag, sid, tpath string) rpc.Ses
 	s.mu.Unlock()
 
 	resolvedPath := cmp.Or(tpath, history.TranscriptPathIn(d.agentDataHome(), ag, sid, st.TranscriptPath))
-	liveMeta := history.ReadSessionLiveMeta(ag, resolvedPath)
+	hintModel := launchModel
+	if !reported || hintModel == "" {
+		if repModel, _ := d.liveReportedModel(ag, s.ID); repModel != "" {
+			norm := agent.NormalizeResumeModel(ag, repModel, "", nil)
+			hintModel = cmp.Or(norm.Name, repModel)
+		}
+	}
+
+	// 按转录文件 mtime+size 与上下文旁路文件指纹缓存磁盘解析，避免流式输出高频重复扫盘。
+	stamp := chatContextStamp(resolvedPath) + "|ag:" + ag + "|sid:" + sid
+	if repStamp := reportedContextFileStamp(d.cfg.Home, ag, sid); repStamp != "" {
+		stamp += "|rep:" + repStamp
+	}
+	if ag == "antigravity" {
+		if memBD, memOK := s.antigravityReportedContext(sid); memOK {
+			stamp += fmt.Sprintf("|agy:%d:%d:%d", memBD.Used, memBD.Window, memBD.Percent())
+		}
+	}
+	if ag == "grok" {
+		if gStamp := history.GrokSessionDBStamp(d.agentDataHome(), sid, resolvedPath); gStamp != "" {
+			stamp += "|grok:" + gStamp
+		}
+	}
+
+	var liveMeta history.SessionLiveMeta
+	var ctxInfo *rpc.SessionChatContext
+	cacheHit := false
+	s.taskScanMu.Lock()
+	if s.chatMetaValid && s.chatMetaPath == resolvedPath && s.chatMetaStamp == stamp && s.chatMetaModel == hintModel {
+		liveMeta = s.chatMetaLive
+		ctxInfo = cloneSessionChatContext(s.chatMetaCtx)
+		cacheHit = true
+	}
+	if !cacheHit {
+		d.chatMetaDiskReads.Add(1)
+		liveMeta = history.ReadSessionLiveMeta(ag, resolvedPath)
+		ctxModel := hintModel
+		if ctxModel == "" {
+			ctxModel = liveMeta.Model
+		}
+		if sid != "" || resolvedPath != "" {
+			c, ok := history.ReadReportedContext(d.cfg.Home, ag, sid, resolvedPath)
+			if !ok && ag == "antigravity" {
+				if memBD, memOK := s.antigravityReportedContext(sid); memOK {
+					c, ok = memBD.Context, true
+				}
+			}
+			if !ok && ag == "grok" {
+				if u, uok := history.ReadGrokContextUsage(d.agentDataHome(), sid, resolvedPath); uok {
+					c, ok = u.Context, true
+				}
+			}
+			if !ok && resolvedPath != "" {
+				c, ok = history.ReadContext(ag, resolvedPath, ctxModel)
+			}
+			if ok && (c.ReportedPercent != nil || c.Window > 0 || c.Used > 0) {
+				var pct *int
+				if v, hasPct := reconcileContextPercent(c); hasPct {
+					pct = &v
+				}
+				ctxInfo = &rpc.SessionChatContext{
+					Known:   true,
+					Used:    c.Used,
+					Window:  c.Window,
+					Percent: pct,
+				}
+			}
+		}
+		s.chatMetaPath = resolvedPath
+		s.chatMetaStamp = stamp
+		s.chatMetaModel = hintModel
+		s.chatMetaLive = liveMeta
+		s.chatMetaCtx = cloneSessionChatContext(ctxInfo)
+		s.chatMetaValid = true
+	}
+	s.taskScanMu.Unlock()
 
 	model, effort, source := "", "", ""
 	if reported && launchModel != "" {
@@ -902,36 +1076,6 @@ func (d *Daemon) buildSessionChatMeta(s *session, ag, sid, tpath string) rpc.Ses
 	}
 	if effort == "" && launchEffort != "" {
 		effort = launchEffort
-	}
-
-	var ctxInfo *rpc.SessionChatContext
-	if sid != "" || resolvedPath != "" {
-		c, ok := history.ReadReportedContext(d.cfg.Home, ag, sid, resolvedPath)
-		if !ok && ag == "antigravity" {
-			if memBD, memOK := s.antigravityReportedContext(sid); memOK {
-				c, ok = memBD.Context, true
-			}
-		}
-		if !ok && ag == "grok" {
-			if u, uok := history.ReadGrokContextUsage(d.agentDataHome(), sid, resolvedPath); uok {
-				c, ok = u.Context, true
-			}
-		}
-		if !ok && resolvedPath != "" {
-			c, ok = history.ReadContext(ag, resolvedPath, model)
-		}
-		if ok && (c.ReportedPercent != nil || c.Window > 0 || c.Used > 0) {
-			var pct *int
-			if v, hasPct := reconcileContextPercent(c); hasPct {
-				pct = &v
-			}
-			ctxInfo = &rpc.SessionChatContext{
-				Known:   true,
-				Used:    c.Used,
-				Window:  c.Window,
-				Percent: pct,
-			}
-		}
 	}
 
 	ps := d.inspectTerminalPermission(s)
@@ -1107,6 +1251,9 @@ func (d *Daemon) sessionChatSend(ctx context.Context, raw json.RawMessage) (any,
 		}
 		defer func() {
 			s.chatQueue.finishInFlight(submittedAt)
+			if !submittedAt.IsZero() {
+				d.maybeScheduleChatQueueDequeue(s)
+			}
 		}()
 	}
 
@@ -1117,11 +1264,13 @@ func (d *Daemon) sessionChatSend(ctx context.Context, raw json.RawMessage) (any,
 		}
 	}
 
+	// 在写 PTY 前记录派发时间戳，避免写入期间提前到达的 StatusWorking 落到 awaitBusyAfter 之前导致误锁。
+	sendAt := time.Now()
 	if err := d.deliverChatPayload(ctx, s, p.Text, keys, p.Enter, checkSession); err != nil {
 		return nil, err
 	}
 	if p.Text != "" && p.Enter {
-		submittedAt = time.Now()
+		submittedAt = sendAt
 	}
 	if claim != nil {
 		claim.Commit(true)

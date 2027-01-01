@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -385,8 +386,8 @@ func TestPluginHoldSpoofedDeviceIDAndTerminalPeerGuard(t *testing.T) {
 		})
 		_, derr := d.pluginDeviceAction(termCtx, rawDevAct)
 		var dre *rpc.Error
-		if derr == nil || !errorAsRPC(derr, &dre) || dre.Code != "manual_control" {
-			t.Fatalf("terminal peer plugin.deviceAction on held device: got err=%v, want manual_control", derr)
+		if derr == nil || !errorAsRPC(derr, &dre) || dre.Code != rpc.CodePermissionDenied {
+			t.Fatalf("terminal peer plugin.deviceAction: got err=%v, want permission_denied", derr)
 		}
 
 		for _, blocked := range []string{"plugin.setHold", "plugin.reclaim", "plugin.surfaceInput", "plugin.surfaceAction", "plugin.surfaceViewers"} {
@@ -428,4 +429,104 @@ func startSleepTermPID(t *testing.T, d *Daemon, workspaceID string) int {
 	}
 	t.Fatalf("terminal %s did not start with valid pid", termID)
 	return 0
+}
+
+func TestPluginDeviceActionTerminalPeerDefaultDeny(t *testing.T) {
+	d, ws, _ := newDiscDaemon(t)
+	home := d.cfg.Home
+
+	// 安装官方 iOS 与 Android 设备插件清单（不启真实子进程：放行路径进入 d.plugins.Call 返回 CodeInternal，拒绝路径直接返回 permission_denied）
+	for _, spec := range []struct {
+		id       string
+		platform string
+		cli      string
+	}{
+		{plugin.OfficialIOS, "ios", "ios"},
+		{plugin.OfficialAndroid, "android", "android"},
+	} {
+		pdir := filepath.Join(plugin.PluginsDir(home), spec.id)
+		if err := os.MkdirAll(pdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		manifest := `{"schemaVersion":1,"id":"` + spec.id + `","name":"` + spec.id + `","version":"0.1.0","runtime":{"type":"rpc","command":"bin/missing"},"contributes":{"deviceProvider":{"platform":"` + spec.platform + `","title":"` + spec.id + `","supportsHold":true},"cli":[{"name":"` + spec.cli + `","summary":"dev"}]}}`
+		if err := os.WriteFile(filepath.Join(pdir, plugin.ManifestFilename), []byte(manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg, err := plugin.NewRegistry(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.plugins = plugin.NewManager(reg, plugin.ManagerOptions{})
+
+	const heldIOS = "B5FE03A4-8473-4725-87ED-3A03895C5F9E"
+	const otherIOS = "11111111-2222-3333-4444-555555555555"
+	const heldAndroid = "emulator-5554"
+	const otherAndroid = "SER-OTHER-2"
+
+	termPID := startSleepTermPID(t, d, ws.ID)
+	termCtx := rpc.WithPeerPID(context.Background(), termPID)
+
+	blockedCases := []struct {
+		name     string
+		pluginID string
+		method   string
+		payload  map[string]any
+	}{
+		{"iOS canonical boot without hold", plugin.OfficialIOS, "device.boot", map[string]any{"deviceId": otherIOS}},
+		{"iOS alias booted", plugin.OfficialIOS, "device.shutdown", map[string]any{"deviceId": "booted"}},
+		{"iOS compact held udid", plugin.OfficialIOS, "device.shutdown", map[string]any{"udid": strings.ReplaceAll(heldIOS, "-", "")}},
+		{"iOS device.tool", plugin.OfficialIOS, "device.tool", map[string]any{"action": "kill_sim"}},
+		{"Android canonical shutdown without hold", plugin.OfficialAndroid, "device.shutdown", map[string]any{"serial": otherAndroid}},
+		{"Android device.manage", plugin.OfficialAndroid, "device.manage", map[string]any{"managedId": "Pixel_8_API_35", "deviceId": otherAndroid}},
+		{"Android device.connect", plugin.OfficialAndroid, "device.connect", map[string]any{"addr": "192.168.1.5:5555"}},
+		{"Android device.pair", plugin.OfficialAndroid, "device.pair", map[string]any{"addr": "192.168.1.5:37000", "code": "123456"}},
+		{"Android device.disconnect", plugin.OfficialAndroid, "device.disconnect", map[string]any{"deviceId": otherAndroid, "addr": "127.0.0.1:5555"}},
+		{"Android device.tool", plugin.OfficialAndroid, "device.tool", map[string]any{"deviceId": otherAndroid, "action": "restart_adb"}},
+	}
+	// 无 Hold 与有 Hold 状态下，托管终端调用非 discover 动作一律返回 permission_denied
+	for _, withHold := range []bool{false, true} {
+		if withHold {
+			d.setPluginDeviceHold(plugin.OfficialIOS, heldIOS, true, time.Minute)
+			d.setPluginDeviceHold(plugin.OfficialAndroid, heldAndroid, true, time.Minute)
+		}
+		for _, tc := range blockedCases {
+			raw, _ := json.Marshal(map[string]any{
+				"pluginId": tc.pluginID,
+				"method":   tc.method,
+				"payload":  tc.payload,
+			})
+			_, err := d.pluginDeviceAction(termCtx, raw)
+			var re *rpc.Error
+			if err == nil || !errorAsRPC(err, &re) || re.Code != rpc.CodePermissionDenied {
+				t.Fatalf("withHold=%v %s: got err=%v, want permission_denied", withHold, tc.name, err)
+			}
+		}
+	}
+
+	// 托管终端的 device.discover 与桌面端/宿主机外部调用的写类动作正常放行（穿过权限检查进入 plugin.Call -> CodeInternal）
+	allowedCases := []struct {
+		name     string
+		ctx      context.Context
+		pluginID string
+		method   string
+		payload  map[string]any
+	}{
+		{"terminal device.discover", termCtx, plugin.OfficialIOS, "device.discover", map[string]any{}},
+		{"desktop device.boot", context.Background(), plugin.OfficialIOS, "device.boot", map[string]any{"deviceId": otherIOS}},
+		{"desktop device.shutdown", context.Background(), plugin.OfficialAndroid, "device.shutdown", map[string]any{"serial": heldAndroid}},
+		{"desktop device.tool", context.Background(), plugin.OfficialAndroid, "device.tool", map[string]any{"action": "restart_adb"}},
+	}
+	for _, tc := range allowedCases {
+		raw, _ := json.Marshal(map[string]any{
+			"pluginId": tc.pluginID,
+			"method":   tc.method,
+			"payload":  tc.payload,
+		})
+		_, err := d.pluginDeviceAction(tc.ctx, raw)
+		var re *rpc.Error
+		if err == nil || !errorAsRPC(err, &re) || re.Code != rpc.CodeInternal {
+			t.Fatalf("%s: got err=%v, want plugin call CodeInternal (allowed past guard)", tc.name, err)
+		}
+	}
 }

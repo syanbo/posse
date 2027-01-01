@@ -100,6 +100,9 @@ func (d *Daemon) resolveBotCaller(ctx context.Context, callerParam string) (botC
 		if sessionCommandWorkspaceSandbox(sess.Command) {
 			tightenCallerPolicy(&info, "", agent.SandboxWorkspace)
 		}
+		if sess.sandbox != "" {
+			tightenCallerPolicy(&info, "", sess.sandbox)
+		}
 	}
 
 	if d.store != nil {
@@ -141,7 +144,7 @@ func (d *Daemon) resolveBotCaller(ctx context.Context, callerParam string) (botC
 			if m.Permission == store.BotPermReadOnly {
 				info.IsReadOnly = true
 			}
-			tightenCallerPolicy(&info, m.Permission, "")
+			tightenCallerPolicy(&info, m.Permission, m.Sandbox)
 		}
 		if tasks, err := d.store.Tasks(store.TaskFilter{Worker: callerID}); err == nil && len(tasks) > 0 {
 			info.IsWorker = true

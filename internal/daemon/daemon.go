@@ -62,6 +62,7 @@ type session struct {
 	ID            string
 	WorkspaceID   string
 	BotID         string // 可选：以全局角色启动的独立终端归属角色 ID
+	sandbox       string // 启动时生效的沙箱边界（readonly | workspace | host），用于派发子任务时防提权
 	taskWorker    bool   // 启动时带有 POSSE_TASK_ID 环境变量的任务/讨论/定时 worker 终端
 	Dir           string
 	origDir       string // 启动时的原始目录（用于聊天子目录归属，不随恢复后的前台目录改变）
@@ -96,6 +97,12 @@ type session struct {
 	ctxBriefLastOut         time.Time
 	ctxBriefAt              time.Time
 	ctxBriefCache           *rpc.SessionChatContextBrief
+	chatMetaPath            string
+	chatMetaStamp           string
+	chatMetaModel           string
+	chatMetaLive            history.SessionLiveMeta
+	chatMetaCtx             *rpc.SessionChatContext
+	chatMetaValid           bool
 	mu                      sync.Mutex
 	agent                   string // 终端里的 agent：启动时指定的，或之后在前台认出来的
 	agentGen                uint64 // agent 实例代际，启动、切换或退出递增，用来挡住过期的退出和标题事件
@@ -933,6 +940,11 @@ type Daemon struct {
 	tmu                    sync.Mutex
 	waiting                map[string]int // 正阻塞在 task wait 里的派发方终端（同一终端可能同时有几次）
 	tchanged               chan struct{}  // 任务或消息变化时关闭并替换
+	taskVersion            atomic.Uint64  // 每次 taskNotify 单调递增，供任务树缓存零延迟失效
+	workerTreeMu           sync.Mutex     // 叶锁：缓存 collectWorkerTaskTree 结果，绝不在持锁期间查 SQLite
+	workerTreeCache        map[string]cachedWorkerTaskTree
+	chatMetaDiskReads      atomic.Uint64 // 供单测验证 buildSessionChatMeta 缓存命中率，无锁零开销
+	workerTreeDBQueries    atomic.Uint64 // 供单测验证 collectWorkerTaskTree 缓存命中率，无锁零开销
 	nudgeMu                sync.Mutex
 	confirmMu              sync.Mutex     // 纯叶锁：串行化 scheduleDeliverConfirm 与 closeAll 对 confirmClosed / confirmWG.Add 的访问
 	confirmClosed          bool           // closeAll 置位后拒绝新投递确认入队，杜绝 Add/Wait 并发竞态

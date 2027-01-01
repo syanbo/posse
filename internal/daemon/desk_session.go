@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -220,8 +221,13 @@ type deskSession struct {
 	control   io.Writer
 	baseReady mobile.DeskReady
 
+	// castCtrlMu 独立串行化锁外 CastControl 指令下发（绝不与 d.desk.mu 嵌套持锁，遵守 PM-009 锁序）。
+	castCtrlMu   sync.Mutex
+	latestCastOp atomic.Uint64
+
 	// 以下字段由 d.desk.mu 保护
 	castCtrl         *desk.CastControl
+	castOpSeq        uint64
 	attachGen        uint64
 	attached         bool
 	paused           bool
@@ -410,6 +416,9 @@ func (d *Daemon) deskWatchAttach(attachCtx context.Context, s *deskSession, myAt
 	s.graceTimer = time.AfterFunc(grace, func() {
 		d.deskExpireGrace(s, myGen, myAttachGen, epoch)
 	})
+	s.castOpSeq++
+	opSeq := s.castOpSeq
+	s.latestCastOp.Store(opSeq)
 	cc := s.castCtrl
 	d.desk.mu.Unlock()
 
@@ -417,7 +426,11 @@ func (d *Daemon) deskWatchAttach(attachCtx context.Context, s *deskSession, myAt
 		oldSink.closeWithEnd("unsubscribed")
 	}
 	if cc != nil {
-		_ = cc.Detach()
+		s.castCtrlMu.Lock()
+		if s.latestCastOp.Load() == opSeq {
+			_ = cc.DetachAt(opSeq)
+		}
+		s.castCtrlMu.Unlock()
 	}
 }
 
@@ -588,6 +601,9 @@ func (d *Daemon) deskSetPaused(s *deskSession, myAttachGen uint64, want bool) (b
 			d.deskExpireGrace(s, myGen, myAttachGen, epoch)
 		})
 	}
+	s.castOpSeq++
+	opSeq := s.castOpSeq
+	s.latestCastOp.Store(opSeq)
 	cc := s.castCtrl
 	var snapDisplays *desk.Displays
 	var snapLocked, snapHasAccess, snapNoAccess, snapShielded bool
@@ -604,7 +620,15 @@ func (d *Daemon) deskSetPaused(s *deskSession, myAttachGen uint64, want bool) (b
 	d.desk.mu.Unlock()
 
 	if cc != nil {
-		if err := cc.SetPaused(want); err != nil {
+		s.castCtrlMu.Lock()
+		var ctrlErr error
+		if s.latestCastOp.Load() != opSeq {
+			ctrlErr = desk.ErrStaleControl
+		} else {
+			ctrlErr = cc.SetPausedAt(opSeq, want)
+		}
+		s.castCtrlMu.Unlock()
+		if ctrlErr != nil {
 			return false, 0, mobile.DeskError("session_ended", "desktop session ended")
 		}
 	}
@@ -722,6 +746,9 @@ func (d *Daemon) deskReattachLocked(
 	snapNoAccess := s.noAccessibility
 	snapShielded := len(d.desk.excludeWindows) > 0
 	d.desk.notifiedShielded = snapShielded
+	s.castOpSeq++
+	opSeq := s.castOpSeq
+	s.latestCastOp.Store(opSeq)
 	cc := s.castCtrl
 	routes := s.routes
 	d.desk.mu.Unlock()
@@ -742,8 +769,21 @@ func (d *Daemon) deskReattachLocked(
 		})
 	}
 	if cc != nil {
-		if err := cc.Attach(toMobile, toMac); err != nil {
-			d.deskCloseSession(s, false)
+		s.castCtrlMu.Lock()
+		var attachErr error
+		if s.latestCastOp.Load() != opSeq {
+			attachErr = desk.ErrStaleControl
+		} else {
+			attachErr = cc.AttachAt(opSeq, toMobile, toMac)
+		}
+		s.castCtrlMu.Unlock()
+		if attachErr != nil {
+			// 已被更新的续接/分离操作取代时绝不误关正在服务的会话。
+			if !errors.Is(attachErr, desk.ErrStaleControl) {
+				d.deskCloseSession(s, false)
+			}
+			attachCancel()
+			newSink.discard()
 			return mobile.DeskReady{}, mobile.DeskError("session_ended", "desktop session ended")
 		}
 	}

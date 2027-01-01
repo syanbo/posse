@@ -22,6 +22,7 @@ import (
 	"posse/internal/history"
 	"posse/internal/nativechat"
 	"posse/internal/rpc"
+	"posse/internal/sandbox"
 	"posse/internal/store"
 )
 
@@ -116,6 +117,7 @@ func (d *Daemon) waitingTasks(terminalID string) bool {
 }
 
 func (d *Daemon) taskNotify() {
+	d.taskVersion.Add(1)
 	d.tmu.Lock()
 	close(d.tchanged)
 	d.tchanged = make(chan struct{})
@@ -579,6 +581,12 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "agent and command are exclusive")
 	case !p.Model.IsZero() && p.Agent == "":
 		return taskInfo{}, false, false, rpc.Errorf(rpc.CodeBadRequest, "model, effort, and fast mode require agent")
+	case taskSandbox == agent.SandboxWorkspace && len(p.Command) > 0:
+		// workspace 沙箱下禁止借自定义 command 逃逸，建 worktree 前 fail-closed 拒绝。
+		return taskInfo{}, false, false, rpc.Errorf(rpc.CodePermissionDenied, "workspace sandbox forbids starting custom command workers")
+	case taskSandbox == agent.SandboxWorkspace && p.Agent != "codex" && !sandbox.SupportsWorkspaceProcessAgent(p.Agent):
+		// 不支持工作区进程沙箱的引擎（如 grok/opencode）在 workspace 沙箱下 fail-closed 拒绝，防止未包裹启动。
+		return taskInfo{}, false, false, rpc.Errorf(rpc.CodePermissionDenied, "%s does not support workspace sandbox mode", p.Agent)
 	case p.Agent != "" && d.checkEnabled(p.Agent) != nil:
 		return taskInfo{}, false, false, d.checkEnabled(p.Agent)
 	case p.Agent != "" && slices.Contains(agent.Known, p.Agent) && !d.agentInstalled(p.Agent):

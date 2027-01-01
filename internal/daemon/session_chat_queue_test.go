@@ -629,3 +629,109 @@ func TestSessionChatQueueReviewRegressions(t *testing.T) {
 		t.Fatalf("closeAndCleanup must remove transferred temp image, err=%v", err)
 	}
 }
+
+func TestSessionChatQueueAttachmentTextPreservedAndAwaitBusyGraceNoStall(t *testing.T) {
+	origSettle := chatQueueDequeueSettle
+	origGrace := chatQueueAwaitBusyGrace
+	chatQueueDequeueSettle = 15 * time.Millisecond
+	chatQueueAwaitBusyGrace = 80 * time.Millisecond
+	t.Cleanup(func() {
+		chatQueueDequeueSettle = origSettle
+		chatQueueAwaitBusyGrace = origGrace
+	})
+
+	d, w := newTestDaemon(t)
+	d.handoff.startMu.RLock()
+	s, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch stub terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{s}, time.Second) })
+
+	guiCtx := rpc.WithPeerPID(context.Background(), os.Getpid())
+	s.SetAgent(host.AgentState{Status: agent.StatusWorking, SessionID: "sid-att-text", At: time.Now()})
+
+	img, err := os.CreateTemp("", "posse-paste-text-*.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgPath := img.Name()
+	_ = img.Close()
+	t.Cleanup(func() { _ = os.Remove(imgPath) })
+
+	// 1. 带附件入队但仅填 Text（未填 RawText）：绝不能丢弃用户文字
+	enqTextAtt, _ := json.Marshal(rpc.SessionChatQueueEnqueueParams{
+		Terminal:          s.ID,
+		Text:              "请帮我排查截图里的报错",
+		ExpectedSessionID: "sid-att-text",
+		Attachments: []rpc.SessionChatQueueAttachment{
+			{Path: imgPath, Name: filepath.Base(imgPath), IsImage: true, OnTarget: true},
+		},
+	})
+	v1, err := d.sessionChatQueueEnqueue(guiCtx, enqTextAtt)
+	if err != nil {
+		t.Fatalf("enqueue text+att: %v", err)
+	}
+	item1 := v1.(rpc.SessionChatQueueResult).Queue.Items[0]
+	if item1.RawText != "请帮我排查截图里的报错" || item1.Caption != "请帮我排查截图里的报错" {
+		t.Fatalf("expected user text preserved in RawText/Caption, got %+v", item1)
+	}
+	if !strings.Contains(item1.Text, "请帮我排查截图里的报错") || !strings.Contains(item1.Text, filepath.Base(imgPath)) {
+		t.Fatalf("payload missing text or attachment path: %q", item1.Text)
+	}
+
+	// 桌面端纯图入队（RawText 为空、Text 仅为附件路径串）：不应把路径重复塞进 RawText
+	desktopImgOnlyPayload := buildChatQueuePayload("", nil, []rpc.SessionChatQueueAttachment{{Path: imgPath, IsImage: true}}, s.BracketedPaste())
+	enqDeskImgOnly, _ := json.Marshal(rpc.SessionChatQueueEnqueueParams{
+		Terminal:          s.ID,
+		Text:              desktopImgOnlyPayload,
+		ExpectedSessionID: "sid-att-text",
+		Attachments: []rpc.SessionChatQueueAttachment{
+			{Path: imgPath, Name: filepath.Base(imgPath), IsImage: true, OnTarget: true},
+		},
+	})
+	vDesk, err := d.sessionChatQueueEnqueue(guiCtx, enqDeskImgOnly)
+	if err != nil {
+		t.Fatalf("enqueue desktop pure-image: %v", err)
+	}
+	deskItem := vDesk.(rpc.SessionChatQueueResult).Queue.Items[1]
+	if deskItem.RawText != "" {
+		t.Fatalf("desktop pure-image enqueue must keep RawText empty, got %q", deskItem.RawText)
+	}
+	// 清空队列再测 awaitBusyAfter 宽限到期自动唤醒，避免前面临时图干扰
+	s.chatQueue.clearAndCleanup()
+
+	// 2. 宽限期到期自动唤醒：连续排队 2 条消息，终端始终保持 idle（模拟未观察到 working 切换），
+	// 第 1 条发出后第 2 条不应永久停摆，须在 awaitBusyAfter 宽限（80ms）到期后自动投递。
+	s.SetAgent(host.AgentState{Status: agent.StatusWorking, SessionID: "sid-att-text", At: time.Now()})
+	for _, msg := range []string{"grace-first-msg", "grace-second-msg"} {
+		raw, _ := json.Marshal(rpc.SessionChatQueueEnqueueParams{
+			Terminal:          s.ID,
+			RawText:           msg,
+			ExpectedSessionID: "sid-att-text",
+		})
+		if _, err := d.sessionChatQueueEnqueue(guiCtx, raw); err != nil {
+			t.Fatalf("enqueue %s: %v", msg, err)
+		}
+	}
+	prevWork := host.AgentState{Status: agent.StatusWorking, SessionID: "sid-att-text", At: time.Now()}
+	idleNow := host.AgentState{Status: agent.StatusIdle, SessionID: "sid-att-text", At: time.Now()}
+	s.SetAgent(idleNow)
+	d.afterAgent(s, prevWork, idleNow)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		screen := strings.Join(s.Screen(), "\n")
+		if len(s.chatQueue.snapshot().Items) == 0 &&
+			strings.Contains(screen, "grace-first-msg") &&
+			strings.Contains(screen, "grace-second-msg") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	screen := strings.Join(s.Screen(), "\n")
+	if len(s.chatQueue.snapshot().Items) != 0 || !strings.Contains(screen, "grace-first-msg") || !strings.Contains(screen, "grace-second-msg") {
+		t.Fatalf("queued item stalled after awaitBusyAfter grace expiry: remaining=%d screen=%q", len(s.chatQueue.snapshot().Items), screen)
+	}
+}

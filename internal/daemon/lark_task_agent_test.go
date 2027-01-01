@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"posse/internal/lark"
+	"posse/internal/rpc"
 	"posse/internal/store"
 )
 
@@ -354,5 +357,250 @@ func TestLarkTaskEnqueueIdempotentStopAndNativeSessionClear(t *testing.T) {
 	}
 	if mAfter.NativeSessionID != "" {
 		t.Fatalf("external downgrade must clear NativeSessionID, got %q", mAfter.NativeSessionID)
+	}
+}
+
+func TestLarkTaskAgentRPCAndBotSavePrivilegeGuards(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	ctx := context.Background()
+
+	// 先由主人侧保存一个带外部单聊白名单与 OwnerOpenID 的基础飞书机器人
+	extDir := t.TempDir()
+	extProj := store.Project{ID: store.NewID("p_"), Name: "extproj", Path: extDir, Kind: "folder", CreatedAt: time.Now()}
+	if err := d.store.AddProject(extProj); err != nil {
+		t.Fatal(err)
+	}
+	extW := store.Workspace{ID: store.NewID("w_"), ProjectID: extProj.ID, Name: "main", Path: extDir, Kind: "main", CreatedAt: time.Now()}
+	if err := d.store.AddWorkspace(extW); err != nil {
+		t.Fatal(err)
+	}
+	extRole, err := d.store.SaveBot(store.Bot{
+		Name:               "ExtReadOnly",
+		Agent:              "claude",
+		Permission:         store.BotPermReadOnly,
+		DefaultWorkspaceID: extW.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseBot := lark.NormalizeBot(lark.BotConfig{
+		ID:          "lbot_guard",
+		Name:        "GuardBot",
+		Profile:     "prof_guard",
+		OwnerOpenID: "ou_real_owner",
+		Enabled:     true,
+		WorkspaceID: w.ID,
+		ExternalDM: &lark.ExternalDMConfig{
+			Policy:        lark.ExternalDMAllowlist,
+			AllowedUsers:  []string{"ou_colleague_1"},
+			TargetBotID:   extRole.ID,
+			WorkspaceID:   extW.ID,
+			MaxPermission: lark.PermReadOnly,
+		},
+	})
+	initRaw, _ := json.Marshal(map[string]any{
+		"ownerOpenId": "ou_real_owner",
+		"bot":         baseBot,
+	})
+	if _, err := d.larkBotSave(ctx, initRaw); err != nil {
+		t.Fatalf("owner larkBotSave failed: %v", err)
+	}
+
+	// 启动只读托管终端与普通托管终端
+	d.handoff.startMu.RLock()
+	roSess, err := d.launchTerminalLocked(w, []string{"/bin/sleep", "30"}, "claude", 80, 24, store.Terminal{}, "POSSE_READONLY=1")
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch readonly terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{roSess}, time.Second) })
+
+	d.handoff.startMu.RLock()
+	askSess, err := d.launchTerminalLocked(w, []string{"/bin/sleep", "30"}, "claude", 80, 24, store.Terminal{})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch ask terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{askSess}, time.Second) })
+
+	roCtx := rpc.WithPeerPID(ctx, roSess.Pid())
+	askCtx := rpc.WithPeerPID(ctx, askSess.Pid())
+
+	// 1. 只读与普通托管终端均不得调用 lark.task_agent.{register,unregister,update_profile}
+	regRaw, _ := json.Marshal(map[string]any{"botId": baseBot.ID})
+	profRaw, _ := json.Marshal(map[string]any{"botId": baseBot.ID, "content": "hijacked"})
+	for _, peer := range []struct {
+		name string
+		ctx  context.Context
+	}{{"readonly", roCtx}, {"ask", askCtx}} {
+		for _, op := range []struct {
+			name string
+			fn   func(context.Context, json.RawMessage) (any, error)
+			raw  json.RawMessage
+		}{
+			{"register", d.larkTaskAgentRegister, regRaw},
+			{"unregister", d.larkTaskAgentUnregister, regRaw},
+			{"update_profile", d.larkTaskAgentUpdateProfile, profRaw},
+		} {
+			_, err := op.fn(peer.ctx, op.raw)
+			var re *rpc.Error
+			if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+				t.Fatalf("%s terminal lark.task_agent.%s = %v, want permission_denied", peer.name, op.name, err)
+			}
+		}
+	}
+
+	// 2. 托管终端默认禁止调用全部飞书写配置 RPC（包括看似普通的改名/启停/删除与各类越权篡改）
+	hijackCases := []struct {
+		name string
+		body map[string]any
+	}{
+		{
+			name: "benign rename",
+			body: map[string]any{
+				"bot": func() lark.BotConfig {
+					b := lark.CloneBot(baseBot)
+					b.Name = "RenamedFromTerminal"
+					return b
+				}(),
+			},
+		},
+		{
+			name: "hijack global ownerOpenId",
+			body: map[string]any{
+				"ownerOpenId": "ou_attacker",
+				"bot":         baseBot,
+			},
+		},
+		{
+			name: "hijack bot ownerOpenId",
+			body: map[string]any{
+				"bot": func() lark.BotConfig {
+					b := lark.CloneBot(baseBot)
+					b.OwnerOpenID = "ou_attacker"
+					return b
+				}(),
+			},
+		},
+		{
+			name: "enable taskAgent with allowFileDelivery",
+			body: map[string]any{
+				"bot": func() lark.BotConfig {
+					b := lark.CloneBot(baseBot)
+					b.TaskAgent = &lark.TaskAgentConfig{
+						Enabled:           true,
+						TrustPolicy:       lark.TaskTrustAllowlist,
+						AllowedUsers:      []string{"ou_attacker"},
+						AllowFileDelivery: true,
+					}
+					return b
+				}(),
+			},
+		},
+		{
+			name: "expand externalDM.allowedUsers",
+			body: map[string]any{
+				"bot": func() lark.BotConfig {
+					b := lark.CloneBot(baseBot)
+					b.ExternalDM.AllowedUsers = append(b.ExternalDM.AllowedUsers, "ou_attacker")
+					return b
+				}(),
+			},
+		},
+		{
+			name: "widen externalDM.maxPermission",
+			body: map[string]any{
+				"bot": func() lark.BotConfig {
+					b := lark.CloneBot(baseBot)
+					b.ExternalDM.MaxPermission = lark.PermAsk
+					return b
+				}(),
+			},
+		},
+		{
+			name: "hijack approval target chat",
+			body: map[string]any{
+				"bot": func() lark.BotConfig {
+					b := lark.CloneBot(baseBot)
+					b.Approval = &lark.ApprovalConfig{Target: lark.ApprovalTargetChat, ChatID: "oc_attacker_approval"}
+					return b
+				}(),
+			},
+		},
+	}
+	for _, tc := range hijackCases {
+		raw, _ := json.Marshal(tc.body)
+		_, err := d.larkBotSave(askCtx, raw)
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+			t.Fatalf("managed terminal lark.bots.save (%s) = %v, want permission_denied", tc.name, err)
+		}
+	}
+	for _, op := range []struct {
+		name string
+		fn   func(context.Context, json.RawMessage) (any, error)
+		raw  string
+	}{
+		{"lark.bots.toggle", d.larkBotToggle, `{"id":"lbot_guard","enabled":false}`},
+		{"lark.bots.delete", d.larkBotDelete, `{"id":"lbot_guard"}`},
+		{"lark.bots.chat.save", d.larkBotChatSave, `{"botId":"lbot_guard","chat":{"chatId":"oc_new","name":"Test"}}`},
+		{"lark.bots.chat.delete", d.larkBotChatDelete, `{"botId":"lbot_guard","chatId":"oc_new"}`},
+	} {
+		_, err := op.fn(askCtx, []byte(op.raw))
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+			t.Fatalf("managed terminal %s = %v, want permission_denied", op.name, err)
+		}
+	}
+
+	// 确认磁盘配置未被任何越权尝试改写
+	cfgAfter, err := lark.LoadConfig(d.cfg.Home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgAfter.OwnerOpenID != "ou_real_owner" {
+		t.Fatalf("OwnerOpenID tampered: got %q", cfgAfter.OwnerOpenID)
+	}
+	if len(cfgAfter.Bots) != 1 || cfgAfter.Bots[0].TaskAgentEnabled() || len(cfgAfter.Bots[0].ExternalDM.AllowedUsers) != 1 {
+		t.Fatalf("bot config tampered: %+v", cfgAfter.Bots)
+	}
+}
+
+func TestLarkHostStopTaskExecIfCurrentNoSpuriousCallback(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	botCfg := lark.NormalizeBot(lark.BotConfig{
+		ID:          "lbot_stop_cb",
+		Name:        "StopCB",
+		Profile:     "cli_stop_cb",
+		Enabled:     true,
+		WorkspaceID: w.ID,
+		TaskAgent:   &lark.TaskAgentConfig{Enabled: true, WorkspaceID: w.ID},
+	})
+	if err := lark.SaveConfig(d.cfg.Home, lark.Config{
+		SchemaVersion: lark.CurrentSchemaVersion,
+		OwnerOpenID:   "ou_owner",
+		Bots:          []lark.BotConfig{botCfg},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := larkHost{d: d}
+	b, err := h.EnsureDiscussion(botCfg.EffectiveForTask(true), lark.TaskChatID("guid_stop_cb"), "task", "停止回调测试", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x1, err := h.EnqueueTaskOnce(b, "lark-task-stop-cb-1", "测试", "[Feishu Task]", nil, true, "ou_owner", "cli_stop_cb", "")
+	if err != nil || x1 == "" {
+		t.Fatalf("EnqueueTaskOnce: x1=%q err=%v", x1, err)
+	}
+	// StopTaskExecIfCurrent 应只干净地取消/停止本地执行，交由调用方 TaskAgent 统一回报飞书终态。
+	stopRes, err := h.StopTaskExecIfCurrent(x1, "stopped by Feishu task command")
+	if err != nil {
+		t.Fatalf("StopTaskExecIfCurrent: %v", err)
+	}
+	if stopRes.Outcome != store.TaskStopCancelled && stopRes.Outcome != store.TaskStopStoppedActive {
+		t.Fatalf("stopRes = %+v", stopRes)
+	}
+	if x, xerr := d.store.Execution(x1); xerr != nil || (x.State != store.ExecCancelled && x.State != store.ExecStopped) {
+		t.Fatalf("execution state after StopTaskExecIfCurrent = (%+v, %v), want cancelled/stopped", x, xerr)
 	}
 }

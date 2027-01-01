@@ -133,11 +133,15 @@ const (
 
 type castCmd struct {
 	kind     castCmdKind
+	gen      uint64 // 非零时执行单调代次校验，低于 caster 已提交代次的过期命令直接忽略
 	paused   bool
 	toMobile [32]byte
 	toMac    [32]byte
 	done     chan error
 }
+
+// ErrStaleControl 表示带代次的 CastControl 指令已被更新代次取代并忽略。
+var ErrStaleControl = errors.New("desk: stale cast control generation")
 
 // CastControl 暴露给 daemon 管理单个正在运行的 caster：所有状态转换均通过 recv 协程串行执行。
 type CastControl struct {
@@ -149,14 +153,29 @@ func (cc *CastControl) SetPaused(paused bool) error {
 	return cc.c.execCmd(castCmd{kind: castCmdPause, paused: paused})
 }
 
+// SetPausedAt 按单调代次进入或退出显式暂停态；过期代次直接返回 ErrStaleControl 而不修改状态。
+func (cc *CastControl) SetPausedAt(gen uint64, paused bool) error {
+	return cc.c.execCmd(castCmd{kind: castCmdPause, gen: gen, paused: paused})
+}
+
 // Detach 在挂接断开时立刻清掉收发密钥并清空对端地址，丢弃所有入站包（含键鼠输入）。
 func (cc *CastControl) Detach() error {
 	return cc.c.execCmd(castCmd{kind: castCmdDetach})
 }
 
+// DetachAt 按单调代次执行无钥分离；过期代次直接返回 ErrStaleControl，防止旧连接断开清空新连接密钥。
+func (cc *CastControl) DetachAt(gen uint64) error {
+	return cc.c.execCmd(castCmd{kind: castCmdDetach, gen: gen})
+}
+
 // Attach 在同设备续接新控制连接时原子替换收发密钥并解除暂停（sendN、InputOrder 与 inputAck 均不复位）。
 func (cc *CastControl) Attach(toMobile, toMac [32]byte) error {
 	return cc.c.execCmd(castCmd{kind: castCmdAttach, toMobile: toMobile, toMac: toMac})
+}
+
+// AttachAt 按单调代次原子换钥并解除暂停；过期代次直接返回 ErrStaleControl。
+func (cc *CastControl) AttachAt(gen uint64, toMobile, toMac [32]byte) error {
+	return cc.c.execCmd(castCmd{kind: castCmdAttach, gen: gen, toMobile: toMobile, toMac: toMac})
 }
 
 // IsPaused 返回当前是否处于显式暂停或分离态（供 helper.onRestart 补发 CtrlPause）。
@@ -464,6 +483,7 @@ type caster struct {
 	// explicitPaused 是手机经 desk.pause 进入的显式暂停态；detached 是挂接断开后的无钥态；均由 mu 保护
 	explicitPaused bool
 	detached       bool
+	ctrlGen        uint64 // 仅 recv 协程读写，过滤乱序到达的旧代次 CastControl 指令
 	cmdCh          chan castCmd
 	stopped        chan struct{}
 	stopOnce       sync.Once
@@ -1050,6 +1070,12 @@ func (c *caster) drainCmds() {
 }
 
 func (c *caster) applyCmd(cmd castCmd) error {
+	if cmd.gen > 0 {
+		if cmd.gen < c.ctrlGen {
+			return ErrStaleControl
+		}
+		c.ctrlGen = cmd.gen
+	}
 	switch cmd.kind {
 	case castCmdPause:
 		if cmd.paused {

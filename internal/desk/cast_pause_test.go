@@ -3,6 +3,7 @@ package desk
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -285,5 +286,111 @@ func TestCastResyncRestoresPauseControl(t *testing.T) {
 	}
 	if !sawPause {
 		t.Fatal("resync did not resend CtrlPause(true) while paused")
+	}
+}
+
+func TestCastControlGenerationIgnoresStaleDetachAndPause(t *testing.T) {
+	macConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer macConn.Close()
+	phoneConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer phoneConn.Close()
+
+	fr, fw := io.Pipe()
+	cr, cw := io.Pipe()
+	defer fw.Close()
+	defer cr.Close()
+	go func() {
+		for {
+			if _, rerr := ReadControl(cr); rerr != nil {
+				return
+			}
+		}
+	}()
+
+	key1Mob := randomKey32(t)
+	key1Mac := randomKey32(t)
+	ctrlReady := make(chan *CastControl, 1)
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- Serve(fr, LockWriter(cw), CastConfig{
+			Conn:           macConn,
+			ToMobile:       key1Mob,
+			ToMac:          key1Mac,
+			OnControlReady: func(cc *CastControl) { ctrlReady <- cc },
+		})
+	}()
+	cc := <-ctrlReady
+
+	// 先发送配置帧，启动发送流
+	if err := WriteFrame(fw, Frame{Kind: KindConfig, Payload: MarshalConfig(Config{Codec: CodecHEVC, Width: 1920, Height: 1080})}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 新连接先以 gen=3 Attach 换新密钥
+	key2Mob := randomKey32(t)
+	key2Mac := randomKey32(t)
+	aead2Open, _ := NewAEAD(key2Mob)
+	aead2Seal, _ := NewAEAD(key2Mac)
+	if err := cc.AttachAt(3, key2Mob, key2Mac); err != nil {
+		t.Fatalf("AttachAt(3): %v", err)
+	}
+
+	// 乱序到达的旧连接 DetachAt(2) 与 SetPausedAt(2, true) 必须返回 ErrStaleControl，绝不清空新连接密钥或置 detached/paused
+	if err := cc.DetachAt(2); !errors.Is(err, ErrStaleControl) {
+		t.Fatalf("stale DetachAt(2) = %v, want ErrStaleControl", err)
+	}
+	if err := cc.SetPausedAt(2, true); !errors.Is(err, ErrStaleControl) {
+		t.Fatalf("stale SetPausedAt(2, true) = %v, want ErrStaleControl", err)
+	}
+	if cc.IsDetached() || cc.IsPaused() {
+		t.Fatalf("stale Detach/Pause corrupted active gen=3 state: detached=%v paused=%v", cc.IsDetached(), cc.IsPaused())
+	}
+
+	// 新连接（gen=3）的 AEAD 密钥必须仍完好：发送 hello 与关键帧后手机端能正常收到并解密视频包
+	pkt, err := Seal(aead2Seal, DirToMac, PacketHello, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phoneConn.WriteToUDP(pkt, macConn.LocalAddr().(*net.UDPAddr)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if err := WriteFrame(fw, Frame{Kind: KindVideo, Keyframe: true, Number: 1, CaptureUnixNano: time.Now().UnixNano(), Payload: []byte{0, 0, 0, 1, 0x40, 1, 2, 3}}); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, PacketLimit)
+	_ = phoneConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	gotVideo := false
+	for !gotVideo {
+		n, _, rerr := phoneConn.ReadFromUDP(buf)
+		if rerr != nil {
+			t.Fatalf("expected video packet on gen=3 after stale Detach(2): %v", rerr)
+		}
+		kind, _, _, oerr := Open(aead2Open, DirToMobile, buf[:n])
+		if oerr == nil && kind == PacketVideo {
+			gotVideo = true
+		}
+	}
+
+	// 更高代次的 SetPausedAt(4, true) 与 SetPausedAt(5, false) 正常生效
+	if err := cc.SetPausedAt(4, true); err != nil || !cc.IsPaused() {
+		t.Fatalf("SetPausedAt(4, true) = %v paused=%v, want nil/true", err, cc.IsPaused())
+	}
+	if err := cc.SetPausedAt(5, false); err != nil || cc.IsPaused() {
+		t.Fatalf("SetPausedAt(5, false) = %v paused=%v, want nil/false", err, cc.IsPaused())
+	}
+
+	_ = fw.Close()
+	_ = macConn.Close()
+	select {
+	case <-serveDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not exit cleanly")
 	}
 }

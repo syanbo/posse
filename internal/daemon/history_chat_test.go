@@ -184,3 +184,117 @@ func TestHistoryShowChatStructuredAndPagination(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryShowChatOnlyContractAndFallback(t *testing.T) {
+	d, w := newTestDaemon(t)
+	home := t.TempDir()
+	d.cfg.HistoryRoots = &history.Roots{Home: home}
+	t.Cleanup(d.closeHistory)
+	ctx := context.Background()
+
+	sid := "hist-chatonly-001"
+	subID := "sub-child-12345678"
+	cwdJSON, _ := json.Marshal(resolvePath(w.Path))
+	projDir := filepath.Join(home, ".claude", "projects", "-posse")
+	parentPath := filepath.Join(projDir, sid+".jsonl")
+	subPath := filepath.Join(projDir, sid, "subagents", "agent-"+subID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(subPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	parentLines := []string{
+		`{"type":"user","cwd":` + string(cwdJSON) + `,"sessionId":"` + sid + `","timestamp":"2026-12-30T10:00:00Z","message":{"role":"user","content":"主会话第一问"}}`,
+		`{"type":"assistant","cwd":` + string(cwdJSON) + `,"sessionId":"` + sid + `","timestamp":"2026-12-30T10:00:05Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"call_sub","name":"Agent","input":{"prompt":"子代理任务 ` + subID + `"}}]}}`,
+		`{"type":"user","cwd":` + string(cwdJSON) + `,"sessionId":"` + sid + `","timestamp":"2026-12-30T10:00:08Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_sub","content":"agentId: ` + subID + `"}]}}`,
+		`{"type":"assistant","cwd":` + string(cwdJSON) + `,"sessionId":"` + sid + `","timestamp":"2026-12-30T10:00:15Z","message":{"role":"assistant","content":[{"type":"text","text":"主会话汇总完成"}]}}`,
+	}
+	subLines := []string{
+		`{"type":"user","isSidechain":true,"cwd":` + string(cwdJSON) + `,"sessionId":"` + sid + `","agentId":"` + subID + `","timestamp":"2026-12-30T10:00:06Z","message":{"role":"user","content":"子代理调研任务"}}`,
+		`{"type":"assistant","isSidechain":true,"cwd":` + string(cwdJSON) + `,"sessionId":"` + sid + `","agentId":"` + subID + `","timestamp":"2026-12-30T10:00:07Z","message":{"role":"assistant","content":[{"type":"text","text":"子代理结论"}]}}`,
+	}
+	if err := os.WriteFile(parentPath, []byte(joinLines(parentLines)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(subPath, []byte(joinLines(subLines)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.refreshHistory(ctx, true, historyWait)
+
+	// 1. chat=true + chatOnly=true：仅返回结构化尾页 + messageCount + subagents，严禁下发全量 Messages
+	chatOnlyRaw, _ := json.Marshal(historyShowParams{
+		Session:   sid,
+		Path:      parentPath,
+		Context:   true,
+		Chat:      true,
+		ChatOnly:  true,
+		ChatLimit: 2,
+	})
+	outAny, err := d.historyShow(ctx, chatOnlyRaw)
+	if err != nil {
+		t.Fatalf("historyShow(chatOnly=true): %v", err)
+	}
+	res := outAny.(historyShowResult)
+	if len(res.Messages) != 0 {
+		t.Fatalf("chatOnly=true must omit full Messages, got %d", len(res.Messages))
+	}
+	if res.MessageCount <= 0 || res.MessageCount != res.Session.Messages {
+		t.Fatalf("MessageCount = %d, want Session.Messages (%d) > 0", res.MessageCount, res.Session.Messages)
+	}
+	if len(res.ChatMessages) != 2 || !res.ChatHasMore || res.ChatBefore <= 0 {
+		t.Fatalf("unexpected ChatMessages page: len=%d hasMore=%v before=%d", len(res.ChatMessages), res.ChatHasMore, res.ChatBefore)
+	}
+	if len(res.Subagents) != 1 || res.Subagents[0].Child != subID || res.Subagents[0].ChildPath != subPath {
+		t.Fatalf("unexpected Subagents: %+v, want child=%q path=%q", res.Subagents, subID, subPath)
+	}
+	// 验证精确 JSON 字段名契约（供 W4 桌面端消费）
+	wire, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wireObj map[string]any
+	if err := json.Unmarshal(wire, &wireObj); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := wireObj["messageCount"]; !ok {
+		t.Fatalf("missing messageCount JSON key: %s", string(wire))
+	}
+	if _, ok := wireObj["subagents"]; !ok {
+		t.Fatalf("missing subagents JSON key: %s", string(wire))
+	}
+
+	// 2. 不传 chatOnly 时 100% 保持原向后兼容行为（同时返回 Messages 与 ChatMessages）
+	legacyRaw, _ := json.Marshal(historyShowParams{
+		Session:   sid,
+		Path:      parentPath,
+		Chat:      true,
+		ChatLimit: 2,
+	})
+	legacyAny, err := d.historyShow(ctx, legacyRaw)
+	if err != nil {
+		t.Fatalf("historyShow(legacy): %v", err)
+	}
+	legacyRes := legacyAny.(historyShowResult)
+	if len(legacyRes.Messages) == 0 || len(legacyRes.ChatMessages) != 2 {
+		t.Fatalf("legacy chat=true should return both Messages and ChatMessages: msgs=%d chat=%d", len(legacyRes.Messages), len(legacyRes.ChatMessages))
+	}
+
+	// 3. 原始转录文件被移除导致无结构化聊天页时，chatOnly=true 自动回退返回 SQLite 全量 Messages
+	if err := os.Remove(parentPath); err != nil {
+		t.Fatal(err)
+	}
+	fallbackAny, err := d.historyShow(ctx, chatOnlyRaw)
+	if err != nil {
+		t.Fatalf("historyShow(chatOnly fallback): %v", err)
+	}
+	fallbackRes := fallbackAny.(historyShowResult)
+	if len(fallbackRes.ChatMessages) != 0 || len(fallbackRes.Messages) == 0 {
+		t.Fatalf("chatOnly fallback must return SQLite Messages when chat page unavailable: chat=%d msgs=%d", len(fallbackRes.ChatMessages), len(fallbackRes.Messages))
+	}
+}
+
+func joinLines(lines []string) string {
+	out := ""
+	for _, ln := range lines {
+		out += ln + "\n"
+	}
+	return out
+}

@@ -76,6 +76,9 @@ func (d *Daemon) larkStatus(_ context.Context, _ json.RawMessage) (any, error) {
 }
 
 func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save"); err != nil {
+		return nil, err
+	}
 	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
@@ -173,9 +176,6 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 			cfg.OwnerOpenID = reqOwner
 		}
 	}
-	if err := d.checkLarkBotPrivilegedChange(ctx, prevIdx >= 0, prevBot, bot); err != nil {
-		return nil, err
-	}
 	if prevIdx >= 0 && bot.IsUserMode() && bot.TargetBotID == "" && prevBot.TargetBotID != "" {
 		// 切入或保存个人分身清空连接级默认角色时，在服务端将原继承角色下沉至未显式指定角色的子会话，兼容 preserveChats=true/false。
 		chats := append([]lark.ChatOverride(nil), bot.Chats...)
@@ -226,6 +226,9 @@ func (d *Daemon) reloadLarkGateway(cfg lark.Config) {
 }
 
 func (d *Daemon) larkBotDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.bots.delete"); err != nil {
+		return nil, err
+	}
 	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
@@ -242,23 +245,16 @@ func (d *Daemon) larkBotDelete(ctx context.Context, raw json.RawMessage) (any, e
 		return nil, err
 	}
 	out := make([]lark.BotConfig, 0, len(cfg.Bots))
-	var removed lark.BotConfig
 	found := false
 	for _, b := range cfg.Bots {
 		if b.ID == p.ID {
 			found = true
-			removed = b
 			continue
 		}
 		out = append(out, b)
 	}
 	if !found {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.ID)
-	}
-	if larkBotHasRestrictions(removed) {
-		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.delete (restricted bot)"); err != nil {
-			return nil, err
-		}
 	}
 	cfg.Bots = out
 	if err := d.saveLarkConfigLocked(&cfg); err != nil {
@@ -269,6 +265,9 @@ func (d *Daemon) larkBotDelete(ctx context.Context, raw json.RawMessage) (any, e
 }
 
 func (d *Daemon) larkBotToggle(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.bots.toggle"); err != nil {
+		return nil, err
+	}
 	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
@@ -498,6 +497,9 @@ func buildChatSendersFromMessages(msgs []lark.FetchedMessage, isSelf func(ids ..
 }
 
 func (d *Daemon) larkBotChatSave(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save"); err != nil {
+		return nil, err
+	}
 	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
@@ -514,30 +516,15 @@ func (d *Daemon) larkBotChatSave(ctx context.Context, raw json.RawMessage) (any,
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
 	}
 	ov := lark.NormalizeChatOverride(p.Chat)
-	if bot, ok := d.larkBotByID(strings.TrimSpace(p.BotID)); ok {
-		prevOv, hadPrev := bot.ChatOverrideOf(ov.ChatID)
-		nextBot := lark.CloneBot(bot)
-		replaced := false
-		for i := range nextBot.Chats {
-			if nextBot.Chats[i].ChatID == ov.ChatID {
-				nextBot.Chats[i] = ov
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			nextBot.Chats = append(nextBot.Chats, ov)
-		}
-		if err := d.checkLarkChatPrivilegedChange(ctx, bot, lark.NormalizeBot(nextBot), hadPrev, prevOv, ov); err != nil {
-			return nil, err
-		}
-	}
 	return d.mutateLarkChatOverrideOpts(strings.TrimSpace(p.BotID), ov.ChatID, p.CreateOnly, p.ExpectedRev, func(cur *lark.ChatOverride) {
 		*cur = ov
 	})
 }
 
 func (d *Daemon) larkBotChatDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.delete"); err != nil {
+		return nil, err
+	}
 	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
@@ -553,15 +540,7 @@ func (d *Daemon) larkBotChatDelete(ctx context.Context, raw json.RawMessage) (an
 	if chatID == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "chat ID is required")
 	}
-	botID := strings.TrimSpace(p.BotID)
-	if bot, ok := d.larkBotByID(botID); ok {
-		if prevOv, hadPrev := bot.ChatOverrideOf(chatID); hadPrev && larkChatHasRestrictions(bot.IsUserMode(), prevOv) {
-			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.delete (restricted chat)"); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return d.deleteLarkChatOverride(botID, chatID, p.ExpectedRev)
+	return d.deleteLarkChatOverride(strings.TrimSpace(p.BotID), chatID, p.ExpectedRev)
 }
 
 func (d *Daemon) mutateLarkChatOverride(botID, chatID string, mutate func(*lark.ChatOverride)) (lark.BotConfig, error) {
@@ -1232,220 +1211,6 @@ func (d *Daemon) effectiveLarkAgentAndPolicy(eff lark.BotConfig, roleOverride *s
 	return agent.NormalizeName(baseAg), agent.EffectivePolicy(basePerm, baseSandbox, eff.EffectiveMaxPerm, eff.EffectiveMinSandbox, "")
 }
 
-func larkPermRank(p string) int {
-	switch strings.ToLower(strings.TrimSpace(p)) {
-	case lark.PermReadOnly:
-		return 1
-	case lark.PermAsk:
-		return 2
-	case lark.PermSkip:
-		return 3
-	default:
-		return 0
-	}
-}
-
-func larkTriggerRank(p string) int {
-	switch strings.ToLower(strings.TrimSpace(p)) {
-	case lark.TriggerAllowlist:
-		return 2
-	case lark.TriggerGroup:
-		return 3
-	default:
-		return 1
-	}
-}
-
-func larkChatHasRestrictions(isUserMode bool, ch lark.ChatOverride) bool {
-	if strings.TrimSpace(ch.MaxPermission) != "" || strings.TrimSpace(ch.MinSandbox) != "" || ch.PermissionMode == lark.PermReadOnly {
-		return true
-	}
-	return isUserMode && ch.EffectiveOutboundMode() == lark.OutboundDraft
-}
-
-func larkBotHasRestrictions(b lark.BotConfig) bool {
-	if b.ExternalDM != nil {
-		return true
-	}
-	if b.GroupDefaults != nil && (strings.TrimSpace(b.GroupDefaults.MaxPermission) != "" || strings.TrimSpace(b.GroupDefaults.MinSandbox) != "") {
-		return true
-	}
-	for _, ch := range b.Chats {
-		if larkChatHasRestrictions(b.IsUserMode(), ch) {
-			return true
-		}
-	}
-	return false
-}
-
-func larkMaxPermWidened(prevMax, nextMax string) bool {
-	pr, nr := larkPermRank(prevMax), larkPermRank(nextMax)
-	return pr > 0 && (nr == 0 || nr > pr)
-}
-
-func larkMinSandboxWidened(prevMin, nextMin string) bool {
-	pm := strings.TrimSpace(prevMin)
-	nm := strings.TrimSpace(nextMin)
-	return pm != "" && (nm == "" || agent.SandboxRank(nm) > agent.SandboxRank(pm))
-}
-
-func (d *Daemon) checkLarkChatPrivilegedChange(ctx context.Context, prevBot, nextBot lark.BotConfig, hadPrev bool, prev, next lark.ChatOverride) error {
-	nextEff, _ := nextBot.EffectiveForChat(next.ChatID)
-	_, nextPol := d.effectiveLarkAgentAndPolicy(nextEff, nil)
-	var prevEff lark.BotConfig
-	var prevPol agent.Policy
-	if hadPrev {
-		prevEff, _ = prevBot.EffectiveForChat(prev.ChatID)
-		_, prevPol = d.effectiveLarkAgentAndPolicy(prevEff, nil)
-	}
-	if (next.PermissionMode == lark.PermSkip || nextPol.Permission == lark.PermSkip) && (!hadPrev || (prev.PermissionMode != lark.PermSkip && prevPol.Permission != lark.PermSkip)) {
-		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (permission=skip)"); err != nil {
-			return err
-		}
-	}
-	if nextBot.IsUserMode() && next.EffectiveOutboundMode() == lark.OutboundAuto && (!hadPrev || prev.EffectiveOutboundMode() != lark.OutboundAuto) {
-		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (outbound=auto)"); err != nil {
-			return err
-		}
-	}
-	if hadPrev {
-		if larkPermRank(nextPol.Permission) > larkPermRank(prevPol.Permission) {
-			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (widen permission)"); err != nil {
-				return err
-			}
-		}
-		if larkMaxPermWidened(prev.MaxPermission, next.MaxPermission) {
-			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (widen maxPermission)"); err != nil {
-				return err
-			}
-		}
-		if larkMinSandboxWidened(prev.MinSandbox, next.MinSandbox) || agent.SandboxRank(nextPol.Sandbox) > agent.SandboxRank(prevPol.Sandbox) {
-			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (widen minSandbox)"); err != nil {
-				return err
-			}
-		}
-		if larkTriggerRank(nextEff.TriggerPolicy) > larkTriggerRank(prevEff.TriggerPolicy) {
-			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (widen triggerPolicy)"); err != nil {
-				return err
-			}
-		}
-	} else if nextBot.IsUserMode() {
-		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (add user chat)"); err != nil {
-			return err
-		}
-	} else if larkTriggerRank(nextEff.TriggerPolicy) > larkTriggerRank(lark.TriggerSelf) {
-		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.chat.save (open triggerPolicy)"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (d *Daemon) ownerDMEffectivePerm(b lark.BotConfig) string {
-	if b.OwnerDM == nil || strings.TrimSpace(b.OwnerDM.TargetBotID) == "" {
-		return ""
-	}
-	probe := lark.BotConfig{TargetBotID: b.OwnerDM.TargetBotID}
-	_, pol := d.effectiveLarkAgentAndPolicy(probe, nil)
-	return pol.Permission
-}
-
-func (d *Daemon) checkLarkBotPrivilegedChange(ctx context.Context, hadPrev bool, prev, next lark.BotConfig) error {
-	_, nextPol := d.effectiveLarkAgentAndPolicy(next, nil)
-	var prevPol agent.Policy
-	if hadPrev {
-		_, prevPol = d.effectiveLarkAgentAndPolicy(prev, nil)
-	}
-	if (next.PermissionMode == lark.PermSkip || nextPol.Permission == lark.PermSkip) && (!hadPrev || (prev.PermissionMode != lark.PermSkip && prevPol.Permission != lark.PermSkip)) {
-		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (permission=skip)"); err != nil {
-			return err
-		}
-	}
-	nextOwnerDMPerm := d.ownerDMEffectivePerm(next)
-	prevOwnerDMPerm := ""
-	if hadPrev {
-		prevOwnerDMPerm = d.ownerDMEffectivePerm(prev)
-	}
-	if nextOwnerDMPerm == lark.PermSkip && (!hadPrev || prevOwnerDMPerm != lark.PermSkip) {
-		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (ownerDm permission=skip)"); err != nil {
-			return err
-		}
-	}
-	nextExtEnabled := next.ExternalDM != nil && next.ExternalDM.Policy == lark.ExternalDMAllowlist
-	prevExtEnabled := hadPrev && prev.ExternalDM != nil && prev.ExternalDM.Policy == lark.ExternalDMAllowlist
-	if nextExtEnabled && !prevExtEnabled {
-		if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (enable externalDm)"); err != nil {
-			return err
-		}
-	}
-	if !hadPrev && !next.IsUserMode() {
-		if larkTriggerRank(next.TriggerPolicy) > larkTriggerRank(lark.TriggerSelf) ||
-			(next.GroupDefaults != nil && larkTriggerRank(next.GroupDefaults.TriggerPolicy) > larkTriggerRank(lark.TriggerSelf)) {
-			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (open triggerPolicy)"); err != nil {
-				return err
-			}
-		}
-	}
-	if hadPrev {
-		if larkPermRank(nextPol.Permission) > larkPermRank(prevPol.Permission) {
-			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (widen permission)"); err != nil {
-				return err
-			}
-		}
-		if larkPermRank(nextOwnerDMPerm) > larkPermRank(prevOwnerDMPerm) {
-			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (widen ownerDm permission)"); err != nil {
-				return err
-			}
-		}
-		if agent.SandboxRank(nextPol.Sandbox) > agent.SandboxRank(prevPol.Sandbox) {
-			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (widen sandbox)"); err != nil {
-				return err
-			}
-		}
-		if larkTriggerRank(next.TriggerPolicy) > larkTriggerRank(prev.TriggerPolicy) {
-			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (widen triggerPolicy)"); err != nil {
-				return err
-			}
-		}
-		var prevGD, nextGD lark.GroupDefaultsConfig
-		if prev.GroupDefaults != nil {
-			prevGD = *prev.GroupDefaults
-		}
-		if next.GroupDefaults != nil {
-			nextGD = *next.GroupDefaults
-		}
-		if larkMaxPermWidened(prevGD.MaxPermission, nextGD.MaxPermission) ||
-			larkMinSandboxWidened(prevGD.MinSandbox, nextGD.MinSandbox) ||
-			larkTriggerRank(nextGD.TriggerPolicy) > larkTriggerRank(prevGD.TriggerPolicy) {
-			if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (widen groupDefaults)"); err != nil {
-				return err
-			}
-		}
-	}
-	prevChats := map[string]lark.ChatOverride{}
-	for _, ch := range prev.Chats {
-		prevChats[ch.ChatID] = ch
-	}
-	nextChatSet := map[string]bool{}
-	for _, ch := range next.Chats {
-		nextChatSet[ch.ChatID] = true
-		old, ok := prevChats[ch.ChatID]
-		if err := d.checkLarkChatPrivilegedChange(ctx, prev, next, ok, old, ch); err != nil {
-			return err
-		}
-	}
-	if hadPrev {
-		for _, old := range prev.Chats {
-			if !nextChatSet[old.ChatID] && larkChatHasRestrictions(prev.IsUserMode(), old) {
-				if err := d.deskRejectTerminalPeer(ctx, "lark.bots.save (drop restricted chat)"); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
 func (d *Daemon) larkDraftsList(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		BotID  string `json:"botId,omitempty"`
@@ -1509,6 +1274,9 @@ func (d *Daemon) larkDraftSkip(ctx context.Context, raw json.RawMessage) (any, e
 }
 
 func (d *Daemon) larkUserResume(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.user.resume"); err != nil {
+		return nil, err
+	}
 	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
@@ -1550,6 +1318,9 @@ func (d *Daemon) larkStyleStatus(ctx context.Context, raw json.RawMessage) (any,
 
 // larkChatSyncSet 切换指定飞书群会话的「入站旁听同步普通群聊消息」开关，并热重载网关。
 func (d *Daemon) larkChatSyncSet(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.chat.sync.set"); err != nil {
+		return nil, err
+	}
 	if callerInfo, _ := d.resolveBotCaller(ctx, ""); callerInfo.IsReadOnly {
 		return nil, rpc.Errorf(rpc.CodePermissionDenied, "read-only session cannot modify Feishu configuration")
 	}
@@ -1648,6 +1419,9 @@ func (d *Daemon) reconcileLarkTaskBindings(ctx context.Context, prevBot, nextBot
 }
 
 func (d *Daemon) larkTaskAgentRegister(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.task_agent.register"); err != nil {
+		return nil, err
+	}
 	var p struct {
 		BotID string `json:"botId"`
 	}
@@ -1679,6 +1453,9 @@ func (d *Daemon) larkTaskAgentRegister(ctx context.Context, raw json.RawMessage)
 }
 
 func (d *Daemon) larkTaskAgentUnregister(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.task_agent.unregister"); err != nil {
+		return nil, err
+	}
 	var p struct {
 		BotID string `json:"botId"`
 	}
@@ -1707,6 +1484,9 @@ func (d *Daemon) larkTaskAgentUnregister(ctx context.Context, raw json.RawMessag
 }
 
 func (d *Daemon) larkTaskAgentUpdateProfile(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "lark.task_agent.update_profile"); err != nil {
+		return nil, err
+	}
 	var p struct {
 		BotID   string `json:"botId"`
 		Content string `json:"content"`

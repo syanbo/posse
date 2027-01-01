@@ -1185,3 +1185,157 @@ func filterSyncedMsgs(msgs []store.DiscMessage) []store.DiscMessage {
 func countSyncedMsgs(msgs []store.DiscMessage) int {
 	return len(filterSyncedMsgs(msgs))
 }
+
+// TestNativeSyncCommitFailureReplaysWithoutLosingTurns 验证当 commitNativeSyncTurns 真正返回 false
+// （例如交接禁写或成员存在活跃执行）时，Follower、Grok chat_history 与 Grok hook 三条路径均丢弃易失内存缓存，
+// 待阻塞解除后下一次非强制同步可从 SQLite 权威游标完整重放、零丢轮次且零重复入库。
+func TestNativeSyncCommitFailureReplaysWithoutLosingTurns(t *testing.T) {
+	// 1. Follower 路径（Claude）：commitNativeSyncTurns 返回 false 后解锁，新轮次必须完整重放
+	t.Run("follower_replay_after_commit_failure", func(t *testing.T) {
+		transcript := filepath.Join(t.TempDir(), "claude-commit-fail.jsonl")
+		const sid = "claude-sid-replay-1"
+		d, _, disc, m, s := setupNativeBotTestEnv(t, "claude", sid, transcript)
+
+		// 建立空基线
+		d.syncNativeBotSessionFor(m, s, true)
+
+		appendLineFile(t, transcript, `{"type":"user","uuid":"u-rep-1","timestamp":"2026-12-30T11:00:00Z","message":{"role":"user","content":"阻塞期间的直输问题"}}`)
+		appendLineFile(t, transcript, `{"type":"assistant","uuid":"a-rep-1","timestamp":"2026-12-30T11:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"阻塞期间的直输答复"}]}}`)
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "Stop", SessionID: sid, TranscriptPath: transcript, At: time.Now()})
+
+		// 模拟解析期间交接/停机禁写，令 commitNativeSyncTurns 真正返回 false 并触发 invalidateForReplay
+		freshM, err := d.store.Member(m.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.stopping.Store(true)
+		entry := d.getOrCreateNativeSyncEntry(m.ID)
+		entry.mu.Lock()
+		d.syncFollowerNativeMemberLocked(entry, disc, freshM, s, "claude", sid, transcript, false, false)
+		hasPremature := entry.hasKnownKey("id:u-rep-1") || entry.hasKnownKey("id:a-rep-1")
+		wasInvalidated := !entry.initialized && entry.follower == nil
+		entry.mu.Unlock()
+		if hasPremature || !wasInvalidated {
+			t.Fatalf("failed commit must invalidate entry cache: hasPremature=%v wasInvalidated=%v", hasPremature, wasInvalidated)
+		}
+		msgsBlocked, _ := d.store.DiscMessages(disc.Key, 0, 50)
+		if n := countSyncedMsgs(msgsBlocked); n != 0 {
+			t.Fatalf("expected 0 synced msgs while blocked, got %d", n)
+		}
+
+		// 解除门禁后再次同步（非强制路径）：必须完整重放并落库 user + assistant 两条消息
+		d.stopping.Store(false)
+		d.syncNativeBotSessionFor(m, s, false)
+		msgsAfter, _ := d.store.DiscMessages(disc.Key, 0, 50)
+		synced := filterSyncedMsgs(msgsAfter)
+		if len(synced) != 2 || synced[0].Body != "阻塞期间的直输问题" || synced[1].Body != "阻塞期间的直输答复" {
+			t.Fatalf("expected blocked turn replayed cleanly, got %+v", synced)
+		}
+	})
+
+	// 2. Grok chat_history.jsonl 路径：commit 失败时重置 grokHistValid，解除后不改文件也必须重放
+	t.Run("grok_history_replay_after_commit_failure", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		const sid = "grok-sid-replay-1"
+		histDir := filepath.Join(fakeHome, ".grok", "sessions", "proj", sid)
+		if err := os.MkdirAll(histDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		histPath := filepath.Join(histDir, "chat_history.jsonl")
+		appendLineFile(t, histPath, `{"type":"user","prompt_index":1,"content":"<user_query>\n基线问题\n</user_query>"}`)
+		appendLineFile(t, histPath, `{"type":"assistant","content":"基线答复"}`)
+		d, _, disc, m, s := setupNativeBotTestEnv(t, "grok", sid, histPath)
+
+		// 建立基线
+		d.syncNativeBotSessionFor(m, s, true)
+
+		appendLineFile(t, histPath, `{"type":"user","prompt_index":2,"content":"<user_query>\nGrok 阻塞问题\n</user_query>"}`)
+		appendLineFile(t, histPath, `{"type":"assistant","content":"Grok 阻塞答复"}`)
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "Stop", SessionID: sid, TranscriptPath: histPath, At: time.Now()})
+
+		freshM, err := d.store.Member(m.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.stopping.Store(true)
+		entry := d.getOrCreateNativeSyncEntry(m.ID)
+		entry.mu.Lock()
+		d.syncGrokNativeMemberLocked(entry, disc, freshM, s, sid, histPath, false, false)
+		histCached := entry.grokHistValid
+		entry.mu.Unlock()
+		if histCached {
+			t.Fatal("failed commit must reset grokHistValid")
+		}
+		msgsBlocked, _ := d.store.DiscMessages(disc.Key, 0, 50)
+		if n := countSyncedMsgs(msgsBlocked); n != 0 {
+			t.Fatalf("expected 0 synced msgs while blocked, got %d", n)
+		}
+
+		// 解除门禁且不改动 chat_history.jsonl：下一次非强制同步绝不能因 stat 缓存误跳过，必须重放新轮次
+		d.stopping.Store(false)
+		d.syncNativeBotSessionFor(m, s, false)
+		msgsAfter, _ := d.store.DiscMessages(disc.Key, 0, 50)
+		synced := filterSyncedMsgs(msgsAfter)
+		if len(synced) != 2 || synced[0].Body != "Grok 阻塞问题" || synced[1].Body != "Grok 阻塞答复" {
+			t.Fatalf("expected grok history turn replayed cleanly, got %+v", synced)
+		}
+	})
+
+	// 3. Grok 纯 hook 队列路径：已有已消费 Posse 轮次后，新直输轮次 commit 失败重置缓存，解除后完整重放且不重复入库旧 Posse 轮次
+	t.Run("grok_hook_queue_replay_after_commit_failure", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		const sid = "grok-sid-hook-replay-1"
+		d, _, disc, m, s := setupNativeBotTestEnv(t, "grok", sid, "")
+		d.syncNativeBotSessionFor(m, s, true)
+
+		// 先消费一轮 Posse 注入轮次并推进 SQLite 游标
+		t0 := time.Now()
+		if err := d.store.RecordNativeSyncDigest(m.ID, store.NativeSyncRoleUser, store.NativeSyncDigest("Posse 注入问题"), "", "x_posse_1", t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.store.RecordNativeSyncDigest(m.ID, store.NativeSyncRoleAssistant, store.NativeSyncDigest("Posse 注入答复"), "", "x_posse_1", t0); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		s.noteGrokPromptLocked("Posse 注入问题", t0)
+		s.noteStopReplyLocked("Posse 注入答复", false, t0.Add(time.Second))
+		s.mu.Unlock()
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "Stop", SessionID: sid, At: t0.Add(2 * time.Second)})
+		d.syncNativeBotSessionFor(m, s, true)
+		if msgs, _ := d.store.DiscMessages(disc.Key, 0, 50); countSyncedMsgs(msgs) != 0 {
+			t.Fatalf("Posse turn should be consumed without local synced insert, got %d", countSyncedMsgs(msgs))
+		}
+
+		// 再追加一轮终端直输，并在 commit 时触发失败
+		now := t0.Add(3 * time.Second)
+		s.mu.Lock()
+		s.noteGrokPromptLocked("Hook 阻塞问题", now)
+		s.noteStopReplyLocked("Hook 阻塞答复", false, now.Add(time.Second))
+		s.mu.Unlock()
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "Stop", SessionID: sid, At: now.Add(2 * time.Second)})
+
+		freshM, err := d.store.Member(m.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.stopping.Store(true)
+		entry := d.getOrCreateNativeSyncEntry(m.ID)
+		entry.mu.Lock()
+		d.syncGrokNativeMemberLocked(entry, disc, freshM, s, sid, "", false, false)
+		entry.mu.Unlock()
+		msgsBlocked, _ := d.store.DiscMessages(disc.Key, 0, 50)
+		if n := countSyncedMsgs(msgsBlocked); n != 0 {
+			t.Fatalf("expected 0 synced msgs while blocked, got %d", n)
+		}
+
+		d.stopping.Store(false)
+		d.syncNativeBotSessionFor(m, s, false)
+		msgsAfter, _ := d.store.DiscMessages(disc.Key, 0, 50)
+		synced := filterSyncedMsgs(msgsAfter)
+		if len(synced) != 2 || synced[0].Body != "Hook 阻塞问题" || synced[1].Body != "Hook 阻塞答复" {
+			t.Fatalf("expected grok hook turn replayed cleanly without duplicating Posse turn, got %+v", synced)
+		}
+	})
+}

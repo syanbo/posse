@@ -122,6 +122,16 @@ func (e *nativeSyncEntry) resetGrokHistCache() {
 	e.grokHistValid = false
 }
 
+// invalidateForReplay 在 commitNativeSyncTurns 失败时丢弃易失内存缓存，
+// 让下一拍从 SQLite 权威持久化的游标重新定界并完整重放。
+func (e *nativeSyncEntry) invalidateForReplay() {
+	e.follower, e.sessionID, e.initialized = nil, "", false
+	e.lastFastSig, e.lastPathStatSig = "", ""
+	e.pendingMsgs, e.inPosseTurn, e.knownKeys, e.knownOrder, e.volatileOcc = nil, false, nil, nil, nil
+	e.grokSource, e.grokLastStopSeq, e.grokLastPromptSeq = "", 0, 0
+	e.resetGrokHistCache()
+}
+
 func (d *Daemon) getOrCreateNativeSyncEntry(memberID string) *nativeSyncEntry {
 	d.disc.nativeSync.mu.Lock()
 	defer d.disc.nativeSync.mu.Unlock()
@@ -719,14 +729,14 @@ func (d *Daemon) syncFollowerNativeMemberLocked(entry *nativeSyncEntry, disc sto
 	case chatfeed.KindPending:
 		// 全新空会话（例如刚执行 /clear 或 OpenCode 尚无消息）：先落盘空基线游标，保证此后第一条终端直输被同步。
 		if needBaseline && (curPath != "" || curAgent == "opencode") {
-			if d.commitNativeSyncTurns(disc.Key, m.ID, curSID, "", 0, nil, nil) {
+			if d.commitNativeSyncTurns(entry, disc.Key, m.ID, curSID, "", 0, nil, nil) {
 				entry.initialized = true
 			}
 		}
 		return
 	case chatfeed.KindNone:
 		if needBaseline && entry.follower.Ready() {
-			if d.commitNativeSyncTurns(disc.Key, m.ID, curSID, "", res.EndOffset, nil, nil) {
+			if d.commitNativeSyncTurns(entry, disc.Key, m.ID, curSID, "", res.EndOffset, nil, nil) {
 				entry.initialized = true
 			}
 			return
@@ -769,14 +779,15 @@ func (d *Daemon) syncFollowerNativeMemberLocked(entry *nativeSyncEntry, disc sto
 			entry.addKnownKey(turns[startIdx].userKey)
 		}
 		if startIdx >= len(turns) {
-			entry.initialized = true
-			if res.EndOffset != m.NativeSyncOffset {
-				d.commitNativeSyncTurns(disc.Key, m.ID, curSID, m.NativeSyncTurnKey, res.EndOffset, nil, nil)
+			if res.EndOffset != m.NativeSyncOffset && !d.commitNativeSyncTurns(entry, disc.Key, m.ID, curSID, m.NativeSyncTurnKey, res.EndOffset, nil, nil) {
+				return
 			}
+			entry.initialized = true
 			return
 		}
-		d.processParsedTurnsLocked(entry, disc, m, curSID, turns[startIdx:], skipFirstUser, res.EndOffset, busy)
-		entry.initialized = true
+		if d.processParsedTurnsLocked(entry, disc, m, curSID, turns[startIdx:], skipFirstUser, res.EndOffset, busy) {
+			entry.initialized = true
+		}
 		return
 	case chatfeed.KindAppended:
 		if needBaseline {
@@ -785,8 +796,9 @@ func (d *Daemon) syncFollowerNativeMemberLocked(entry *nativeSyncEntry, disc sto
 			d.baselineFollowerTurnsLocked(entry, disc, m, curSID, turns, occMap, res.EndOffset, busy, coldPending)
 			return
 		}
-		d.processFollowerDeltaLocked(entry, disc, m, curSID, res.Messages, res.EndOffset, busy)
-		entry.initialized = true
+		if d.processFollowerDeltaLocked(entry, disc, m, curSID, res.Messages, res.EndOffset, busy) {
+			entry.initialized = true
+		}
 	}
 }
 
@@ -969,7 +981,7 @@ func (d *Daemon) baselineFollowerTurnsLocked(entry *nativeSyncEntry, disc store.
 	if baselineEnd < len(turns) {
 		baseOffset = 0
 	}
-	if !d.commitNativeSyncTurns(disc.Key, m.ID, curSID, lastKey, baseOffset, nil, matcher.consumed) {
+	if !d.commitNativeSyncTurns(entry, disc.Key, m.ID, curSID, lastKey, baseOffset, nil, matcher.consumed) {
 		return
 	}
 	entry.initialized = true
@@ -1023,13 +1035,13 @@ func (d *Daemon) locateFollowerBoundary(entry *nativeSyncEntry, discKey string, 
 	return 0, false, false
 }
 
-func (d *Daemon) processFollowerDeltaLocked(entry *nativeSyncEntry, disc store.Discussion, m store.Member, curSID string, delta []history.ChatMessage, endOffset int64, busy bool) {
+func (d *Daemon) processFollowerDeltaLocked(entry *nativeSyncEntry, disc store.Discussion, m store.Member, curSID string, delta []history.ChatMessage, endOffset int64, busy bool) bool {
 	// 将本拍增量接在未闭合的 pendingMsgs 之后统一按回合拆解，确保跨 Tick 的工具调用前导语与最终答复合为单条回复。
 	combined := make([]history.ChatMessage, 0, len(entry.pendingMsgs)+len(delta))
 	combined = append(combined, entry.pendingMsgs...)
 	combined = append(combined, delta...)
 	if len(combined) == 0 {
-		return
+		return true
 	}
 	entry.pendingMsgs = nil
 	occCopy := make(map[string]int, len(entry.volatileOcc))
@@ -1038,12 +1050,12 @@ func (d *Daemon) processFollowerDeltaLocked(entry *nativeSyncEntry, disc store.D
 	}
 	turns := parseSyncTurnsWithOcc(combined, m.ID, curSID, occCopy)
 	skipFirstUser := len(turns) > 0 && turns[0].userMsg == nil
-	d.processParsedTurnsLocked(entry, disc, m, curSID, turns, skipFirstUser, endOffset, busy)
+	return d.processParsedTurnsLocked(entry, disc, m, curSID, turns, skipFirstUser, endOffset, busy)
 }
 
-func (d *Daemon) processParsedTurnsLocked(entry *nativeSyncEntry, disc store.Discussion, m store.Member, curSID string, turns []parsedSyncTurn, skipFirstUser bool, endOffset int64, busy bool) {
+func (d *Daemon) processParsedTurnsLocked(entry *nativeSyncEntry, disc store.Discussion, m store.Member, curSID string, turns []parsedSyncTurn, skipFirstUser bool, endOffset int64, busy bool) bool {
 	if len(turns) == 0 {
-		return
+		return true
 	}
 	now := time.Now()
 	matcher := d.newDigestMatcher(m.ID, now)
@@ -1151,8 +1163,9 @@ func (d *Daemon) processParsedTurnsLocked(entry *nativeSyncEntry, disc store.Dis
 	}
 
 	if len(toInsert) > 0 || len(matcher.consumed) > 0 || cursorChanged {
-		d.commitNativeSyncTurns(disc.Key, m.ID, curSID, lastKey, lastOff, toInsert, matcher.consumed)
+		return d.commitNativeSyncTurns(entry, disc.Key, m.ID, curSID, lastKey, lastOff, toInsert, matcher.consumed)
 	}
+	return true
 }
 
 // --- Grok 专用同步器：消费 chat_history.jsonl 轮次槽位与 Stop/UserPromptSubmit hook 有界队列，严禁读 agent-transcripts/*.jsonl ---
@@ -1575,8 +1588,9 @@ func (d *Daemon) syncGrokNativeMemberLocked(entry *nativeSyncEntry, disc store.D
 				entry.grokSource = "history"
 				entry.grokLastStopSeq = latestStopSeq
 				entry.grokLastPromptSeq = latestPromptSeq
-				d.commitNativeSyncTurns(disc.Key, m.ID, curSID, bridgeKey, int64(lastT.Ordinal)*2, nil, nil)
-				entry.initialized = true
+				if d.commitNativeSyncTurns(entry, disc.Key, m.ID, curSID, bridgeKey, int64(lastT.Ordinal)*2, nil, nil) {
+					entry.initialized = true
+				}
 				return
 			}
 		}
@@ -1597,8 +1611,9 @@ func (d *Daemon) syncGrokNativeMemberLocked(entry *nativeSyncEntry, disc store.D
 			entry.grokSource = "history"
 			entry.grokLastStopSeq = latestStopSeq
 			entry.grokLastPromptSeq = latestPromptSeq
-			d.commitNativeSyncTurns(disc.Key, m.ID, curSID, bKey, bOff, nil, nil)
-			entry.initialized = true
+			if d.commitNativeSyncTurns(entry, disc.Key, m.ID, curSID, bKey, bOff, nil, nil) {
+				entry.initialized = true
+			}
 			return
 		}
 		entry.grokSource = "history"
@@ -1626,7 +1641,9 @@ func (d *Daemon) syncGrokNativeMemberLocked(entry *nativeSyncEntry, disc store.D
 	}
 
 	if len(toInsert) > 0 || len(matcher.consumed) > 0 || cursorChanged {
-		d.commitNativeSyncTurns(disc.Key, m.ID, curSID, lastKey, lastOff, toInsert, matcher.consumed)
+		if !d.commitNativeSyncTurns(entry, disc.Key, m.ID, curSID, lastKey, lastOff, toInsert, matcher.consumed) {
+			return
+		}
 	}
 	entry.initialized = true
 }
@@ -1683,7 +1700,7 @@ func (d *Daemon) baselineGrokTurnsLocked(entry *nativeSyncEntry, disc store.Disc
 	entry.grokLastStopSeq = stopSeq
 	entry.grokLastPromptSeq = promptSeq
 	entry.inPosseTurn = inPosse && (!hasChatHistory || (baselineEnd > 0 && !turns[baselineEnd-1].Terminal))
-	if !d.commitNativeSyncTurns(disc.Key, m.ID, curSID, lastKey, lastOff, nil, matcher.consumed) {
+	if !d.commitNativeSyncTurns(entry, disc.Key, m.ID, curSID, lastKey, lastOff, nil, matcher.consumed) {
 		return
 	}
 	entry.initialized = true
@@ -1696,7 +1713,7 @@ func (d *Daemon) baselineGrokTurnsLocked(entry *nativeSyncEntry, disc store.Disc
 		cursorChanged := false
 		d.processGrokHistorySliceLocked(entry, m, curSID, turns, baselineEnd, false, busy, stopReply, stopTrunc, stopSeq, now, tailMatcher, &toInsert, &lastKey, &lastOff, &cursorChanged)
 		if len(toInsert) > 0 || len(tailMatcher.consumed) > 0 || cursorChanged {
-			d.commitNativeSyncTurns(disc.Key, m.ID, curSID, lastKey, lastOff, toInsert, tailMatcher.consumed)
+			d.commitNativeSyncTurns(entry, disc.Key, m.ID, curSID, lastKey, lastOff, toInsert, tailMatcher.consumed)
 		}
 	}
 }
@@ -1856,6 +1873,27 @@ func (d *Daemon) processGrokHookQueueLocked(
 		return items[i].seq < items[j].seq
 	})
 
+	// 内存缓存被清空重放（hook 序号归零）时，按 SQLite 持久化游标跳过已落盘/已消费的旧 hook 事件。
+	if wantKey := stripTurnKeyPrefix(m.NativeSyncTurnKey); wantKey != "" && entry.grokLastPromptSeq == 0 && entry.grokLastStopSeq == 0 {
+		for i := len(items) - 1; i >= 0; i-- {
+			role := store.NativeSyncRoleUser
+			if items[i].isStop {
+				role = store.NativeSyncRoleAssistant
+			}
+			if stableNativeTurnKey("", role, items[i].at.UnixMilli(), items[i].text) == wantKey {
+				for _, prev := range items[:i+1] {
+					if prev.isStop {
+						entry.grokLastStopSeq = prev.seq
+					} else {
+						entry.grokLastPromptSeq = prev.seq
+					}
+				}
+				items = items[i+1:]
+				break
+			}
+		}
+	}
+
 	for _, it := range items {
 		if !it.isStop {
 			entry.grokLastPromptSeq = it.seq
@@ -1968,7 +2006,13 @@ func (m *digestMatcher) lastMatchedUserTurnIndex(n int, userTextAt func(int) str
 
 // commitNativeSyncTurns 走 withWorkspaceOp 交接边界与 canDispatch 双重守卫，
 // 仅调用纯 SQL 的 InsertLocalSyncedTurns（绝不创建 disc_executions、绝不触碰任何飞书外发入口）。
-func (d *Daemon) commitNativeSyncTurns(discKey, memberID, sessionID, turnKey string, offset int64, turns []store.LocalSyncedTurn, consume []store.NativeSyncDigestMatch) bool {
+// 提交失败时自动清空 entry 的易失内存缓存，确保下一拍基于 SQLite 持久化游标完整重放。
+func (d *Daemon) commitNativeSyncTurns(entry *nativeSyncEntry, discKey, memberID, sessionID, turnKey string, offset int64, turns []store.LocalSyncedTurn, consume []store.NativeSyncDigestMatch) (committed bool) {
+	defer func() {
+		if !committed && entry != nil {
+			entry.invalidateForReplay()
+		}
+	}()
 	if d.store == nil || !d.canDispatch() {
 		return false
 	}

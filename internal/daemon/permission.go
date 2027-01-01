@@ -1173,23 +1173,39 @@ func hasDangerousWriteArgs(tool string, args map[string]any, workspace string, r
 	return false
 }
 
+func hasDangerousReadArgs(tool string, args map[string]any, baseDir string, roots agent.ScratchRoots) bool {
+	if isShellPermTool(tool) || isWriteOrEditTool(tool) || len(args) == 0 {
+		return false
+	}
+	for _, k := range []string{
+		"resolvedPath", "Path", "AbsolutePath", "file_path", "path",
+		"File", "file", "DirectoryPath", "SearchPath", "dir", "directory", "target",
+	} {
+		if v, ok := args[k].(string); ok && agent.IsSensitiveRoundPathInDir(v, baseDir, roots) {
+			return true
+		}
+	}
+	return false
+}
+
 func isDangerousForRoundAllow(tool, fullCmd string, args map[string]any, workspace string, roots agent.ScratchRoots) bool {
 	if tool == "Delete" || tool == "delete_file" || tool == "apply_patch" || tool == "ApplyPatch" {
 		return true
 	}
-	if hasDangerousWriteArgs(tool, args, workspace, roots) {
+	baseDir := permBaseDir(args, "", workspace)
+	if hasDangerousWriteArgs(tool, args, workspace, roots) || hasDangerousReadArgs(tool, args, baseDir, roots) {
 		return true
 	}
 	if !isShellPermTool(tool) {
 		return false
 	}
-	segs, ok := agent.NonReadOnlySegmentsWithBaseDir(fullCmd, permBaseDir(args, "", workspace), roots)
-	if !ok {
+	segs, ok := agent.NonReadOnlySegmentsWithBaseDir(fullCmd, baseDir, roots)
+	if !ok || agent.CommandTouchesSensitiveRoundPath(fullCmd, baseDir, roots) {
 		return true
 	}
 	for _, seg := range segs {
-		fields, _, pok := agent.ParseSegmentForRuleKey(seg)
-		if !pok || len(fields) == 0 {
+		fields, hasRedir, pok := agent.ParseSegmentForRuleKey(seg)
+		if !pok || len(fields) == 0 || hasRedir {
 			return true
 		}
 		if len(fields) >= 2 && fields[0] == "LARK_CLI_NO_PROXY_WARN=1" && fields[1] == "lark-cli" {
@@ -1197,6 +1213,9 @@ func isDangerousForRoundAllow(tool, fullCmd string, args map[string]any, workspa
 		}
 		// 任意其他前置环境变量赋值可能改变命令执行语义（如 HTTP_PROXY/LD_PRELOAD/FOO=1 rm），一律按高危拒绝免审。
 		if strings.Contains(fields[0], "=") {
+			return true
+		}
+		if agent.HasUnsafeRuleOutputFlag(fields) {
 			return true
 		}
 		cmd := strings.ToLower(fields[0])

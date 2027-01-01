@@ -16,13 +16,21 @@ import (
 )
 
 const (
-	maxSessionChatTasks  = 64
-	maxChatTaskCmdRunes  = 600
-	chatTaskTreeMaxDepth = 4
-	chatTaskTreeMaxNodes = 32
-	chatTaskRecentWindow = 10 * time.Minute
-	sessionTaskScanTTL   = 750 * time.Millisecond
+	maxSessionChatTasks           = 64
+	maxChatTaskCmdRunes           = 600
+	chatTaskTreeMaxDepth          = 4
+	chatTaskTreeMaxNodes          = 32
+	chatTaskRecentWindow          = 10 * time.Minute
+	sessionTaskScanTTL            = 750 * time.Millisecond
+	workerTaskTreeCacheTTL        = time.Second
+	maxWorkerTaskTreeCacheEntries = 128
 )
+
+type cachedWorkerTaskTree struct {
+	version   uint64
+	fetchedAt time.Time
+	nodes     []workerTaskNode
+}
 
 type workerTaskNode struct {
 	Task     store.Task
@@ -289,13 +297,36 @@ func cloneContextBrief(b *rpc.SessionChatContextBrief) *rpc.SessionChatContextBr
 	return &cp
 }
 
+func workerTaskTreeCacheKey(rootCoord string, extraRootTaskIDs []string) string {
+	if len(extraRootTaskIDs) == 0 {
+		return rootCoord
+	}
+	sorted := slices.Clone(extraRootTaskIDs)
+	slices.Sort(sorted)
+	return rootCoord + "\x00" + strings.Join(sorted, ",")
+}
+
 // collectWorkerTaskTree 以受控 BFS 展开派发树（批量 IN 查询命中 tasks_coordinator 索引）：
 // 深度上限 4（Depth 0..3）、节点上限 32、visited 防环、保留运行中与 10 分钟内终态（done/failed/stopped）任务，
 // 支持额外根任务 ID 集合并入 task_origins，确保主机器人 worker 休眠回收后子任务树仍可见。
+// 内部按 taskVersion + 短 TTL 缓存结果，消除流式订阅高频重复 SQLite BFS 查询。
 func (d *Daemon) collectWorkerTaskTree(ctx context.Context, rootCoord string, extraRootTaskIDs []string, now time.Time) []workerTaskNode {
 	if d.store == nil || (rootCoord == "" && len(extraRootTaskIDs) == 0) {
 		return nil
 	}
+	ver := d.taskVersion.Load()
+	cacheKey := workerTaskTreeCacheKey(rootCoord, extraRootTaskIDs)
+	d.workerTreeMu.Lock()
+	if cached, ok := d.workerTreeCache[cacheKey]; ok && cached.version == ver {
+		if delta := now.Sub(cached.fetchedAt); delta >= 0 && delta < workerTaskTreeCacheTTL {
+			out := slices.Clone(cached.nodes)
+			d.workerTreeMu.Unlock()
+			return out
+		}
+	}
+	d.workerTreeMu.Unlock()
+
+	d.workerTreeDBQueries.Add(1)
 	cutoff := now.Add(-chatTaskRecentWindow)
 	visitedTask := map[string]bool{}
 	visitedCoord := map[string]bool{}
@@ -380,7 +411,20 @@ func (d *Daemon) collectWorkerTaskTree(ctx context.Context, rootCoord string, ex
 		frontier = nextFrontier
 	}
 
-	return orderWorkerTreePreOrder(allNodes)
+	ordered := orderWorkerTreePreOrder(allNodes)
+	d.workerTreeMu.Lock()
+	if d.workerTreeCache == nil {
+		d.workerTreeCache = make(map[string]cachedWorkerTaskTree)
+	} else if len(d.workerTreeCache) >= maxWorkerTaskTreeCacheEntries {
+		clear(d.workerTreeCache)
+	}
+	d.workerTreeCache[cacheKey] = cachedWorkerTaskTree{
+		version:   ver,
+		fetchedAt: now,
+		nodes:     slices.Clone(ordered),
+	}
+	d.workerTreeMu.Unlock()
+	return ordered
 }
 
 func orderWorkerTreePreOrder(nodes []workerTaskNode) []workerTaskNode {

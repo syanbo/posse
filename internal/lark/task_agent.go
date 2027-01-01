@@ -753,6 +753,22 @@ func (g *Gateway) handleControlledStart(ctx context.Context, tc TaskClient, bot 
 	}
 
 	unlock = g.lockTaskGUID(bot.ID, ev.TaskGUID)
+	// 解锁窗口期间可能已到达同执行 STOP、被新 START 取代或关闭了任务智能体，提交前必须复查。
+	if latestBot, ok := g.botByID(bot.ID); ok {
+		bot = latestBot
+	}
+	if !bot.Enabled || !bot.TaskAgentEnabled() {
+		unlock()
+		_, _ = g.stopTaskExec(execID, "task agent disabled before start commit")
+		rejectCandidate("Feishu task agent is disabled.")
+		return
+	}
+	if latestCmd, hasLatestCmd, _ := g.getTaskCommand(bot.ID, ev.TaskGUID, ev.ExecutionID); hasLatestCmd && (latestCmd.StopSeen || latestCmd.SupersededBy != "") {
+		unlock()
+		log.Printf("lark task agent %s abort START commit due to concurrent STOP/supersede task=%s exec=%s", bot.Name, task.GUID, ev.ExecutionID)
+		_, _ = g.stopTaskExec(execID, "stopped before start commit")
+		return
+	}
 	expectedCAS := prevGen
 	if !hasPrevRun {
 		expectedCAS = 0
@@ -900,15 +916,42 @@ func (g *Gateway) handleControlledStop(ctx context.Context, tc TaskClient, bot B
 
 	targetExecID := run.CurrentExecID
 	targetGen := run.Generation
+	prevPendingQ := run.PendingQuestionID
+	prevDecided := run.DecidedTerminalState
+	prevStopReq := run.StopRequested
 	if targetExecID != "" {
 		g.invalidateActiveTaskExec(targetExecID)
 	}
+	// 先在锁内提交 StopRequested=true 再调外部 stopTaskExec，防止同步或并发重入的 onTaskExecFinished 读到旧态越权回写。
+	run.StopRequested = true
+	run.PendingQuestionID = ""
+	run.DecidedTerminalState = TaskExecStateName(TaskExecStateStopped)
+	_ = g.saveTaskRunCAS(run, run.Generation)
 	unlock()
+
+	rollbackStopRequested := func() (alreadyConfirmed bool) {
+		unlock = g.lockTaskGUID(bot.ID, ev.TaskGUID)
+		if cur, ok := g.loadCurrentTaskRun(bot.ID, ev.TaskGUID); ok && cur.Generation == targetGen && cur.ExecutionID == ev.ExecutionID {
+			if cur.ConfirmedTerminalState != "" {
+				alreadyConfirmed = true
+			} else {
+				cur.StopRequested = prevStopReq
+				cur.PendingQuestionID = prevPendingQ
+				cur.DecidedTerminalState = prevDecided
+				_ = g.saveTaskRunCAS(cur, cur.Generation)
+			}
+		}
+		unlock()
+		return alreadyConfirmed
+	}
 
 	// 情况 B：先按指定 execID 条件停止本地执行（锁外执行，避免交接门禁或终端关闭阻塞）。
 	if targetExecID != "" {
 		stopRes, serr := g.stopTaskExec(targetExecID, "stopped by Feishu task command")
 		if serr != nil {
+			if rollbackStopRequested() {
+				return
+			}
 			log.Printf("lark task agent %s STOP failed task=%s exec=%s: %v", bot.Name, run.TaskGUID, run.ExecutionID, serr)
 			safeReason := sanitizeTaskFeedbackReason(serr.Error())
 			rctx, rcancel := context.WithTimeout(ctx, 15*time.Second)
@@ -925,6 +968,9 @@ func (g *Gateway) handleControlledStop(ctx context.Context, tc TaskClient, bot B
 			return
 		}
 		if stopRes.Outcome == store.TaskStopAlreadySettled {
+			if rollbackStopRequested() {
+				return
+			}
 			// 在发送取消期间本地执行已自然结束，按受控协议拒绝本次 STOP，让自然终态收敛。
 			rctx, rcancel := context.WithTimeout(ctx, 15*time.Second)
 			_ = tc.ReportTaskCommandResult(rctx, bot.Profile, run.TaskGUID, run.ExecutionID, TaskCommandActionStop, TaskCommandResultRejected, "execution already finished")
@@ -945,6 +991,10 @@ func (g *Gateway) handleControlledStop(ctx context.Context, tc TaskClient, bot B
 	unlock = g.lockTaskGUID(bot.ID, ev.TaskGUID)
 	cur, ok := g.loadCurrentTaskRun(bot.ID, ev.TaskGUID)
 	if !ok || cur.Generation != targetGen || cur.ExecutionID != ev.ExecutionID {
+		unlock()
+		return
+	}
+	if cur.ConfirmedTerminalState != "" {
 		unlock()
 		return
 	}
@@ -1931,6 +1981,7 @@ func (g *Gateway) onTaskExecFinished(discKey, execID, outcome, body string, bind
 
 	// 4. 终态状态回写：受控模式走 ReportTaskExecutionState，传统模式走 PatchTaskAgentStatus(4)。
 	var statusErr error
+	settledUnretryableFail := false
 	if isControlled {
 		if !run.StartAccepted {
 			if err := tc.ReportTaskCommandResult(ctx, bot.Profile, taskGUID, run.ExecutionID, TaskCommandActionStart, TaskCommandResultAccepted, ""); err == nil {
@@ -1938,11 +1989,14 @@ func (g *Gateway) onTaskExecFinished(discKey, execID, outcome, body string, bind
 			}
 		}
 		if writeErr != nil && isSuccess {
-			// 核心结果写入失败：若是业务参数/权限等不可重试错误，锁定 FAILED 并汇报，否则留待补偿重试。
+			// 核心结果写入失败：若是业务参数/权限等不可重试错误，锁定 FAILED 并汇报，汇报成功后收敛为终态避免死循环。
 			if !isRetryableTaskCLIError(writeErr) && run.WriteRetryCount >= 1 {
+				failReason = sanitizeTaskFeedbackReason(writeErr.Error())
 				run.State = store.LarkTaskRunFailed
+				run.LastError = failReason
 				run.DecidedTerminalState = TaskExecStateName(TaskExecStateFailed)
-				statusErr = tc.ReportTaskExecutionState(ctx, bot.Profile, taskGUID, run.ExecutionID, TaskExecStateFailed, sanitizeTaskFeedbackReason(writeErr.Error()))
+				statusErr = tc.ReportTaskExecutionState(ctx, bot.Profile, taskGUID, run.ExecutionID, TaskExecStateFailed, failReason)
+				settledUnretryableFail = true
 			} else {
 				statusErr = writeErr
 			}
@@ -1956,6 +2010,12 @@ func (g *Gateway) onTaskExecFinished(discKey, execID, outcome, body string, bind
 				bot.Name, run.DecidedTerminalState, taskGUID, run.ExecutionID, statusErr)
 		}
 	} else {
+		if writeErr != nil && isSuccess && !isRetryableTaskCLIError(writeErr) && run.WriteRetryCount >= 1 {
+			failReason = sanitizeTaskFeedbackReason(writeErr.Error())
+			run.State = store.LarkTaskRunFailed
+			run.LastError = failReason
+			settledUnretryableFail = true
+		}
 		if err := tc.PatchTaskAgentStatus(ctx, bot.Profile, taskGUID, TaskAgentStatusCompleted, tr("Completed"), TaskWriteContext{}); err != nil {
 			statusErr = err
 			log.Printf("lark task agent patch status=4 task=%s: %v", taskGUID, err)
@@ -1979,8 +2039,11 @@ func (g *Gateway) onTaskExecFinished(discKey, execID, outcome, body string, bind
 	run.PendingQuestionID = ""
 	run.TurnFinished = true
 
-	// 杜绝假完成：只有终态回写与核心正文都成功时才确认终态并标记 ResultApplied=true。
+	// 杜绝假完成：仅当终态回写与核心正文均成功，或不可重试写错误已成功回报 FAILED 终态时，才标记 ResultApplied=true。
 	finalErr := firstNonNilErr(statusErr, writeErr)
+	if settledUnretryableFail {
+		finalErr = statusErr
+	}
 	if finalErr == nil {
 		run.ResultApplied = true
 		if isControlled {

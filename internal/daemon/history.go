@@ -806,6 +806,7 @@ type historyShowParams struct {
 	Context bool `json:"context"`
 	// Chat 为真时同步从原会话文件解析结构化消息块（含思考、工具入参/结果、图片引用），供新版只读对话视图渲染。
 	Chat          bool  `json:"chat,omitempty"`
+	ChatOnly      bool  `json:"chatOnly,omitempty"`
 	ChatLimit     int   `json:"chatLimit,omitempty"`
 	ChatBefore    int64 `json:"chatBefore,omitempty"`
 	ChatUnits     int   `json:"chatUnits,omitempty"`
@@ -816,6 +817,8 @@ type historyShowParams struct {
 type historyShowResult struct {
 	Session      history.Session       `json:"session"`
 	Messages     []history.Message     `json:"messages"`
+	MessageCount int                   `json:"messageCount,omitempty"`
+	Subagents    []history.Message     `json:"subagents,omitempty"`
 	ChatMessages []history.ChatMessage `json:"chatMessages,omitempty"`
 	ChatBefore   int64                 `json:"chatBeforeOffset,omitempty"`
 	ChatEnd      int64                 `json:"chatEndOffset,omitempty"`
@@ -1017,6 +1020,38 @@ func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, err
 			ChatHasMore:  page.HasMore,
 		}, nil
 	}
+	// 桌面端轻量只读对话首屏（chat=true & chatOnly=true & chatBefore=0）：
+	// 优先仅返回结构化尾页 + 总消息数 + 子会话引用，避免整份 SQLite Transcript JSON 载荷膨胀；
+	// 若无结构化聊天页则自动回退到全量 idx.Transcript 保证旧会话兼容。
+	if p.Chat && p.ChatOnly && p.ChatBefore == 0 {
+		if page, chatErr := d.readHistoryChatPage(ctx, idx, s, p.ChatLimit, 0, budget); chatErr == nil && len(page.Messages) > 0 {
+			d.overlayLiveSessionTitle(&s)
+			res := historyShowResult{
+				Session:      s,
+				MessageCount: s.Messages,
+				Subagents:    d.historySubagentMessages(ctx, idx, s),
+				ChatMessages: page.Messages,
+				ChatBefore:   page.BeforeOffset,
+				ChatEnd:      page.EndOffset,
+				ChatHasMore:  page.HasMore,
+			}
+			if p.Context {
+				var value history.Context
+				var ok bool
+				if s.Agent == "antigravity" {
+					value, ok = history.ReadReportedContext(d.cfg.Home, s.Agent, s.ID, s.Path)
+				}
+				if !ok {
+					value, _ = history.ReadContext(s.Agent, s.Path, s.Model)
+				}
+				res.Context = &value
+			}
+			if t := d.sessionRunning(s); t != nil {
+				res.Terminal = t.ID
+			}
+			return res, nil
+		}
+	}
 	msgs, err := idx.Transcript(ctx, s, history.TranscriptOptions{Tail: p.Tail, NoTools: p.Tools != nil && !*p.Tools})
 	if err != nil {
 		return nil, err
@@ -1050,6 +1085,54 @@ func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, err
 		res.Terminal = t.ID
 	}
 	return res, nil
+}
+
+// historySubagentMessages 通过只读 sessions 索引轻量提取直属子会话引用，避免在 chatOnly 首屏加载全量 messages 表。
+func (d *Daemon) historySubagentMessages(ctx context.Context, idx *history.Index, s history.Session) []history.Message {
+	if idx == nil || s.Agent == "" || s.ID == "" {
+		return nil
+	}
+	roots, err := idx.Sessions(ctx, history.ListOptions{
+		Agent:      s.Agent,
+		SessionIDs: []string{s.ID},
+	})
+	if err != nil || len(roots) == 0 {
+		return nil
+	}
+	var matched *history.Session
+	for i := range roots {
+		if roots[i].Path == s.Path && s.Path != "" {
+			matched = &roots[i]
+			break
+		}
+		if matched == nil && roots[i].ID == s.ID {
+			matched = &roots[i]
+		}
+	}
+	if matched == nil || len(matched.Children) == 0 {
+		return nil
+	}
+	out := make([]history.Message, 0, len(matched.Children))
+	for _, child := range matched.Children {
+		if strings.TrimSpace(child.Path) == "" {
+			continue
+		}
+		at := child.CreatedAt
+		if at.IsZero() {
+			at = child.UpdatedAt
+		}
+		out = append(out, history.Message{
+			Role:      "tool",
+			At:        at,
+			Text:      cmp.Or(strings.TrimSpace(child.Title), child.ID),
+			Child:     child.ID,
+			ChildPath: child.Path,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 const (

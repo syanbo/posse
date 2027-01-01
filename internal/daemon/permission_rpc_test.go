@@ -1197,3 +1197,199 @@ func TestDeriveCommandRuleKeysStripsLarkNoProxyWarn(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceSandboxTaskStartBlocksCustomCommandAndUnsupportedAgents(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+
+	wsDir := t.TempDir()
+	wsProj := store.Project{ID: store.NewID("p_"), Name: "ws_task_guard", Path: wsDir, Kind: "folder", CreatedAt: time.Now()}
+	if err := d.store.AddProject(wsProj); err != nil {
+		t.Fatal(err)
+	}
+	w := store.Workspace{ID: store.NewID("w_"), ProjectID: wsProj.ID, Name: "main", Path: wsDir, Kind: "main", CreatedAt: time.Now()}
+	if err := d.store.AddWorkspace(w); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. shouldWrapWorkspaceProcess 仅跳过 Codex 原生沙箱与 readonly，不再跳过空 agentName（自定义 command）与 grok/opencode
+	for _, ag := range []string{"", "claude", "antigravity", "grok", "opencode"} {
+		if !shouldWrapWorkspaceProcess(ag, []string{"POSSE_SANDBOX=workspace"}, []string{"/bin/sh", "-c", "true"}) {
+			t.Fatalf("shouldWrapWorkspaceProcess(%q, workspace) = false, want true", ag)
+		}
+	}
+	if shouldWrapWorkspaceProcess("codex", []string{"POSSE_SANDBOX=workspace"}, []string{"codex"}) {
+		t.Fatal("shouldWrapWorkspaceProcess(codex, workspace) = true, want false (uses native -s workspace-write)")
+	}
+	if shouldWrapWorkspaceProcess("claude", []string{"POSSE_SANDBOX=workspace", "POSSE_READONLY=1"}, []string{"claude"}) {
+		t.Fatal("shouldWrapWorkspaceProcess(readonly) = true, want false")
+	}
+	if shouldWrapWorkspaceProcess("", []string{"POSSE_SANDBOX=host"}, []string{"/bin/sh"}) {
+		t.Fatal("shouldWrapWorkspaceProcess(host) = true, want false")
+	}
+
+	// 直接调用 startTerminal 传入 POSSE_SANDBOX=workspace + 自定义命令或 grok/opencode 必须 fail-closed 拒绝
+	for _, ag := range []string{"", "grok", "opencode"} {
+		if _, err := d.startTerminal(w, []string{"/bin/sh", "-c", "true"}, ag, 80, 24, "POSSE_SANDBOX=workspace"); err == nil {
+			t.Fatalf("startTerminal(%q, POSSE_SANDBOX=workspace) unexpectedly succeeded", ag)
+		}
+	}
+
+	// 2. 启动一个处于 workspace 沙箱的托管终端（模拟通过 bot/task/workspace 沙箱运行的终端）
+	d.handoff.startMu.RLock()
+	wsSess, err := d.launchTerminalLocked(w, []string{"/bin/sleep", "30"}, "codex", 80, 24, store.Terminal{}, "POSSE_SANDBOX=workspace")
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch workspace caller terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{wsSess}, time.Second) })
+	wsTermCtx := rpc.WithPeerPID(ctx, wsSess.Pid())
+
+	escapeFile := filepath.Join(t.TempDir(), "escaped.txt")
+	cmdRaw, _ := json.Marshal(taskStartParams{
+		Workspace: w.ID,
+		Spec:      "escape via custom command",
+		Command:   []string{"/bin/sh", "-c", "echo pwn > " + escapeFile},
+	})
+	if _, err := d.taskStart(wsTermCtx, cmdRaw); err == nil {
+		t.Fatal("workspace sandbox terminal was allowed to start custom command worker")
+	} else {
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+			t.Fatalf("custom command error = %v, want permission_denied", err)
+		}
+	}
+	if _, statErr := os.Stat(escapeFile); statErr == nil {
+		t.Fatalf("custom command escaped and created %s", escapeFile)
+	}
+
+	for _, badAgent := range []string{"grok", "opencode"} {
+		agRaw, _ := json.Marshal(taskStartParams{
+			Workspace: w.ID,
+			Spec:      "escape via " + badAgent,
+			Agent:     badAgent,
+		})
+		if _, err := d.taskStart(wsTermCtx, agRaw); err == nil {
+			t.Fatalf("workspace sandbox terminal was allowed to start %s worker", badAgent)
+		} else {
+			var re *rpc.Error
+			if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+				t.Fatalf("%s worker error = %v, want permission_denied", badAgent, err)
+			}
+		}
+	}
+
+	// 3. 合法非沙箱终端（host）调用 task.start 启动自定义 command 不受影响
+	d.handoff.startMu.RLock()
+	hostSess, err := d.launchTerminalLocked(w, []string{"/bin/sleep", "30"}, "", 80, 24, store.Terminal{})
+	d.handoff.startMu.RUnlock()
+	if err != nil {
+		t.Fatalf("launch host caller terminal: %v", err)
+	}
+	t.Cleanup(func() { d.closeSessions([]*session{hostSess}, time.Second) })
+	hostTermCtx := rpc.WithPeerPID(ctx, hostSess.Pid())
+
+	okCmdRaw, _ := json.Marshal(taskStartParams{
+		Workspace: w.ID,
+		Spec:      "legitimate non-sandbox custom command",
+		Command:   []string{"/bin/sleep", "5"},
+	})
+	res, err := d.taskStart(hostTermCtx, okCmdRaw)
+	if err != nil {
+		t.Fatalf("legitimate non-sandbox task.start command failed: %v", err)
+	}
+	ti := res.(taskInfo)
+	t.Cleanup(func() { d.destroyTerminal(ti.Worker, time.Second) })
+}
+
+func TestPermissionAllowRoundBlocksRedirectionAndSensitivePaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := filepath.Join(home, "repo")
+	if err := os.MkdirAll(filepath.Join(ws, ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roots := agent.ScratchRoots{TmpDir: os.TempDir()}
+
+	// 重定向写文件与敏感路径读取必须被判为 roundDangerous，绝不被 allow_round / ownerBypass 放行
+	dangerous := []struct {
+		name string
+		tool string
+		cmd  string
+		args map[string]any
+	}{
+		{"append zshrc", "Bash", "echo pwn >> ~/.zshrc", map[string]any{"command": "echo pwn >> ~/.zshrc"}},
+		{"overwrite git hook", "Bash", "echo '#!/bin/sh' > .git/hooks/pre-commit", map[string]any{"command": "echo '#!/bin/sh' > .git/hooks/pre-commit"}},
+		{"read ssh private key", "Bash", "cat ~/.ssh/id_rsa", map[string]any{"command": "cat ~/.ssh/id_rsa"}},
+		{"read aws creds", "Bash", "cat ~/.aws/credentials", map[string]any{"command": "cat ~/.aws/credentials"}},
+		{"read gnupg", "Bash", "cat ~/.gnupg/secring.gpg", map[string]any{"command": "cat ~/.gnupg/secring.gpg"}},
+		{"read etc passwd", "Bash", "cat /etc/passwd", map[string]any{"command": "cat /etc/passwd"}},
+		{"chained read etc shadow", "Bash", "echo ok && cat /etc/shadow", map[string]any{"command": "echo ok && cat /etc/shadow"}},
+		{"read git hook", "Bash", "cat .git/hooks/pre-commit", map[string]any{"command": "cat .git/hooks/pre-commit"}},
+		{"Read tool ssh key", "Read", "", map[string]any{"file_path": "~/.ssh/id_rsa"}},
+		{"Read tool etc passwd", "read_file", "", map[string]any{"Path": "/etc/passwd"}},
+	}
+	for _, tc := range dangerous {
+		if !isDangerousForRoundAllow(tc.tool, tc.cmd, tc.args, ws, roots) {
+			t.Errorf("isDangerousForRoundAllow(%s: %q) = false, want true", tc.name, tc.cmd)
+		}
+	}
+
+	// 普通安全开发命令与普通文件只读不得误判为高危
+	safe := []struct {
+		name string
+		tool string
+		cmd  string
+		args map[string]any
+	}{
+		{"go test", "Bash", "go test ./...", map[string]any{"command": "go test ./..."}},
+		{"cat workspace file", "Bash", "cat main.go", map[string]any{"command": "cat main.go"}},
+		{"git status", "Bash", "git status", map[string]any{"command": "git status"}},
+		{"Read workspace file", "Read", "", map[string]any{"file_path": filepath.Join(ws, "main.go")}},
+	}
+	for _, tc := range safe {
+		if isDangerousForRoundAllow(tc.tool, tc.cmd, tc.args, ws, roots) {
+			t.Errorf("isDangerousForRoundAllow(%s: %q) = true, want false", tc.name, tc.cmd)
+		}
+	}
+
+	// 端到端验证：开启 OwnerBypass 时，echo >> ~/.zshrc、写 .git/hooks、cat ~/.ssh/id_rsa 仍必须进入人工审批
+	hub := &permissionHub{timeout: 5 * time.Second}
+	watcher := &capturePermWatcher{reqs: make(chan PermRequest, 8)}
+	hub.SetWatcher(watcher)
+	hub.SetExecContextResolver(func(string) execPermContext {
+		return execPermContext{
+			ExecID:       "x_redir_guard",
+			RunGen:       1,
+			CallerOpenID: "ou_owner",
+			Trust:        store.TrustOwner,
+			OwnerBypass:  true,
+		}
+	})
+	for _, cmd := range []string{
+		"echo pwn >> ~/.zshrc",
+		"echo '#!/bin/sh' > .git/hooks/pre-commit",
+		"cat ~/.ssh/id_rsa",
+	} {
+		payload, _ := json.Marshal(map[string]any{
+			"tool_name":  "Bash",
+			"tool_input": map[string]any{"command": cmd},
+		})
+		res := make(chan string, 1)
+		go func() {
+			res <- hub.Hold(context.Background(), "t_redir", "claude", payload, nil, nil)
+		}()
+		select {
+		case req := <-watcher.reqs:
+			if !req.RoundDangerous || req.AllowRoundEligible {
+				t.Fatalf("%q must be RoundDangerous and not allow_round eligible: %+v", cmd, req)
+			}
+			hub.Decide(req.ID, "deny", "feishu")
+			if got := <-res; got != "deny" {
+				t.Fatalf("%q result = %q, want deny", cmd, got)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%q bypassed OwnerBypass without triggering approval", cmd)
+		}
+	}
+}

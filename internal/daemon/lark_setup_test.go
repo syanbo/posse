@@ -560,6 +560,13 @@ func TestLarkSetupRPCsAndAuthStreamAndSecurityGates(t *testing.T) {
 	if _, err := d.larkBotDelete(termCtx, delRestrictedBotRaw); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
 		t.Fatalf("managed terminal bots.delete on restricted bot = %v, want permission_denied", err)
 	}
+	saveChatRaw, _ := json.Marshal(map[string]any{"botId": "lbot_restricted", "chat": lark.ChatOverride{ChatID: "oc_plain"}})
+	if _, err := d.larkBotChatSave(termCtx, saveChatRaw); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("managed terminal chat.save = %v, want permission_denied", err)
+	}
+	if _, err := d.larkBotToggle(termCtx, []byte(`{"id":"lbot_restricted","enabled":false}`)); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("managed terminal bots.toggle = %v, want permission_denied", err)
+	}
 
 	// 5. 确认新 Setup、testCard 与 Phase 3 Style RPC 均拒绝托管终端且不在移动端远程白名单中
 	if _, err := d.larkStyleInitSkeleton(termCtx, []byte(`{}`)); !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {

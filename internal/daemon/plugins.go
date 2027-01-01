@@ -1039,35 +1039,10 @@ func (d *Daemon) pluginDeviceAction(ctx context.Context, raw json.RawMessage) (a
 	default:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "unsupported device action %q", p.Method)
 	}
-	// 托管终端在人工接管期间不得借 plugin.deviceAction 绕过 Hold 执行写类设备操作。
-	if p.Method != "device.discover" && d.deskRejectTerminalPeer(ctx, "plugin.deviceAction") != nil {
-		_, heldDevices := d.registerActivePluginCLIAndSnapshotHolds(p.PluginID, "", "", nil)
-		if len(heldDevices) > 0 {
-			var target struct {
-				DeviceID string `json:"deviceId"`
-				UDID     string `json:"udid"`
-				Serial   string `json:"serial"`
-				Addr     string `json:"addr"`
-			}
-			_ = json.Unmarshal(p.Payload, &target)
-			devID := strings.TrimSpace(target.DeviceID)
-			if devID == "" {
-				devID = strings.TrimSpace(target.UDID)
-			}
-			if devID == "" {
-				devID = strings.TrimSpace(target.Serial)
-			}
-			if devID == "" {
-				devID = strings.TrimSpace(target.Addr)
-			}
-			if devID == "" {
-				return nil, pluginManualControlRPCError()
-			}
-			for _, h := range heldDevices {
-				if samePluginDeviceID(p.PluginID, h, devID) {
-					return nil, pluginManualControlRPCError()
-				}
-			}
+	// 托管终端禁止通过 plugin.deviceAction 执行写类/管理类设备操作，统一走受 Hold 管控的 plugin.cliExec。
+	if p.Method != "device.discover" {
+		if err := d.deskRejectTerminalPeer(ctx, "plugin.deviceAction"); err != nil {
+			return nil, err
 		}
 	}
 	var res json.RawMessage

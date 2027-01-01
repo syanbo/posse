@@ -57,9 +57,19 @@ type sessionChatQueue struct {
 	inFlight       int
 	inFlightPaths  []string
 	awaitBusyAfter time.Time
+	graceTimer     *time.Timer
+	graceTimerFor  time.Time
 	gen            uint64
 	seq            uint64
 	changeCh       chan struct{}
+}
+
+func (q *sessionChatQueue) stopGraceTimerLocked() {
+	if q.graceTimer != nil {
+		q.graceTimer.Stop()
+		q.graceTimer = nil
+	}
+	q.graceTimerFor = time.Time{}
 }
 
 func collectItemAttachmentPaths(item rpc.SessionChatQueueItem) []string {
@@ -302,6 +312,7 @@ func (q *sessionChatQueue) clearAndCleanup() {
 	q.pauseReason = ""
 	q.pauseError = ""
 	q.awaitBusyAfter = time.Time{}
+	q.stopGraceTimerLocked()
 	q.gen++
 	q.notifyLocked()
 	q.mu.Unlock()
@@ -326,6 +337,7 @@ func (q *sessionChatQueue) closeAndCleanup() {
 	q.pauseReason = ""
 	q.pauseError = ""
 	q.awaitBusyAfter = time.Time{}
+	q.stopGraceTimerLocked()
 	q.gen++
 	if hadData {
 		q.notifyLocked()
@@ -356,6 +368,7 @@ func (q *sessionChatQueue) clearIfSessionChanged(newSID string) {
 	q.pauseReason = ""
 	q.pauseError = ""
 	q.awaitBusyAfter = time.Time{}
+	q.stopGraceTimerLocked()
 	q.gen++
 	q.notifyLocked()
 	q.mu.Unlock()
@@ -417,6 +430,8 @@ func (q *sessionChatQueue) takeForTransfer() *chatQueueTransfer {
 	q.paused = false
 	q.pauseReason = ""
 	q.pauseError = ""
+	q.awaitBusyAfter = time.Time{}
+	q.stopGraceTimerLocked()
 	q.gen++
 	q.notifyLocked()
 	return out
@@ -549,19 +564,51 @@ func touchOwnedMobileQueueUploadDirs(home string, atts []rpc.SessionChatQueueAtt
 	}
 }
 
-func (q *sessionChatQueue) autoDequeueCandidate(lastBusy, now time.Time) (gen uint64, ok bool) {
+func (q *sessionChatQueue) autoDequeueCandidate(lastBusy, now time.Time) (gen uint64, retryAfter time.Duration, ok bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed || q.paused || q.inFlight > 0 || len(q.items) == 0 {
-		return 0, false
+		return 0, 0, false
 	}
 	if !q.awaitBusyAfter.IsZero() {
-		if !lastBusy.After(q.awaitBusyAfter) && now.Sub(q.awaitBusyAfter) < chatQueueAwaitBusyGrace {
-			return 0, false
+		if !lastBusy.After(q.awaitBusyAfter) {
+			if rem := chatQueueAwaitBusyGrace - now.Sub(q.awaitBusyAfter); rem > 0 {
+				return q.gen, rem, false
+			}
 		}
 		q.awaitBusyAfter = time.Time{}
+		q.stopGraceTimerLocked()
 	}
-	return q.gen, true
+	return q.gen, 0, true
+}
+
+// armGraceRecheck 在 awaitBusyAfter 宽限期内预约单次到期唤醒，防止未观察到 StatusWorking 转换时队列永久停摆。
+func (q *sessionChatQueue) armGraceRecheck(delay time.Duration, fn func()) {
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	q.mu.Lock()
+	if q.closed || q.paused || len(q.items) == 0 || q.awaitBusyAfter.IsZero() {
+		q.mu.Unlock()
+		return
+	}
+	target := q.awaitBusyAfter
+	if q.graceTimer != nil && q.graceTimerFor.Equal(target) {
+		q.mu.Unlock()
+		return
+	}
+	q.stopGraceTimerLocked()
+	q.graceTimerFor = target
+	q.graceTimer = time.AfterFunc(delay, func() {
+		q.mu.Lock()
+		if q.graceTimerFor.Equal(target) {
+			q.graceTimer = nil
+			q.graceTimerFor = time.Time{}
+		}
+		q.mu.Unlock()
+		fn()
+	})
+	q.mu.Unlock()
 }
 
 // isSafeOwnedPasteTemp 严格核对本机临时目录下的普通 posse-paste-*.png 文件，拒绝符号链接、目录与外部用户文件。
@@ -705,8 +752,13 @@ func (d *Daemon) maybeScheduleChatQueueDequeue(s *session) {
 	if !d.canAutoDequeueNow(s) {
 		return
 	}
-	gen, ok := s.chatQueue.autoDequeueCandidate(s.lastBusy(), time.Now())
+	gen, retryAfter, ok := s.chatQueue.autoDequeueCandidate(s.lastBusy(), time.Now())
 	if !ok {
+		if retryAfter > 0 {
+			s.chatQueue.armGraceRecheck(retryAfter+5*time.Millisecond, func() {
+				d.maybeScheduleChatQueueDequeue(s)
+			})
+		}
 		return
 	}
 	delay := chatQueueDequeueSettle
@@ -736,11 +788,17 @@ func (d *Daemon) tryAutoDequeue(s *session, expectedGen uint64) {
 		return
 	}
 	if !s.chatQueue.awaitBusyAfter.IsZero() {
-		if !lastBusy.After(s.chatQueue.awaitBusyAfter) && now.Sub(s.chatQueue.awaitBusyAfter) < chatQueueAwaitBusyGrace {
-			s.chatQueue.mu.Unlock()
-			return
+		if !lastBusy.After(s.chatQueue.awaitBusyAfter) {
+			if rem := chatQueueAwaitBusyGrace - now.Sub(s.chatQueue.awaitBusyAfter); rem > 0 {
+				s.chatQueue.mu.Unlock()
+				s.chatQueue.armGraceRecheck(rem+5*time.Millisecond, func() {
+					d.maybeScheduleChatQueueDequeue(s)
+				})
+				return
+			}
 		}
 		s.chatQueue.awaitBusyAfter = time.Time{}
+		s.chatQueue.stopGraceTimerLocked()
 	}
 	if curSID != "" && s.chatQueue.sessionID != "" && s.chatQueue.sessionID != curSID {
 		staleDelete = collectOwnedTempPaths(s.chatQueue.items)
@@ -781,7 +839,7 @@ func (d *Daemon) tryAutoDequeue(s *session, expectedGen uint64) {
 		}
 	}()
 
-	err := d.deliverChatQueueItem(ctx, s, item, false, expectedSID)
+	submittedAt, err := d.deliverChatQueueItem(ctx, s, item, false, expectedSID)
 	close(stopWatch)
 
 	if err != nil {
@@ -811,16 +869,18 @@ func (d *Daemon) tryAutoDequeue(s *session, expectedGen uint64) {
 		return
 	}
 
-	s.chatQueue.finishInFlight(time.Now())
+	s.chatQueue.finishInFlight(submittedAt)
+	d.maybeScheduleChatQueueDequeue(s)
 }
 
-// deliverChatQueueItem 执行排队消息的真实 PTY 注入（复用 stopForChatSend + EncodeChatMessage 清洗路径）。
-func (d *Daemon) deliverChatQueueItem(ctx context.Context, s *session, item rpc.SessionChatQueueItem, stopFirst bool, expectedSID string) error {
+// deliverChatQueueItem 执行排队消息的真实 PTY 注入（复用 stopForChatSend + EncodeChatMessage 清洗路径），
+// 在写 PTY 前记录派发时间戳，避免 PTY 写入与磁盘 touch 期间提前到达的 StatusWorking 落到 awaitBusyAfter 之前。
+func (d *Daemon) deliverChatQueueItem(ctx context.Context, s *session, item rpc.SessionChatQueueItem, stopFirst bool, expectedSID string) (time.Time, error) {
 	if s == nil || !s.Running() {
-		return rpc.Errorf(rpc.CodeConflict, "terminal is not running")
+		return time.Time{}, rpc.Errorf(rpc.CodeConflict, "terminal is not running")
 	}
 	if d.liveTerminalAgent(s) == "" {
-		return rpc.Errorf(rpc.CodeConflict, "terminal has no active agent")
+		return time.Time{}, rpc.Errorf(rpc.CodeConflict, "terminal has no active agent")
 	}
 	checkSession := func() error {
 		if d.liveTerminalAgent(s) == "" {
@@ -845,21 +905,22 @@ func (d *Daemon) deliverChatQueueItem(ctx context.Context, s *session, item rpc.
 			return nil
 		}
 		if err := d.stopForChatSend(ctx, s, stopCheck); err != nil {
-			return err
+			return time.Time{}, err
 		}
 	}
 	if err := checkSession(); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	text := queueItemPayload(item, s.BracketedPaste())
 	if text == "" {
-		return rpc.Errorf(rpc.CodeBadRequest, "queued message is empty")
+		return time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "queued message is empty")
 	}
+	submittedAt := time.Now()
 	if err := d.deliverChatPayload(ctx, s, text, nil, true, checkSession); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	touchOwnedMobileQueueUploadDirs(d.cfg.Home, item.Attachments, mobileChatQueueNow())
-	return nil
+	return submittedAt, nil
 }
 
 func (d *Daemon) sessionChatQueueEnqueue(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -927,8 +988,14 @@ func (d *Daemon) sessionChatQueueEnqueue(ctx context.Context, raw json.RawMessag
 		}
 	}
 	rawText := p.RawText
-	if strings.TrimSpace(rawText) == "" && len(atts) == 0 && len(cites) == 0 {
-		rawText = p.Text
+	if strings.TrimSpace(rawText) == "" && strings.TrimSpace(p.Text) != "" {
+		// 仅当 Text 不是桌面端对纯附件/纯引用预先生成的路径串时回退保留，避免带附件入队静默丢弃用户文字。
+		trimmedText := strings.TrimSpace(p.Text)
+		if (len(atts) == 0 && len(cites) == 0) ||
+			(trimmedText != buildChatQueuePayload("", cites, atts, true) &&
+				trimmedText != buildChatQueuePayload("", cites, atts, false)) {
+			rawText = p.Text
+		}
 	}
 	caption := strings.TrimSpace(p.Caption)
 	if caption == "" {
@@ -1217,7 +1284,7 @@ func (d *Daemon) sessionChatQueueSendNow(ctx context.Context, raw json.RawMessag
 
 	st := s.Agent().Status
 	stopFirst := st == agent.StatusWorking || st == agent.StatusWaiting
-	err := d.deliverChatQueueItem(ctx, s, item, stopFirst, expectedSID)
+	submittedAt, err := d.deliverChatQueueItem(ctx, s, item, stopFirst, expectedSID)
 	if err != nil {
 		stillAlive := d.liveSession(s.ID) == s && s.Running() && d.liveTerminalAgent(s) != ""
 		liveSID := d.terminalQueueSessionID(s)
@@ -1245,7 +1312,8 @@ func (d *Daemon) sessionChatQueueSendNow(ctx context.Context, raw json.RawMessag
 		return nil, err
 	}
 
-	s.chatQueue.finishInFlight(time.Now())
+	s.chatQueue.finishInFlight(submittedAt)
+	d.maybeScheduleChatQueueDequeue(s)
 	return rpc.SessionChatQueueResult{
 		Terminal: s.ID,
 		ItemID:   item.ID,
@@ -1294,6 +1362,7 @@ func (d *Daemon) sessionChatQueueResume(ctx context.Context, raw json.RawMessage
 	s.chatQueue.pauseReason = ""
 	s.chatQueue.pauseError = ""
 	s.chatQueue.awaitBusyAfter = time.Time{}
+	s.chatQueue.stopGraceTimerLocked()
 	s.chatQueue.gen++
 	if changed {
 		s.chatQueue.notifyLocked()
