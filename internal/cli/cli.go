@@ -476,8 +476,13 @@ func (e *env) fail(err error) int {
 		return ec.code
 	}
 	var re *rpc.Error
+	isRPC := errors.As(err, &re)
+	exitCode := 1
+	if isRPC && re.Code == rpc.CodeTimeout {
+		exitCode = 3
+	}
 	if e.json {
-		if !errors.As(err, &re) {
+		if !isRPC {
 			re = &rpc.Error{Code: "error", Message: err.Error()}
 		}
 		errObj := map[string]any{
@@ -502,17 +507,14 @@ func (e *env) fail(err error) int {
 		}
 		b, _ := json.Marshal(payload)
 		fmt.Fprintln(e.out, string(b))
-		return 1
+		return exitCode
 	}
-	if errors.As(err, &re) && re.Code != "" {
+	if isRPC && re.Code != "" {
 		fmt.Fprintf(e.errOut, "posse: [%s] %s\n", re.Code, re.Message)
 	} else {
 		fmt.Fprintln(e.errOut, "posse:", err)
 	}
-	if errors.As(err, &re) && re.Code == rpc.CodeTimeout {
-		return 3
-	}
-	return 1
+	return exitCode
 }
 
 // call 发起 RPC，必要时先拉起常驻进程；指定 --host 时经本机 daemon 的 host.call 代理到远端；Ctrl-C 会中断等待中的请求。

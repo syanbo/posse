@@ -60,10 +60,21 @@ func TestPhaseCDiscussionWaitAndBotChatSend(t *testing.T) {
 		t.Fatalf("expected retry on CodeRestarting, calls=%d", waitCalls.Load())
 	}
 
-	// 2. discussion wait 超时在人类输出模式下以退出码 3 退出
+	// 2. discussion wait 超时在人类输出模式与 --json 模式下均以退出码 3 退出
 	code, _, _ = runCLI(t, home, "discussion", "wait", "d_timeout", "--timeout", "1s")
 	if code != 3 {
 		t.Fatalf("expected timeout exit code 3, got %d", code)
+	}
+	code, out, _ = runCLI(t, home, "discussion", "wait", "d_timeout", "--timeout", "1s", "--json")
+	if code != 3 {
+		t.Fatalf("expected --json timeout exit code 3, got %d (out=%s)", code, out)
+	}
+	var timeoutEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &timeoutEnv); err != nil || timeoutEnv["ok"] != false {
+		t.Fatalf("unexpected --json timeout envelope: %s", out)
+	}
+	if errObj, _ := timeoutEnv["error"].(map[string]any); errObj["code"] != rpc.CodeTimeout {
+		t.Fatalf("unexpected --json timeout error object: %#v", errObj)
 	}
 
 	// 3. bot chat send --wait 串联 bot.chat.open -> discussion.post -> discussion.wait
