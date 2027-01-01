@@ -40,6 +40,7 @@
 | [023](./023-mygo-long-lived-window-memory-retention.md) | MyGo 编辑器历史副本、样式表、富文本节点与终端缓存长驻内存滞留 | P1 | 2026-12-29 | `third_party/mygo` | `posse_buffer_mem_test.go`, `posse_mem_reclaim_test.go`, `posse_mem_test.go` |
 | [024](./024-mobile-posselink-wake-completer-hang-and-resuming-lockout.md) | 移动端 PosseLink.wake 旧连接断开、替换或关闭时永久挂起与 resuming 锁死 | P1 | 2026-12-30 | `mobile/lib/protocol` | `link_wake_test.dart` |
 | [025](./025-idle-statusbar-memory-poll-metal-trim-oscillation.md) | 空闲态状态栏内存轮询触发 Metal trim 自激重绘导致 78MB 显存震荡 | P1 | 2026-12-25 | `internal/app` | `memory_test.go` |
+| [026](./026-managed-terminal-boundary-seatbelt-poison-and-tcc-simctl-hang.md) | 托管终端边界漏网、Seatbelt 自检毒化、iOS 截屏 TCC 挂死与分页载荷退化 | P0 | 2027-01-01 | `internal/{agent,sandbox,daemon,app}`, `plugins/ios`, `mobile/` | `readonly_test.go`, `sandbox_darwin_test.go`, `plugins_test.go`, `iossim_test.go`, `history_paging_test.dart` |
 
 ## 新篇模板
 
