@@ -260,7 +260,8 @@ func TestValidateGuideSnippetRejectsStaleCommands(t *testing.T) {
 		"posse web nonexistent",
 		"posse discussion list | nonexistent",
 		"posse agent guide nonexistent-topic",
-		"posse --host mac1 bot list",
+		"posse --host mac1 bot add --name x",
+		"posse --host mac1 config set permissions ask",
 	}
 	for _, s := range stale {
 		if matched, err := validateGuideSnippet(s, posseGuides); err == nil {

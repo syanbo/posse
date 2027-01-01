@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"posse/internal/tslink"
 	"rsc.io/qr"
 )
 
@@ -219,9 +220,47 @@ func cmdMobileTailscale(e *env, args []string) error {
 				fmt.Fprintf(e.errOut, "note: remote logout failed: %s\n", out.LogoutError)
 			}
 		})
+	case "peers":
+		return cmdMobileTailscalePeers(e, args[1:])
 	default:
 		return need(nil, 1, "mobile tailscale")
 	}
+}
+
+func cmdMobileTailscalePeers(e *env, args []string) error {
+	fs := flag.NewFlagSet("mobile tailscale peers", flag.ContinueOnError)
+	sameUser := fs.Bool("same-user", false, "only show peers owned by the same Tailscale user")
+	rest, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("usage: posse mobile tailscale peers [--same-user]")
+	}
+	var out struct {
+		Peers []tslink.PeerInfo `json:"peers"`
+	}
+	return e.do("tailscale.peers", map[string]any{"sameUserOnly": *sameUser}, &out, func() {
+		if len(out.Peers) == 0 {
+			fmt.Fprintln(e.out, "no tailscale peers")
+			return
+		}
+		tw := e.table()
+		fmt.Fprintln(tw, "HOST\tIP\tOS\tONLINE\tSAME-USER\tROUTE")
+		for _, p := range out.Peers {
+			route := string(p.Route.Kind)
+			switch {
+			case p.Route.Addr != "":
+				route += " (" + p.Route.Addr + ")"
+			case p.Route.PeerRelay != "":
+				route += " (" + p.Route.PeerRelay + ")"
+			case p.Route.Relay != "":
+				route += " (" + p.Route.Relay + ")"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%v\t%v\t%s\n", dash(p.HostName), dash(p.IP), dash(p.OS), p.Online, p.SameUser, dash(route))
+		}
+		_ = tw.Flush()
+	})
 }
 
 // printQR 用半格字符画二维码，两行模块合成一行字符；显式指定黑底白块，浅色主题的终端里也扫得出。

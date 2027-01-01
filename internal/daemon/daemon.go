@@ -1546,6 +1546,8 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 		return d.daemonHandoff(ctx, raw, stop)
 	})
 	srv.Handle("awake.set", d.awakeSet)
+	srv.Handle("config.get", d.configGet)
+	srv.Handle("config.set", d.configSet)
 	srv.Handle("usage.get", d.usageGet)
 	srv.Handle("usage.set", d.usageSet)
 	srv.Handle("usage.refresh", d.usageRefresh)

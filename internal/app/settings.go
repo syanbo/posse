@@ -286,13 +286,39 @@ func (a *app) terminalInteractionGrouped() {
 	})
 }
 
-// --- 6. Agent（各家开关 + 权限模式 + 会话历史回溯 + 套餐用量）
+// --- 6. Agent（各家开关 + 默认会话视图 + 权限模式 + 会话历史回溯 + 套餐用量）
 
 func (a *app) settingsAgentPage() {
 	a.agentSettings()
+	a.defaultSessionViewSettings()
 	a.permissionSettings()
 	a.historyRecallSettings()
 	a.planSettings()
+}
+
+func (a *app) defaultSessionViewSettings() {
+	owner := a.windowOwner()
+	m := L()
+	defaultViewSel := 0
+	if owner.state.DefaultSessionView == sessionViewChat {
+		defaultViewSel = 1
+	}
+	settingsSection(m.SettingsDefaultSessionViewLabel(), "", nil, func() {
+		settingsFormRow(m.SettingsDefaultSessionViewLabel(), m.SettingsDefaultSessionViewNote(), func() {
+			segmented(&defaultViewSel, m.SettingsDefaultSessionViewLabel(), m.CardViewTabTerminal(), m.CardViewTabChat()).
+				Key("default-session-view").OnChange(func() {
+				next := sessionViewTerminal
+				if defaultViewSel == 1 {
+					next = sessionViewChat
+				}
+				if owner.state.DefaultSessionView != next {
+					owner.state.DefaultSessionView = next
+					owner.saveState()
+					owner.markCardModeDirty()
+				}
+			})
+		})
+	})
 }
 
 // --- 7. 通知与防休眠（通知 + 防休眠 + 隐私屏保，三张分组卡片直接平铺）
@@ -1032,25 +1058,6 @@ func (a *app) windowLayoutSettings() {
 					owner.setPaneDensity(paneDensityCompact)
 				}
 				owner.markDirty()
-			})
-		})
-		settingsDivider()
-		defaultViewSel := 0
-		if owner.state.DefaultSessionView == sessionViewChat {
-			defaultViewSel = 1
-		}
-		settingsFormRow(m.SettingsDefaultSessionViewLabel(), m.SettingsDefaultSessionViewNote(), func() {
-			segmented(&defaultViewSel, m.SettingsDefaultSessionViewLabel(), m.CardViewTabTerminal(), m.CardViewTabChat()).
-				Key("default-session-view").OnChange(func() {
-				next := sessionViewTerminal
-				if defaultViewSel == 1 {
-					next = sessionViewChat
-				}
-				if owner.state.DefaultSessionView != next {
-					owner.state.DefaultSessionView = next
-					owner.saveState()
-					owner.markCardModeDirty()
-				}
 			})
 		})
 		settingsDivider()

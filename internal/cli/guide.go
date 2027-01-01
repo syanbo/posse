@@ -15,15 +15,20 @@ All commands accept --json and -h/--help.
 
 Discover domain guides on demand:
   posse agent guide tasks          Coordinate worker agents with posse task
-  posse agent guide discussions    Discussions, waiting, and bot 1:1 chats
+  posse agent guide discussions    Discussions, queues, waiting, and bot 1:1 chats
   posse agent guide bots           Global bots, memory, soul, discovery, and generation
   posse agent guide terminals      Terminal lifecycle, snapshots, and cheatsheets
+  posse agent guide sessions       Active session chat pages, context usage, queues, and permission detach
+  posse agent guide snippets       Saved prompt snippets
+  posse agent guide config         Global agent/UI settings, plan usage switches, and color themes
   posse agent guide history        Search past sessions and read bounded turns around a hit
   posse agent guide permissions    Inspect pending permission holds (human-only approval)
   posse agent guide schedules      Recurring scheduled background tasks
-  posse agent guide lark           Feishu/Lark gateway status, chats, and drafts
+  posse agent guide lark           Feishu/Lark gateway status, chats, drafts, and Task Agents
+  posse agent guide plugins        Plugins, device providers, and custom scripts
+  posse agent guide mobile         Phone pairing, Tailscale, relay, direct QUIC, profile, and remote desktop
   posse agent guide remote         SSH/Direct hosts, Wake-on-LAN, and --host routing
-  posse agent guide web            Drive embedded browser tabs and select window views
+  posse agent guide web            Drive embedded browser tabs and select window/settings views
   posse agent guide events         Stream real-time daemon events as NDJSON
   posse agent guide assets         Inspect local skills, MCP configs, memory, and instructions
 `,
@@ -48,6 +53,9 @@ Discussions:
   posse discussion post <d> [--to MEMBER] <text>
   posse discussion wait <d> [--exec X]... [--root X] [--after-seq N] [--until reply|question|permission|settled] [--timeout 10m]
   posse discussion interrupt <execution> [--prev X]
+  posse discussion permission <permId> (--allow | --allow-session | --allow-round | --deny)
+  posse discussion attachments <d>
+  posse discussion queue enqueue <d> [--to MEMBER] <text> | recall <d> <queueId> | rm <d> <queueId> | send-now <d> <queueId> | resume <d>
   posse discussion reorder <d> [--member M] <execution>...
   posse discussion trace <execution>
 
@@ -143,6 +151,57 @@ Read-only OS sandbox (HOME denied by default, only private scratch writable; --n
   posse lark resume <app> <chatId>
   posse lark style [--path FILE]
   posse lark style init | install-checker | sample <app> [--chat ID]... [--limit N] [--prompt]
+  posse lark task-agent set <app> [--enable true|false] [--bot B] [--workspace W] | register <app> | unregister <app>
+`,
+	"sessions": `# Posse Session Chat & Context Guide
+
+Inspect structured chat messages, context breakdown, message queues, and permission mode for active Agent terminals:
+  posse session context [<terminal>] [--discussion D --member M] [--refresh]
+  posse session page <terminal> [--before N] [--since N] [--limit N] [--units N] [--align-turn]
+  posse session pending <terminal> <text>
+  posse session send <terminal> [--text T] [--enter] [--stop-first] [--expected-session SID]
+  posse session permission <terminal> --mode ask|skip [--detach]
+  posse session queue enqueue <terminal> [--text T] | remove <terminal> <itemId> | send-now <terminal> <itemId> | resume <terminal>
+
+Note: session send, permission, and queue mutations are human-only and rejected from managed terminal sessions.
+`,
+	"snippets": `# Posse Prompt Snippets Guide
+
+  posse snippets list [--locale L]
+  posse snippets save [--id ID] [--title T] (--text TEXT | --text-file FILE|-) [--pinned]
+  posse snippets rm <id>
+  posse snippets reorder <id>... [--pinned ID,...]
+`,
+	"config": `# Posse Global Settings & Themes Guide
+
+Global agent and UI settings (agent-scope writes are human-only via daemon):
+  posse config list [--scope all|agent|ui] | get <key> | set <key> <value> | reset <key>
+
+Plan usage tracking and online provider queries:
+  posse usage | usage set [--enable|--disable] [--grok-cloud true|false] [--codex true|false] | usage refresh [--agent codex]
+
+Color themes and window appearance:
+  posse theme list | set [id|family] [--mode system|light|dark] [--material solid|glass|native] | import <file> [--apply] | export [id|active]
+`,
+	"plugins": `# Posse Plugins & Scripts Guide
+
+  posse plugin list | doctor | dump [id] | logs <id> [--lines 100]
+  posse plugin init <id> [--template theme|script|cli] | link <dir> | install <id|dir|archive> | update [id] [--check]
+  posse plugin enable <id> | disable <id> | reload [id] | remove <id> [--purge]
+  posse plugin config get <id> | set <id> <key=value>...
+  posse plugin devices | device <pluginId> <method> [--payload JSON]
+  posse run [script] [args...]
+`,
+	"mobile": `# Posse Mobile, Direct QUIC, Profile & Remote Desktop Guide
+
+  posse profile | profile set [--name NAME] [--avatar FILE|wf:<pack>/<slug> | --no-avatar]
+  posse mobile pair [--new] [--address HOST[:PORT]|URL] | devices | rm <device>
+  posse mobile relay [set <code> | clear | invite <name>]
+  posse mobile tailscale [on|off|login|reset]
+  posse mobile tailscale peers [--same-user]
+  posse direct status | listen [--off] | advertise [--off] [--ttl SEC] | browse [--timeout MS]
+  posse direct peer-add <fingerprint> [--label NAME] | peer-list | peer-rm <fingerprint>
+  posse desk status | stop
 `,
 	"remote": `# Posse Remote Hosts & Cross-Host Routing Guide
 
@@ -154,9 +213,11 @@ Manage saved hosts:
   posse remote wake <host> [--relay HOST] [--batch]
 
 Cross-host execution (proxied by local daemon through desktop.call allowlist):
-  posse --host <name|id> daemon status
-  posse --host <name|id> project list | workspace list | terminal list
-  posse --host <name|id> task list | schedule list | history list
+  posse --host <name|id> daemon status | direct status | profile
+  posse --host <name|id> project list | workspace list | terminal list | trace list
+  posse --host <name|id> bot list | discussion list | snippets list
+  posse --host <name|id> task list | schedule list | history list | history brief | history read <session> --from 0 --to 5
+  posse --host <name|id> usage | usage set --enable | plugin list | plugin reload
 
 Note: Direct QUIC pairing requires running ` + "`posse direct peer-add`" + ` manually on the peer Mac.
 Read-only and worker terminals are blocked from executing remote writes via --host.
@@ -169,7 +230,7 @@ Window and tab controls:
   posse web open <url> [--reuse [--tab N]] [--workspace W]
   posse web list | focus [--tab N] | close [--tab N]
   posse web snapshot | click | fill | press | eval | screenshot | console | errors | network
-  posse app select [--workspace W] [--terminal T] [--discussion D] [--panel files|changes|diff|close]
+  posse app select [--workspace W] [--terminal T] [--discussion D] [--panel files|changes|diff|close] [--settings ROUTE|close]
 `,
 	"events": `# Posse Real-Time Events Guide
 

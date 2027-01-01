@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"posse/internal/agent"
 	"posse/internal/rpc"
 )
 
@@ -74,5 +77,75 @@ func TestWebCloseDormantAndAppSelect(t *testing.T) {
 	_, err = a.webFocus(context.Background(), raw)
 	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
 		t.Fatalf("expected CodePermissionDenied when screen saver active (web.focus), got %v", err)
+	}
+}
+
+func TestAppSelectSettingsAndConfigReload(t *testing.T) {
+	a, _, _ := webReturnTestApp(t)
+	a.mainUpdate = func(fn func()) { fn() }
+	a.home = t.TempDir()
+	a.selected = "w1"
+
+	// 1. app.select --settings 可直达指定设置页并关闭设置窗
+	rawAgent, _ := json.Marshal(map[string]any{"settings": "agent"})
+	res, err := a.ctlSelect(context.Background(), rawAgent)
+	if err != nil {
+		t.Fatalf("ctlSelect settings=agent: %v", err)
+	}
+	if sr := res.(appSelectResult); sr.Settings != settingsRouteAgent {
+		t.Fatalf("select result = %+v, want settings=agent", sr)
+	}
+	if !a.settingsOpen() || a.settingsRoute() != settingsRouteAgent {
+		t.Fatalf("expected settings open on agent route, open=%v route=%q", a.settingsOpen(), a.settingsRoute())
+	}
+
+	rawClose, _ := json.Marshal(map[string]any{"settings": "close"})
+	if _, err := a.ctlSelect(context.Background(), rawClose); err != nil {
+		t.Fatalf("ctlSelect settings=close: %v", err)
+	}
+	if a.settingsOpen() {
+		t.Fatal("expected settings closed after settings=close")
+	}
+
+	// 非法设置路由返回 CodeBadRequest
+	rawBad, _ := json.Marshal(map[string]any{"settings": "bogus"})
+	_, err = a.ctlSelect(context.Background(), rawBad)
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != rpc.CodeBadRequest {
+		t.Fatalf("expected CodeBadRequest for invalid settings route, got %v", err)
+	}
+
+	// 2. config.reload 从磁盘热同步 agents.json 与 ui.json 偏好，且不回滚当前选中工作区
+	if err := agent.SetPermissionMode(a.home, agent.PermissionAsk); err != nil {
+		t.Fatalf("SetPermissionMode: %v", err)
+	}
+	if err := agent.SetHistoryRecall(a.home, true); err != nil {
+		t.Fatalf("SetHistoryRecall: %v", err)
+	}
+	if err := agent.SetRestoreAll(a.home, true); err != nil {
+		t.Fatalf("SetRestoreAll: %v", err)
+	}
+	if err := agent.SetDisabled(a.home, []string{"grok"}); err != nil {
+		t.Fatalf("SetDisabled: %v", err)
+	}
+	uiData := `{"defaultSessionView":"chat","autoSave":true,"autoSaveIdleSec":15,"closeNoConfirm":true,"notifyOff":true,"termCopyOnSelect":true,"termInlineImagesOff":true,"selected":"stale_ws"}`
+	if err := os.WriteFile(filepath.Join(a.home, "ui.json"), []byte(uiData), 0o600); err != nil {
+		t.Fatalf("write ui.json: %v", err)
+	}
+	beforeCardSig := a.sigs.cardModeSig().Peek()
+	if _, err := a.ctlConfigReload(context.Background(), nil); err != nil {
+		t.Fatalf("ctlConfigReload: %v", err)
+	}
+	if a.permission != agent.PermissionAsk || !a.historyRecall || !a.restoreAll || len(a.disabled) != 1 || a.disabled[0] != "grok" {
+		t.Fatalf("agent settings not reloaded: perm=%q recall=%v restore=%v disabled=%v", a.permission, a.historyRecall, a.restoreAll, a.disabled)
+	}
+	if a.state.DefaultSessionView != sessionViewChat || !a.state.AutoSave || a.state.AutoSaveIdleSec != 15 || !a.state.CloseNoConfirm || !a.state.NotifyOff || !a.state.TermCopyOnSelect || !a.state.TermInlineImagesOff {
+		t.Fatalf("ui preferences not reloaded: %+v", a.state)
+	}
+	if a.selected != "w1" {
+		t.Fatalf("config.reload clobbered live selected workspace: got %q, want w1", a.selected)
+	}
+	if got := a.sigs.cardModeSig().Peek(); got <= beforeCardSig {
+		t.Fatalf("config.reload changing DefaultSessionView did not bump cardModeSig: %d -> %d", beforeCardSig, got)
 	}
 }

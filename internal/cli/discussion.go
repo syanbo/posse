@@ -753,6 +753,252 @@ func cmdDiscussionTrace(e *env, args []string) error {
 	})
 }
 
+func cmdDiscussionPermission(e *env, args []string) error {
+	fs := flag.NewFlagSet("discussion permission", flag.ContinueOnError)
+	allow := fs.Bool("allow", false, "allow this tool call once")
+	allowSession := fs.Bool("allow-session", false, "allow this rule for the rest of the session")
+	allowRound := fs.Bool("allow-round", false, "allow this rule for the current round")
+	deny := fs.Bool("deny", false, "deny this tool call")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "discussion permission"); err != nil {
+		return err
+	}
+	chosen := 0
+	behavior := ""
+	if *allow {
+		chosen++
+		behavior = "allow"
+	}
+	if *allowSession {
+		chosen++
+		behavior = "allow_session"
+	}
+	if *allowRound {
+		chosen++
+		behavior = "allow_round"
+	}
+	if *deny {
+		chosen++
+		behavior = "deny"
+	}
+	if chosen != 1 {
+		return fmt.Errorf("specify exactly one of --allow, --allow-session, --allow-round, or --deny")
+	}
+	var out struct {
+		Decided  bool `json:"decided"`
+		Resolved *struct {
+			ID       string `json:"id"`
+			Behavior string `json:"behavior"`
+			Source   string `json:"source"`
+		} `json:"resolved,omitempty"`
+	}
+	return e.do("discussion.permission.decide", map[string]any{
+		"permId":   pos[0],
+		"behavior": behavior,
+		"caller":   caller(),
+	}, &out, func() {
+		if out.Decided {
+			fmt.Fprintf(e.out, "decided %s: %s\n", pos[0], behavior)
+			return
+		}
+		if out.Resolved != nil {
+			fmt.Fprintf(e.out, "%s already resolved (%s via %s)\n", pos[0], out.Resolved.Behavior, out.Resolved.Source)
+			return
+		}
+		fmt.Fprintf(e.out, "%s not pending\n", pos[0])
+	})
+}
+
+func cmdDiscussionAttachments(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("discussion attachments", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	key, err := discKey(pos, "discussion attachments")
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Dir   string `json:"dir"`
+		Items []struct {
+			store.Attachment
+			Abs    string `json:"abs"`
+			Exists bool   `json:"exists"`
+		} `json:"items"`
+	}
+	return e.do("discussion.attachments", map[string]any{"discussion": key}, &out, func() {
+		if out.Dir != "" {
+			fmt.Fprintf(e.out, "dir: %s\n", out.Dir)
+		}
+		if len(out.Items) == 0 {
+			fmt.Fprintln(e.out, "no attachments")
+			return
+		}
+		tw := e.table()
+		fmt.Fprintln(tw, "ID\tNAME\tSIZE\tEXISTS\tPATH")
+		for _, it := range out.Items {
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%v\t%s\n", it.ID, it.Name, it.Size, it.Exists, it.Abs)
+		}
+		_ = tw.Flush()
+	})
+}
+
+type discQueueSnapshotOut struct {
+	Discussion       string                    `json:"discussion"`
+	Item             *store.DiscQueuedMessage  `json:"item,omitempty"`
+	Duplicate        bool                      `json:"duplicate,omitempty"`
+	RecalledToken    string                    `json:"recalledToken,omitempty"`
+	Message          *discMsg                  `json:"message,omitempty"`
+	Execution        *discExec                 `json:"execution,omitempty"`
+	QueuedDrafts     []store.DiscQueuedMessage `json:"queuedDrafts"`
+	QueuePaused      bool                      `json:"queuePaused,omitempty"`
+	QueuePauseReason string                    `json:"queuePauseReason,omitempty"`
+	QueuePauseError  string                    `json:"queuePauseError,omitempty"`
+}
+
+func printDiscQueueSnapshot(e *env, out discQueueSnapshotOut) {
+	status := "active"
+	if out.QueuePaused {
+		status = "paused"
+		if out.QueuePauseReason != "" {
+			status += " (" + out.QueuePauseReason + ")"
+		}
+	}
+	fmt.Fprintf(e.out, "discussion %s queue: %s, %d draft(s)\n", out.Discussion, status, len(out.QueuedDrafts))
+	for _, d := range out.QueuedDrafts {
+		firstLine, _, _ := strings.Cut(strings.TrimSpace(d.Body), "\n")
+		fmt.Fprintf(e.out, "  %s  %s\n", d.ID, firstLine)
+	}
+}
+
+func cmdDiscussionQueueEnqueue(e *env, args []string) error {
+	fs := flag.NewFlagSet("discussion queue enqueue", flag.ContinueOnError)
+	to := fs.String("to", "", "target member ID or name")
+	quote := fs.String("quote", "", "quoted message ID")
+	clientID := fs.String("client-id", "", "optional idempotency client ID")
+	syncLark := fs.Bool("sync-lark", false, "sync promoted message to bound Feishu chat")
+	var attach multiFlag
+	fs.Var(&attach, "attach", "attachment file path (repeatable)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "discussion queue enqueue"); err != nil || (len(pos) < 2 && len(attach) == 0) {
+		return need(pos, 2, "discussion queue enqueue")
+	}
+	var atts []map[string]string
+	for _, a := range attach {
+		abs, aerr := filepath.Abs(a)
+		if aerr != nil {
+			return aerr
+		}
+		atts = append(atts, map[string]string{"path": abs})
+	}
+	params := map[string]any{
+		"discussion":  pos[0],
+		"body":        strings.Join(pos[1:], " "),
+		"quote":       strings.TrimSpace(*quote),
+		"clientId":    strings.TrimSpace(*clientID),
+		"attachments": atts,
+		"syncToLark":  *syncLark,
+		"caller":      caller(),
+	}
+	if target := strings.TrimSpace(*to); target != "" {
+		params["target"] = target
+	}
+	var out discQueueSnapshotOut
+	return e.do("discussion.queue.enqueue", params, &out, func() {
+		printDiscQueueSnapshot(e, out)
+	})
+}
+
+func cmdDiscussionQueueRecall(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("discussion queue recall", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 2, "discussion queue recall"); err != nil {
+		return err
+	}
+	var out discQueueSnapshotOut
+	return e.do("discussion.queue.recall", map[string]any{
+		"discussion": pos[0],
+		"id":         pos[1],
+		"caller":     caller(),
+	}, &out, func() {
+		if out.RecalledToken != "" {
+			fmt.Fprintf(e.out, "recalled %s (token=%s)\n", pos[1], out.RecalledToken)
+		}
+		printDiscQueueSnapshot(e, out)
+	})
+}
+
+func cmdDiscussionQueueRm(e *env, args []string) error {
+	fs := flag.NewFlagSet("discussion queue rm", flag.ContinueOnError)
+	attID := fs.String("attachment", "", "remove only one attachment ID from the queued item")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 2, "discussion queue rm"); err != nil {
+		return err
+	}
+	params := map[string]any{
+		"discussion": pos[0],
+		"id":         pos[1],
+		"caller":     caller(),
+	}
+	if v := strings.TrimSpace(*attID); v != "" {
+		params["attachmentId"] = v
+	}
+	var out discQueueSnapshotOut
+	return e.do("discussion.queue.remove", params, &out, func() {
+		printDiscQueueSnapshot(e, out)
+	})
+}
+
+func cmdDiscussionQueueSendNow(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("discussion queue send-now", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 2, "discussion queue send-now"); err != nil {
+		return err
+	}
+	var out discQueueSnapshotOut
+	return e.do("discussion.queue.sendNow", map[string]any{
+		"discussion": pos[0],
+		"id":         pos[1],
+		"caller":     caller(),
+	}, &out, func() {
+		if out.Message != nil {
+			fmt.Fprintf(e.out, "promoted #%d (%s)\n", out.Message.Seq, out.Message.ID)
+		}
+		printDiscQueueSnapshot(e, out)
+	})
+}
+
+func cmdDiscussionQueueResume(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("discussion queue resume", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	key, err := discKey(pos, "discussion queue resume")
+	if err != nil {
+		return err
+	}
+	var out discQueueSnapshotOut
+	return e.do("discussion.queue.resume", map[string]any{
+		"discussion": key,
+		"caller":     caller(),
+	}, &out, func() {
+		printDiscQueueSnapshot(e, out)
+	})
+}
+
 type discWaitCursorOut struct {
 	MsgSeq   int64            `json:"msgSeq"`
 	Rev      int64            `json:"rev"`

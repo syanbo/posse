@@ -4,6 +4,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"posse/locales"
 )
 
 func TestSettingsWindowNavigationHistoryAndSearch(t *testing.T) {
@@ -174,6 +176,8 @@ func TestPreviewSettingsWindow(t *testing.T) {
 		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "sw-terminal-"+suffix+".png")
 		a.navigateSettings(settingsRouteGeneral)
 		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "sw-general-"+suffix+".png")
+		a.navigateSettings(settingsRouteAgent)
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "sw-agent-"+suffix+".png")
 		a.navigateSettings(settingsRoutePlugins)
 		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "sw-plugins-"+suffix+".png")
 		a.navigateSettings(settingsRouteNotify)
@@ -219,5 +223,121 @@ func TestSettingsWindowPreservesScrollAcrossRefresh(t *testing.T) {
 	settle(tt)
 	if y := a.settings.bodyScroll.state.Y(); y != 0 {
 		t.Fatalf("switching settings route should reset scroll to top, got Y=%g", y)
+	}
+}
+
+func TestSettingsDefaultSessionViewInAgentPageAndSearch(t *testing.T) {
+	a := previewApp(t)
+	a.home = ""
+	a.openSettingsRoute(settingsRouteAppearance)
+	tt := newTester(a.settingsWindowView, settingsWindowWidth, 1200)
+	settle(tt)
+
+	// 1. 「外观」页不再包含默认会话视图开关
+	if tt.HasText("默认会话视图") {
+		t.Fatal("appearance page should no longer contain DefaultSessionView")
+	}
+
+	// 2. 全局搜索中英文关键词均可命中并跳转至 Agent 设置页
+	for _, q := range []string{"默认会话", "对话", "default session view"} {
+		a.navigateSettings(settingsRouteGeneral)
+		a.settings.search = q
+		a.markSettingsDirty()
+		settle(tt)
+		if !tt.HasText("默认会话视图") {
+			t.Fatalf("settings search %q missed 默认会话视图: %v", q, tt.Texts())
+		}
+		if err := tt.Click("默认会话视图"); err != nil {
+			t.Fatalf("click search result for %q: %v", q, err)
+		}
+		settle(tt)
+		if a.settingsRoute() != settingsRouteAgent || a.settings.search != "" {
+			t.Fatalf("after clicking %q hit: route=%q search=%q", q, a.settingsRoute(), a.settings.search)
+		}
+	}
+
+	// 3. 在 Agent 页切换「对话」↔「终端」（含连点同一项幂等），实时写入状态并推进 cardModeSig
+	beforeSig := a.sigs.cardModeSig().Peek()
+	if err := tt.Click("对话"); err != nil {
+		t.Fatalf("click 对话: %v", err)
+	}
+	settle(tt)
+	if a.state.DefaultSessionView != sessionViewChat {
+		t.Fatalf("DefaultSessionView = %q, want %q", a.state.DefaultSessionView, sessionViewChat)
+	}
+	afterChatSig := a.sigs.cardModeSig().Peek()
+	if afterChatSig <= beforeSig {
+		t.Fatalf("switching DefaultSessionView to chat did not bump cardModeSig: %d -> %d", beforeSig, afterChatSig)
+	}
+
+	// 连点已选中的「对话」应幂等，不重复推进 cardModeSig
+	if err := tt.Click("对话"); err != nil {
+		t.Fatalf("second click 对话: %v", err)
+	}
+	settle(tt)
+	if got := a.sigs.cardModeSig().Peek(); got != afterChatSig {
+		t.Fatalf("re-clicking active 对话 bumped cardModeSig: %d -> %d", afterChatSig, got)
+	}
+
+	if err := tt.Click("终端"); err != nil {
+		t.Fatalf("click 终端: %v", err)
+	}
+	settle(tt)
+	if a.state.DefaultSessionView != sessionViewTerminal {
+		t.Fatalf("DefaultSessionView = %q, want %q", a.state.DefaultSessionView, sessionViewTerminal)
+	}
+	if got := a.sigs.cardModeSig().Peek(); got <= afterChatSig {
+		t.Fatalf("switching DefaultSessionView to terminal did not bump cardModeSig: %d -> %d", afterChatSig, got)
+	}
+}
+
+func TestSettingsSearchCatalogCoversAllCardsAndKeywords(t *testing.T) {
+	a := previewApp(t)
+	a.home = ""
+	a.openSettingsRoute(settingsRouteAbout)
+	tt := newTester(a.settingsWindowView, settingsWindowWidth, 1200)
+	settle(tt)
+	m := locales.In("zh-Hans")
+
+	cases := []struct {
+		query     string
+		wantTitle string
+		wantRoute string
+	}{
+		{"worktree", m.WorktreeDirTitle(), settingsRouteGeneral},
+		{"目录", m.WorktreeDirTitle(), settingsRouteGeneral},
+		{"会话与关闭行为", m.SettingsRestoreTitle(), settingsRouteGeneral},
+		{"stop-slop", m.SettingsStyleTitle(), settingsRouteProfile},
+		{"口吻", m.SettingsStyleTitle(), settingsRouteProfile},
+		{"ghostty", m.SettingsThemeTitle(), settingsRouteAppearance},
+		{"Geist", m.SettingsInterfaceTitle(), settingsRouteAppearance},
+		{"粗体", m.SettingsInterfaceTitle(), settingsRouteAppearance},
+		{"侧栏项目", m.SettingsWindowLayoutTitle(), settingsRouteAppearance},
+		{"侧栏工作区", m.SettingsWindowLayoutTitle(), settingsRouteAppearance},
+		{"单击直接打开", m.SettingsTerminalInteractionTitle(), settingsRouteTerminal},
+		{"互换", m.SettingsTerminalInteractionTitle(), settingsRouteTerminal},
+		{"默认会话视图", m.SettingsDefaultSessionViewLabel(), settingsRouteAgent},
+		{"antigravity", m.UsageTitle(), settingsRouteAgent},
+		{"quic", m.DirectCardTitle(), settingsRouteMobile},
+		{"直连", m.DirectCardTitle(), settingsRouteMobile},
+		{"指纹", m.DirectCardTitle(), settingsRouteMobile},
+		{"时钟", m.ScreenSaverTitle(), settingsRouteNotify},
+	}
+
+	for _, tc := range cases {
+		a.navigateSettings(settingsRouteAbout)
+		a.settings.search = tc.query
+		a.markSettingsDirty()
+		settle(tt)
+		if !tt.HasText(tc.wantTitle) {
+			t.Fatalf("search %q missed %q; texts=%v", tc.query, tc.wantTitle, tt.Texts())
+		}
+		if err := tt.Click(tc.wantTitle); err != nil {
+			t.Fatalf("click hit %q for query %q: %v", tc.wantTitle, tc.query, err)
+		}
+		settle(tt)
+		if a.settingsRoute() != tc.wantRoute {
+			t.Fatalf("search %q -> %q routed to %q, want %q", tc.query, tc.wantTitle, a.settingsRoute(), tc.wantRoute)
+		}
 	}
 }

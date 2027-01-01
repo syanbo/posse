@@ -479,7 +479,7 @@ func cmdPluginReload(e *env, args []string) error {
 	if len(pos) > 0 {
 		id = pos[0]
 	}
-	if e.daemonUp() {
+	if e.host != "" || e.daemonUp() {
 		if err := e.call("plugin.reload", map[string]string{"id": id}, nil); err != nil {
 			return err
 		}

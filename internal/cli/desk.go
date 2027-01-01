@@ -18,6 +18,7 @@ import (
 func init() {
 	commands = append(commands,
 		command{"desk status", "Show redacted remote desktop status and live stream diagnostics", "[--json]", cmdDeskStatus},
+		command{"desk stop", "Stop an active remote desktop viewing session (human-only)", "", cmdDeskStop},
 		command{"desk helper", "Capture the main display and write encoded frames to stdout", "[--seconds N] [--codec hevc|h264] [--long-edge N] [--resolution 0|720|1080|1440|2160] [--bench] [--probe] [--mov FILE] [--exclude-app BUNDLE_ID] [--exclude-window ID] [--display ID] [--selftest] [--input-test] [--quiet]", cmdDeskHelper},
 		command{"desk spawn", "Run the desktop helper as its own responsible process", "[--seconds N] [--codec hevc|h264] [--long-edge N] [--resolution 0|720|1080|1440|2160] [--bench] [--probe] [--mov FILE] [--exclude-app BUNDLE_ID] [--exclude-window ID] [--input-test]", cmdDeskSpawn},
 		command{"desk cast", "Send the desktop helper to a UDP receiver", "[--addr HOST:PORT] [--seconds N] [--codec hevc|h264] [--long-edge N] [--resolution 0|720|1080|1440|2160] [--exclude-app BUNDLE_ID] [--exclude-window ID]", cmdDeskCast},
@@ -61,6 +62,24 @@ func cmdDeskStatus(e *env, args []string) error {
 			}
 			fmt.Fprintf(e.out, "Recovery: resent=%d refused=%d ltr_refresh=%d keyframes=%d drops=%d\n", st.Resent, st.ResendRefused, st.Refreshes, st.Keyframes, st.QueueDrops)
 		}
+	})
+}
+
+func cmdDeskStop(e *env, args []string) error {
+	fs := flag.NewFlagSet("desk stop", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse desk stop")
+	}
+	var out struct {
+		Stopped bool `json:"stopped"`
+	}
+	return e.do("desk.stop", nil, &out, func() {
+		fmt.Fprintln(e.out, "remote desktop session stopped")
 	})
 }
 

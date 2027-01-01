@@ -568,22 +568,24 @@ func cmdAppSelect(e *env, args []string) error {
 	term := fs.String("terminal", "", "terminal ID (parked terminals are not resumed)")
 	disc := fs.String("discussion", "", "discussion key")
 	panel := fs.String("panel", "", "right panel: files|changes|diff|close")
+	settings := fs.String("settings", "", "settings route: about|general|profile|appearance|terminal|agent|builtin-skills|keys|plugins|mobile|notify|close")
 	timeout := fs.Duration("timeout", 10*time.Second, "RPC timeout")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse app select [--workspace W] [--terminal T] [--discussion D] [--panel files|changes|diff|close] [--timeout 10s]")
+		return fmt.Errorf("usage: posse app select [--workspace W] [--terminal T] [--discussion D] [--panel files|changes|diff|close] [--settings ROUTE|close] [--timeout 10s]")
 	}
-	if *ws == "" && *term == "" && *disc == "" && *panel == "" {
-		return fmt.Errorf("specify at least one of --workspace, --terminal, --discussion or --panel")
+	if *ws == "" && *term == "" && *disc == "" && *panel == "" && *settings == "" {
+		return fmt.Errorf("specify at least one of --workspace, --terminal, --discussion, --panel or --settings")
 	}
 	var r struct {
 		Workspace  string `json:"workspace,omitempty"`
 		Terminal   string `json:"terminal,omitempty"`
 		Discussion string `json:"discussion,omitempty"`
 		Panel      string `json:"panel,omitempty"`
+		Settings   string `json:"settings,omitempty"`
 	}
 	var raw json.RawMessage
 	if err := e.callApp(*timeout, "app.select", map[string]any{
@@ -591,6 +593,7 @@ func cmdAppSelect(e *env, args []string) error {
 		"terminal":   strings.TrimSpace(*term),
 		"discussion": strings.TrimSpace(*disc),
 		"panel":      strings.TrimSpace(*panel),
+		"settings":   strings.TrimSpace(*settings),
 	}, &raw); err != nil {
 		return err
 	}
@@ -612,6 +615,9 @@ func cmdAppSelect(e *env, args []string) error {
 		}
 		if r.Panel != "" {
 			parts = append(parts, "panel="+r.Panel)
+		}
+		if r.Settings != "" {
+			parts = append(parts, "settings="+r.Settings)
 		}
 		fmt.Fprintf(e.out, "selected %s\n", strings.Join(parts, " "))
 	})

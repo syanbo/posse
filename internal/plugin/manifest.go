@@ -45,6 +45,7 @@ var validCapabilities = map[string]bool{
 // ReservedCLICommands 是 Posse 内置一级命令保留字，禁止任何插件覆盖或劫持。
 var ReservedCLICommands = map[string]bool{
 	"app":        true,
+	"config":     true,
 	"open":       true,
 	"daemon":     true,
 	"desk":       true,
@@ -63,6 +64,7 @@ var ReservedCLICommands = map[string]bool{
 	"collab":     true,
 	"profile":    true,
 	"session":    true,
+	"snippets":   true,
 	"history":    true,
 	"mobile":     true,
 	"lark":       true,

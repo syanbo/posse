@@ -21,6 +21,9 @@ import (
 type usageStatusOut struct {
 	Usages     []plan.Usage `json:"usages"`
 	CodexError string       `json:"codexError"`
+	Off        bool         `json:"off,omitempty"`
+	CursorOff  bool         `json:"cursorOff,omitempty"`
+	CodexOff   bool         `json:"codexOff,omitempty"`
 }
 
 func printUsageStatus(out io.Writer, st usageStatusOut) {
@@ -92,6 +95,52 @@ func cmdUsageRefresh(e *env, args []string) error {
 	params := map[string]any{"agent": strings.TrimSpace(*agentName), "force": force}
 	var st usageStatusOut
 	return e.do("usage.refresh", params, &st, func() { printUsageStatus(e.out, st) })
+}
+
+func cmdUsageSet(e *env, args []string) error {
+	fs := flag.NewFlagSet("usage set", flag.ContinueOnError)
+	enable := fs.Bool("enable", false, "enable plan usage tracking")
+	disable := fs.Bool("disable", false, "disable plan usage tracking")
+	grokCloud := fs.String("grok-cloud", "", "enable or disable online Grok usage queries (true|false)")
+	codex := fs.String("codex", "", "enable or disable online Codex usage queries (true|false)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse usage set [--enable|--disable] [--grok-cloud true|false] [--codex true|false]")
+	}
+	if *enable && *disable {
+		return fmt.Errorf("--enable and --disable cannot be used together")
+	}
+	params := map[string]any{}
+	if *enable {
+		params["off"] = false
+	}
+	if *disable {
+		params["off"] = true
+	}
+	if strings.TrimSpace(*grokCloud) != "" {
+		b, perr := parseConfigBool("grok-cloud", *grokCloud)
+		if perr != nil {
+			return perr
+		}
+		params["cursorOff"] = !b
+	}
+	if strings.TrimSpace(*codex) != "" {
+		b, perr := parseConfigBool("codex", *codex)
+		if perr != nil {
+			return perr
+		}
+		params["codexOff"] = !b
+	}
+	if len(params) == 0 {
+		return fmt.Errorf("nothing to change: pass --enable, --disable, --grok-cloud, or --codex")
+	}
+	var st usageStatusOut
+	return e.do("usage.set", params, &st, func() {
+		fmt.Fprintf(e.out, "usage: enabled=%v  grokCloud=%v  codex=%v\n", !st.Off, !st.CursorOff, !st.CodexOff)
+	})
 }
 
 func windowName(minutes int) string {

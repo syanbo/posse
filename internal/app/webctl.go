@@ -67,6 +67,7 @@ func (a *app) ctlServer() *rpc.Server {
 	s.Handle("app.select", a.ctlSelect)
 	s.Handle("app.memory", a.ctlMemory)
 	s.Handle("theme.reload", a.ctlThemeReload)
+	s.Handle("config.reload", a.ctlConfigReload)
 	s.Handle("web.list", a.webList)
 	s.Handle("web.open", a.webOpen)
 	s.Handle("web.close", a.webClose)
@@ -96,6 +97,14 @@ func (a *app) ctlFocus(ctx context.Context, _ json.RawMessage) (any, error) {
 func (a *app) ctlThemeReload(ctx context.Context, _ json.RawMessage) (any, error) {
 	return nil, a.onMain(ctx, func() {
 		a.windowOwner().reloadThemeFromDisk()
+	})
+}
+
+// ctlConfigReload 在 CLI 修改 agents.json 或 ui.json 偏好设置后，热同步磁盘配置到运行中的桌面窗口，
+// 避免桌面端后续 saveState 写回旧内存值覆盖 CLI 的修改。
+func (a *app) ctlConfigReload(ctx context.Context, _ json.RawMessage) (any, error) {
+	return nil, a.onMain(ctx, func() {
+		a.windowOwner().reloadConfigFromDisk()
 	})
 }
 
@@ -813,7 +822,8 @@ type appSelectParams struct {
 	Workspace  string `json:"workspace,omitempty"`
 	Terminal   string `json:"terminal,omitempty"`
 	Discussion string `json:"discussion,omitempty"`
-	Panel      string `json:"panel,omitempty"` // files | changes | diff | close
+	Panel      string `json:"panel,omitempty"`    // files | changes | diff | close
+	Settings   string `json:"settings,omitempty"` // about | general | profile | appearance | terminal | agent | builtin-skills | keys | plugins | mobile | notify | close
 }
 
 type appSelectResult struct {
@@ -821,9 +831,21 @@ type appSelectResult struct {
 	Terminal   string `json:"terminal,omitempty"`
 	Discussion string `json:"discussion,omitempty"`
 	Panel      string `json:"panel,omitempty"`
+	Settings   string `json:"settings,omitempty"`
 }
 
-// ctlSelect 在本机窗口按 ID 切换工作区、终端、讨论或右侧文件/变更面板；
+func validAppSelectSettingsRoute(route string) bool {
+	switch route {
+	case settingsRouteAbout, settingsRouteGeneral, settingsRouteProfile, settingsRouteAppearance,
+		settingsRouteTerminal, settingsRouteAgent, settingsRouteBuiltinSkills, settingsRouteKeys,
+		settingsRoutePlugins, settingsRouteMobile, settingsRouteNotify, "close":
+		return true
+	default:
+		return false
+	}
+}
+
+// ctlSelect 在本机窗口按 ID 切换工作区、终端、讨论、右侧文件/变更面板或独立设置页；
 // 屏保生效时拒绝，已休眠（parked）终端绝不隐式唤醒。
 func (a *app) ctlSelect(ctx context.Context, params json.RawMessage) (any, error) {
 	var p appSelectParams
@@ -836,11 +858,15 @@ func (a *app) ctlSelect(ctx context.Context, params json.RawMessage) (any, error
 	p.Terminal = strings.TrimSpace(p.Terminal)
 	p.Discussion = strings.TrimSpace(p.Discussion)
 	p.Panel = strings.ToLower(strings.TrimSpace(p.Panel))
-	if p.Workspace == "" && p.Terminal == "" && p.Discussion == "" && p.Panel == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "specify at least one of workspace, terminal, discussion or panel")
+	p.Settings = strings.ToLower(strings.TrimSpace(p.Settings))
+	if p.Workspace == "" && p.Terminal == "" && p.Discussion == "" && p.Panel == "" && p.Settings == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "specify at least one of workspace, terminal, discussion, panel or settings")
 	}
 	if p.Panel != "" && p.Panel != "files" && p.Panel != "changes" && p.Panel != "diff" && p.Panel != "close" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "panel must be files, changes, diff or close")
+	}
+	if p.Settings != "" && !validAppSelectSettingsRoute(p.Settings) {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "settings must be about, general, profile, appearance, terminal, agent, builtin-skills, keys, plugins, mobile, notify or close")
 	}
 
 	local := a.windowOwner()
@@ -942,6 +968,14 @@ func (a *app) ctlSelect(ctx context.Context, params json.RawMessage) (any, error
 				local.setFilesPanel(targetWS.ProjectID, false)
 				res.Panel = "close"
 			}
+		}
+		if p.Settings != "" {
+			if p.Settings == "close" {
+				local.closeSettingsWindow()
+			} else {
+				local.openSettingsRoute(p.Settings)
+			}
+			res.Settings = p.Settings
 		}
 		local.markDirty()
 	})

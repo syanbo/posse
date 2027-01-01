@@ -287,15 +287,36 @@ type agentSettings struct {
 // DefaultWorkerIdleTTL 是群聊空闲 Worker 的默认回收阈值（30 分钟）。
 const DefaultWorkerIdleTTL = 30 * time.Minute
 
-// WorkerIdleTTL 返回群聊空闲 Worker 的回收阈值；返回 0 表示关闭自动回收。
-func WorkerIdleTTL(home string) time.Duration {
+// WorkerIdleMinutes 返回群聊空闲 Worker 的自动回收分钟数；0 表示关闭，未配置时返回默认 30。
+func WorkerIdleMinutes(home string) int {
 	if m := loadSettings(home).WorkerIdleMinutes; m != nil {
 		if *m <= 0 {
 			return 0
 		}
-		return time.Duration(*m) * time.Minute
+		return *m
 	}
-	return DefaultWorkerIdleTTL
+	return int(DefaultWorkerIdleTTL / time.Minute)
+}
+
+// SetWorkerIdleMinutes 持久化群聊空闲 Worker 自动回收分钟数；nil 恢复默认，0 表示关闭，正数表示分钟数。
+func SetWorkerIdleMinutes(home string, minutes *int) error {
+	s := loadSettings(home)
+	if minutes == nil {
+		s.WorkerIdleMinutes = nil
+	} else {
+		v := max(*minutes, 0)
+		s.WorkerIdleMinutes = &v
+	}
+	return saveSettings(home, s)
+}
+
+// WorkerIdleTTL 返回群聊空闲 Worker 的回收阈值；返回 0 表示关闭自动回收。
+func WorkerIdleTTL(home string) time.Duration {
+	m := WorkerIdleMinutes(home)
+	if m <= 0 {
+		return 0
+	}
+	return time.Duration(m) * time.Minute
 }
 
 func loadSettings(home string) agentSettings {
@@ -335,6 +356,24 @@ func SetPermissionMode(home, mode string) error {
 
 // Disabled 是设置里关掉的 agent。
 func Disabled(home string) []string { return loadSettings(home).Disabled }
+
+// SetDisabled 整体替换设置里停用的 agent 列表（按 Known 顺序去重归一化，拒绝未知 agent）。
+func SetDisabled(home string, disabled []string) error {
+	var clean []string
+	for _, raw := range disabled {
+		n := NormalizeName(raw)
+		if !slices.Contains(Known, n) {
+			return fmt.Errorf("unknown agent %q (valid: %s)", raw, strings.Join(Known, ", "))
+		}
+		if !slices.Contains(clean, n) {
+			clean = append(clean, n)
+		}
+	}
+	slices.SortFunc(clean, func(a, b string) int { return slices.Index(Known, a) - slices.Index(Known, b) })
+	s := loadSettings(home)
+	s.Disabled = clean
+	return saveSettings(home, s)
+}
 
 // SetEnabled 打开或关掉一家 agent，存的顺序和 Known 一致。
 func SetEnabled(home, name string, on bool) error {

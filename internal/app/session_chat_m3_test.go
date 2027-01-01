@@ -592,12 +592,12 @@ func TestSessionChatM3OverlaysSlashModelChipTimelineAndSettings(t *testing.T) {
 		t.Fatal("card-flip back-to-terminal button recreated termView")
 	}
 
-	// 7. 设置页「默认会话视图」分段控件切换 DefaultSessionView
-	a.openSettingsRoute(settingsRouteAppearance)
+	// 7. 设置页「默认会话视图」分段控件位于 Agent 页并切换 DefaultSessionView
+	a.openSettingsRoute(settingsRouteAgent)
 	stTT := newTester(a.settingsWindowView, settingsWindowWidth, 1200)
 	stTT.Frame()
 	if !stTT.HasText(m.SettingsDefaultSessionViewLabel()) {
-		t.Fatalf("settings page missing default session view label")
+		t.Fatalf("settings Agent page missing default session view label")
 	}
 	if err := stTT.Click(m.CardViewTabChat()); err != nil {
 		t.Fatalf("click default session view Chat in settings: %v", err)

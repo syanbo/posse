@@ -714,6 +714,51 @@ func (a *app) reloadThemeFromDisk() {
 	owner.invalidateAllWindows()
 }
 
+// reloadConfigFromDisk 在 CLI 修改 agents.json 或 ui.json 通用偏好后，仅把对应偏好字段热同步到主窗口与所有主机视图，
+// 保留运行期分栏、打开文件、选中态等实时窗口状态不被回滚。
+func (a *app) reloadConfigFromDisk() {
+	owner := a.windowOwner()
+	if owner.home != "" {
+		owner.permission = agent.PermissionMode(owner.home)
+		owner.disabled = agent.Disabled(owner.home)
+		owner.agentOrder = agent.Order(owner.home)
+		owner.restoreAll = agent.RestoreAll(owner.home)
+		owner.historyRecall = agent.HistoryRecall(owner.home)
+		owner.chatDir = agent.ChatDir(owner.home)
+		owner.worktreeDir = agent.WorktreeDir(owner.home)
+	}
+	prevDefaultView := owner.state.DefaultSessionView
+	disk := loadUIState(owner.home)
+	owner.state.DefaultSessionView = disk.DefaultSessionView
+	owner.state.CloseNoConfirm = disk.CloseNoConfirm
+	owner.state.NotifyOff = disk.NotifyOff
+	owner.state.BadgeOff = disk.BadgeOff
+	owner.state.AutoSave = disk.AutoSave
+	owner.state.AutoSaveBlurOff = disk.AutoSaveBlurOff
+	owner.state.AutoSaveIdleOff = disk.AutoSaveIdleOff
+	owner.state.AutoSaveIdleSec = disk.AutoSaveIdleSec
+	owner.state.TermCopyOnSelect = disk.TermCopyOnSelect
+	owner.state.TermInlineImagesOff = disk.TermInlineImagesOff
+	owner.state.LinkClickOpens = disk.LinkClickOpens
+	owner.state.LinkSwapSystem = disk.LinkSwapSystem
+	owner.state.ProjectMetaHidden = disk.ProjectMetaHidden
+	owner.state.WorkspaceMetaHidden = disk.WorkspaceMetaHidden
+	owner.state.FilesPanelShared = disk.FilesPanelShared
+	owner.state.GitInTabBar = disk.GitInTabBar
+	owner.state.DoubleShift = disk.DoubleShift
+	owner.branchPop = nil
+	owner.propagateWindowPrefs()
+	owner.applyCopyOnSelect()
+	owner.applyInlineImages()
+	owner.syncAutoSaveTimers()
+	owner.updateBadge()
+	if owner.state.DefaultSessionView != prevDefaultView {
+		owner.markCardModeDirty()
+	}
+	owner.refreshMenu()
+	owner.invalidateAllWindows()
+}
+
 // importThemeFromPath 在后台协程导入 Ghostty / iTerm2 / VS Code / Posse 主题文件、通知常驻进程重载插件并选中生效。
 func (a *app) importThemeFromPath(srcPath string) {
 	owner := a.windowOwner()
