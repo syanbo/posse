@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS task_origins (
 	retried_by_name TEXT NOT NULL DEFAULT '',
 	coord_notified_at INTEGER,
 	coord_notified_exec TEXT NOT NULL DEFAULT '',
+	local_only INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_origins_disc ON task_origins(discussion_key);
@@ -135,7 +136,9 @@ type TaskOrigin struct {
 	RetriedByName     string     `json:"retriedByName,omitempty"`
 	CoordNotifiedAt   *time.Time `json:"coordNotifiedAt,omitempty"`
 	CoordNotifiedExec string     `json:"coordNotifiedExec,omitempty"`
-	CreatedAt         time.Time  `json:"createdAt"`
+	// LocalOnly 标记由原生机器人未传 --dispatch 自动登记的纯本地托管子任务，严禁触发任何飞书外发或占用 --dispatch 并发配额。
+	LocalOnly bool      `json:"localOnly,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // OriginTaskUpdate 描述托管子任务尚未同步给协调者的状态变更（被用户停止，或被重试生成新任务）。
@@ -153,19 +156,21 @@ type OriginTaskUpdate struct {
 	EndedAt       *time.Time
 }
 
-const taskOriginCols = `o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.retry_of,o.trust,o.caller_open_id,o.stopped_by,o.stopped_by_name,o.retried_by,o.retried_by_name,o.coord_notified_at,o.coord_notified_exec,o.created_at`
+const taskOriginCols = `o.task_id,o.discussion_key,o.member_id,o.origin_exec,o.reply_to,o.thread_id,o.quote_msg_id,o.retry_of,o.trust,o.caller_open_id,o.stopped_by,o.stopped_by_name,o.retried_by,o.retried_by_name,o.coord_notified_at,o.coord_notified_exec,o.local_only,o.created_at`
 
 func scanTaskOrigin(row interface{ Scan(...any) error }) (TaskOrigin, error) {
 	var o TaskOrigin
 	var created int64
 	var notified sql.NullInt64
+	var localOnly int
 	err := row.Scan(
 		&o.TaskID, &o.DiscussionKey, &o.MemberID, &o.OriginExec, &o.ReplyTo, &o.ThreadID, &o.QuoteMsgID,
-		&o.RetryOf, &o.Trust, &o.CallerOpenID, &o.StoppedBy, &o.StoppedByName, &o.RetriedBy, &o.RetriedByName, &notified, &o.CoordNotifiedExec, &created,
+		&o.RetryOf, &o.Trust, &o.CallerOpenID, &o.StoppedBy, &o.StoppedByName, &o.RetriedBy, &o.RetriedByName, &notified, &o.CoordNotifiedExec, &localOnly, &created,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return o, ErrNotFound
 	}
+	o.LocalOnly = localOnly != 0
 	o.CreatedAt = fromMS(created)
 	if notified.Valid {
 		t := fromMS(notified.Int64)
@@ -183,9 +188,9 @@ func saveTaskOrigin(db execer, o TaskOrigin) error {
 		notified = ms(*o.CoordNotifiedAt)
 	}
 	_, err := db.Exec(
-		`INSERT INTO task_origins(task_id,discussion_key,member_id,origin_exec,reply_to,thread_id,quote_msg_id,retry_of,trust,caller_open_id,stopped_by,stopped_by_name,retried_by,retried_by_name,coord_notified_at,coord_notified_exec,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		 ON CONFLICT(task_id) DO UPDATE SET discussion_key=excluded.discussion_key, member_id=excluded.member_id, origin_exec=excluded.origin_exec, reply_to=excluded.reply_to, thread_id=excluded.thread_id, quote_msg_id=excluded.quote_msg_id, retry_of=excluded.retry_of, trust=excluded.trust, caller_open_id=excluded.caller_open_id, stopped_by=excluded.stopped_by, stopped_by_name=excluded.stopped_by_name, retried_by=excluded.retried_by, retried_by_name=excluded.retried_by_name, coord_notified_at=excluded.coord_notified_at, coord_notified_exec=excluded.coord_notified_exec`,
-		o.TaskID, o.DiscussionKey, o.MemberID, o.OriginExec, o.ReplyTo, o.ThreadID, o.QuoteMsgID, o.RetryOf, o.Trust, o.CallerOpenID, o.StoppedBy, o.StoppedByName, o.RetriedBy, o.RetriedByName, notified, o.CoordNotifiedExec, ms(o.CreatedAt),
+		`INSERT INTO task_origins(task_id,discussion_key,member_id,origin_exec,reply_to,thread_id,quote_msg_id,retry_of,trust,caller_open_id,stopped_by,stopped_by_name,retried_by,retried_by_name,coord_notified_at,coord_notified_exec,local_only,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 ON CONFLICT(task_id) DO UPDATE SET discussion_key=excluded.discussion_key, member_id=excluded.member_id, origin_exec=excluded.origin_exec, reply_to=excluded.reply_to, thread_id=excluded.thread_id, quote_msg_id=excluded.quote_msg_id, retry_of=excluded.retry_of, trust=excluded.trust, caller_open_id=excluded.caller_open_id, stopped_by=excluded.stopped_by, stopped_by_name=excluded.stopped_by_name, retried_by=excluded.retried_by, retried_by_name=excluded.retried_by_name, coord_notified_at=excluded.coord_notified_at, coord_notified_exec=excluded.coord_notified_exec, local_only=excluded.local_only`,
+		o.TaskID, o.DiscussionKey, o.MemberID, o.OriginExec, o.ReplyTo, o.ThreadID, o.QuoteMsgID, o.RetryOf, o.Trust, o.CallerOpenID, o.StoppedBy, o.StoppedByName, o.RetriedBy, o.RetriedByName, notified, o.CoordNotifiedExec, boolInt(o.LocalOnly), ms(o.CreatedAt),
 	)
 	if err != nil && o.RetryOf != "" && strings.Contains(err.Error(), "task_origins.retry_of") {
 		return ErrRetried
@@ -537,17 +542,24 @@ func (s *Store) TaskSessionFallbackByWorker(workerID string) (agentName, session
 	return agentName, sessionID
 }
 
-// originResultTaskID 从托管子任务回传消息的 client_id（"origin-result-<taskID>-<status>"）提取子任务 ID。
+// OriginResultTaskID 从托管子任务回传消息的 client_id（"origin-result-<taskID>-<status>" 或 "origin-local-<taskID>-<status>"）提取子任务 ID。
+func OriginResultTaskID(clientID string) string {
+	trimmed := strings.TrimSpace(clientID)
+	for _, prefix := range []string{"origin-result-", "origin-local-"} {
+		rest, ok := strings.CutPrefix(trimmed, prefix)
+		if !ok || rest == "" {
+			continue
+		}
+		idx := strings.LastIndex(rest, "-")
+		if idx > 0 {
+			return rest[:idx]
+		}
+	}
+	return ""
+}
+
 func originResultTaskID(clientID string) string {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(clientID), "origin-result-")
-	if !ok || rest == "" {
-		return ""
-	}
-	idx := strings.LastIndex(rest, "-")
-	if idx <= 0 {
-		return ""
-	}
-	return rest[:idx]
+	return OriginResultTaskID(clientID)
 }
 
 // pendingOriginTaskUpdates 在 ClaimExecution 事务内读取该成员尚未获知的托管子任务停止或重试事件。

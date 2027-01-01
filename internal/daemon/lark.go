@@ -26,6 +26,9 @@ type larkState struct {
 type larkPermAdapter struct{ d *Daemon }
 
 func (a larkPermAdapter) WatchPermission(req PermRequest) bool {
+	if req.ExecID != "" && a.d.isLocalOnlyExec(req.ExecID) {
+		return false
+	}
 	gw := a.d.larkGateway()
 	if gw == nil {
 		return false
@@ -334,11 +337,47 @@ func (d *Daemon) larkLaunchOptions(discKey string) (permOverride, sandboxOverrid
 	}
 }
 
+// isLocalOnlyExec 判断该讨论执行轮次（含重试链）是否源自原生机器人纯本地托管子任务回传，
+// 命中时严禁经任何飞书路径外发消息、卡片或审批通知（即使绑定了飞书群或主人 p2p 单聊）。
+func (d *Daemon) isLocalOnlyExec(execID string) bool {
+	if execID == "" || d.store == nil {
+		return false
+	}
+	cur := execID
+	seen := make(map[string]bool)
+	for cur != "" && len(seen) < 32 {
+		if seen[cur] {
+			break
+		}
+		seen[cur] = true
+		x, err := d.store.Execution(cur)
+		if err != nil {
+			break
+		}
+		if x.Message != "" {
+			cid := d.store.DiscMessageClientID(x.Message)
+			if store.IsLocalOriginClientID(cid) {
+				return true
+			}
+			if tid := store.OriginResultTaskID(cid); tid != "" {
+				if o, oerr := d.store.TaskOrigin(tid); oerr == nil && o.LocalOnly {
+					return true
+				}
+			}
+		}
+		cur = x.RetryOf
+	}
+	return false
+}
+
 func (d *Daemon) larkOnExecFinished(discKey, execID, outcome, body string, actions ...string) {
 	d.larkOnExecFinishedWithCard(discKey, execID, outcome, body, "", actions...)
 }
 
 func (d *Daemon) larkOnExecFinishedWithCard(discKey, execID, outcome, body, cardSpec string, actions ...string) {
+	if d.isLocalOnlyExec(execID) {
+		return
+	}
 	if execID != "" {
 		if x, err := d.store.Execution(execID); err == nil {
 			d.freezeExecModel(x.ID, x.Agent, x.Worker)
@@ -351,6 +390,9 @@ func (d *Daemon) larkOnExecFinishedWithCard(discKey, execID, outcome, body, card
 
 // larkOnExecFinishedSync 同步刷新终态卡片，供 ResetBinding 在退役绑定前收拢在途进度卡，避免异步竞态留下僵尸卡。
 func (d *Daemon) larkOnExecFinishedSync(discKey, execID, outcome, body string) {
+	if d.isLocalOnlyExec(execID) {
+		return
+	}
 	if execID != "" {
 		if x, err := d.store.Execution(execID); err == nil {
 			d.freezeExecModel(x.ID, x.Agent, x.Worker)
@@ -362,6 +404,9 @@ func (d *Daemon) larkOnExecFinishedSync(discKey, execID, outcome, body string) {
 }
 
 func (d *Daemon) larkOnQuestion(discKey, execID, questionID, agentName, question string, choices []string, multi bool) {
+	if d.isLocalOnlyExec(execID) {
+		return
+	}
 	if gw := d.larkGateway(); gw != nil && discKey != "" && questionID != "" {
 		go gw.OnQuestion(discKey, execID, questionID, agentName, question, choices, multi)
 	}
@@ -374,6 +419,9 @@ func (d *Daemon) larkOnQuestionAnswered(questionID, answer string) {
 }
 
 func (d *Daemon) larkOnOriginTaskUpdated(origin store.TaskOrigin) {
+	if origin.LocalOnly {
+		return
+	}
 	if gw := d.larkGateway(); gw != nil && origin.DiscussionKey != "" && origin.OriginExec != "" {
 		go gw.OnOriginTaskUpdated(origin.DiscussionKey, origin.OriginExec)
 	}

@@ -607,15 +607,18 @@ func (d *Daemon) completeNativeBotRoundFromTranscript(s *session, disc store.Dis
 
 func (d *Daemon) finalizeNativeBotRound(s *session, disc store.Discussion, t store.Task, x store.Execution, reply string) bool {
 	now := time.Now()
+	localOnlyExec := d.isLocalOnlyExec(x.ID)
 	cleanReply, cardSpec, actions := lark.ParseResultDirective(reply)
 	larkBody := cleanReply
 	isLarkTask := false
-	if b, hasLark := d.activeLarkBinding(disc.Key); hasLark && strings.EqualFold(b.ChatType, "task") {
-		isLarkTask = true
-		if stripped, _, hasTaskSpec := lark.ParseTaskResultSpec(cleanReply); hasTaskSpec {
-			// 桌面端讨论只保存剥离 posse-task 尾块后的干净正文，飞书任务回写仍传原始正文以提取 links/files/need_help。
-			cleanReply = stripped
-			larkBody = reply
+	if !localOnlyExec {
+		if b, hasLark := d.activeLarkBinding(disc.Key); hasLark && strings.EqualFold(b.ChatType, "task") {
+			isLarkTask = true
+			if stripped, _, hasTaskSpec := lark.ParseTaskResultSpec(cleanReply); hasTaskSpec {
+				// 桌面端讨论只保存剥离 posse-task 尾块后的干净正文，飞书任务回写仍传原始正文以提取 links/files/need_help。
+				cleanReply = stripped
+				larkBody = reply
+			}
 		}
 	}
 	if isLarkTask {
@@ -641,12 +644,14 @@ func (d *Daemon) finalizeNativeBotRound(s *session, disc store.Discussion, t sto
 		CreatedAt: now,
 	}
 	_, err := d.store.FinishExecution(store.FinishInput{
-		RoundCheck: store.RoundCheck{TaskID: t.ID, Exec: x.ID, Worker: s.ID},
-		Body:       cleanReply,
-		Summary:    summary,
-		TaskMsg:    doneMsg,
-		At:         now,
-		SkipAck:    true,
+		RoundCheck:    store.RoundCheck{TaskID: t.ID, Exec: x.ID, Worker: s.ID},
+		Body:          cleanReply,
+		Summary:       summary,
+		TaskMsg:       doneMsg,
+		At:            now,
+		SkipAck:       true,
+		SyncDigest:    store.NativeSyncDigest(cleanReply),
+		SyncAltDigest: store.NativeSyncDigest(reply),
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrAlreadyReported) || errors.Is(err, store.ErrStaleRound) {
@@ -662,7 +667,10 @@ func (d *Daemon) finalizeNativeBotRound(s *session, disc store.Discussion, t sto
 	d.finalizeTraceAsync(x.ID, s.ID)
 	d.taskNotify()
 	d.discKick()
-	d.larkOnExecFinishedWithCard(disc.Key, x.ID, store.ExecDone, larkBody, cardSpec, actions...)
+	d.kickNativeBotSync(s.ID)
+	if !localOnlyExec {
+		d.larkOnExecFinishedWithCard(disc.Key, x.ID, store.ExecDone, larkBody, cardSpec, actions...)
+	}
 	return true
 }
 

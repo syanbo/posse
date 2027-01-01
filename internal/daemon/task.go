@@ -444,8 +444,8 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		if rerr != nil {
 			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeInternal, "check active dispatched tasks: %v", rerr)
 		}
-		if maxDispatchedTasksPerDiscussion > 0 && len(running) >= maxDispatchedTasksPerDiscussion {
-			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "too many active dispatched tasks (%d/%d); wait for one to finish", len(running), maxDispatchedTasksPerDiscussion)
+		if activeManaged := countManagedRunningOrigins(running); maxDispatchedTasksPerDiscussion > 0 && activeManaged >= maxDispatchedTasksPerDiscussion {
+			return taskInfo{}, false, false, rpc.Errorf(rpc.CodeConflict, "too many active dispatched tasks (%d/%d); wait for one to finish", activeManaged, maxDispatchedTasksPerDiscussion)
 		}
 		// 锁定调用方当前工作区，禁止借 cwd 越界到其他项目
 		p.Caller = callerInfo.TerminalID
@@ -486,6 +486,35 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 			ReplyTo:       replyTo,
 			ThreadID:      threadID,
 			QuoteMsgID:    quoteMsgID,
+		}
+	} else if p.Caller != "" && !isDesktopRequest(ctx) {
+		// 活跃原生机器人未显式传 --dispatch 派发子任务时，自动登记纯本地托管归属：
+		// 子任务结束经 deliverOriginTaskResult 落本地托管回传卡并唤醒机器人，物理隔离飞书外发且不占 --dispatch 配额。
+		if m, merr := d.store.MemberByWorker(p.Caller); merr == nil && m.Discussion != "" && m.RemovedAt == nil {
+			if disc, derr := d.store.Discussion(m.Discussion); derr == nil && disc.Status == store.DiscussionActive && d.isNativeBotSession(disc, m) {
+				var originExec, quoteMsgID, callerOpenID string
+				trust := cmp.Or(preCallerTrust, store.TrustOwner)
+				if m.TaskID != "" {
+					if ax, axerr := d.store.ActiveExecutionForTask(m.TaskID); axerr == nil {
+						originExec = ax.ID
+						quoteMsgID = ax.Message
+						if ax.Trust != "" {
+							trust = store.MinTrust(trust, ax.Trust)
+						}
+						callerOpenID = ax.CallerOpenID
+					}
+				}
+				dispatchOrigin = &store.TaskOrigin{
+					DiscussionKey: m.Discussion,
+					MemberID:      m.ID,
+					OriginExec:    originExec,
+					ReplyTo:       "",
+					QuoteMsgID:    quoteMsgID,
+					Trust:         trust,
+					CallerOpenID:  callerOpenID,
+					LocalOnly:     true,
+				}
+			}
 		}
 	}
 	var botPtr *store.Bot
@@ -618,7 +647,7 @@ func (d *Daemon) taskStartRunWithMeta(ctx context.Context, p taskStartParams) (t
 		if notesDir != "" {
 			m.NotesDir = notesDir
 		}
-		s, err = d.startAgentLockedValidatedWithBot(w, dir, p.Agent, m, workerPromptWithBot(t, w, botPtr, botSoul, botMem, dispatchOrigin != nil), p.Cols, p.Rows, botID, env...)
+		s, err = d.startAgentLockedValidatedWithBot(w, dir, p.Agent, m, workerPromptWithBot(t, w, botPtr, botSoul, botMem, dispatchOrigin != nil && !dispatchOrigin.LocalOnly), p.Cols, p.Rows, botID, env...)
 	}
 	if err != nil {
 		d.handoff.startMu.RUnlock()
@@ -1022,6 +1051,17 @@ func isValidLarkMessageID(id string) bool {
 	return true
 }
 
+// countManagedRunningOrigins 仅统计显式 --dispatch 派出的托管子任务数，排除原生机器人自动登记的纯本地子任务。
+func countManagedRunningOrigins(origins []store.TaskOrigin) int {
+	n := 0
+	for _, o := range origins {
+		if !o.LocalOnly {
+			n++
+		}
+	}
+	return n
+}
+
 // isDispatchedTaskWorker 报告该终端是否为托管派发出的子任务 worker，用于禁止任何子任务嵌套派单。
 func (d *Daemon) isDispatchedTaskWorker(termID string) bool {
 	if termID == "" || d.store == nil {
@@ -1032,7 +1072,7 @@ func (d *Daemon) isDispatchedTaskWorker(termID string) bool {
 		return false
 	}
 	for _, t := range tasks {
-		if _, err := d.store.TaskOrigin(t.ID); err == nil {
+		if o, err := d.store.TaskOrigin(t.ID); err == nil && !o.LocalOnly {
 			return true
 		}
 	}
@@ -1054,10 +1094,13 @@ func (d *Daemon) authorizeTaskCoordinator(ctx context.Context, t store.Task, cal
 		if info.TerminalID == "" {
 			return nil
 		}
-		if d.isDispatchedTaskWorker(info.TerminalID) {
+		if !origin.LocalOnly && d.isDispatchedTaskWorker(info.TerminalID) {
 			return rpc.Errorf(rpc.CodeConflict, "dispatched task worker %s cannot control dispatched task %s", info.TerminalID, t.ID)
 		}
 		if m, merr := d.store.MemberByWorker(info.TerminalID); merr == nil && m.Discussion == origin.DiscussionKey && m.ID == origin.MemberID {
+			return nil
+		}
+		if origin.LocalOnly && t.Coordinator != "" && info.TerminalID == t.Coordinator {
 			return nil
 		}
 		return rpc.Errorf(rpc.CodeConflict, "task %s belongs to discussion %s member %s, not caller %s", t.ID, origin.DiscussionKey, origin.MemberID, info.TerminalID)
@@ -1068,12 +1111,17 @@ func (d *Daemon) authorizeTaskCoordinator(ctx context.Context, t store.Task, cal
 // cancelOriginTasksForDiscussion 在飞书 /new 重置、讨论归档或空闲 /stop 时同步关闭该讨论下全部在途托管子任务与子终端，
 // 防止旧子任务继续消耗内存/额度或在共享讨论重置后把旧结果回传进新会话。
 func (d *Daemon) cancelOriginTasksForDiscussion(discKey, memberID, reason string) int {
-	return d.cancelOriginTasks(discKey, memberID, "", reason, "", "")
+	return d.cancelOriginTasks(discKey, memberID, "", reason, "", "", true)
 }
 
 // cancelOriginTasksForDiscussionBy 终止指定讨论下某成员的在途托管子任务并记录操作人信息。
 func (d *Daemon) cancelOriginTasksForDiscussionBy(discKey, memberID, reason, actorID, actorName string) int {
-	return d.cancelOriginTasks(discKey, memberID, "", reason, actorID, actorName)
+	return d.cancelOriginTasks(discKey, memberID, "", reason, actorID, actorName, true)
+}
+
+// cancelManagedOriginTasksForDiscussionBy 仅终止显式 --dispatch 托管子任务（供飞书 /stop 隔离纯本地子任务）。
+func (d *Daemon) cancelManagedOriginTasksForDiscussionBy(discKey, memberID, reason, actorID, actorName string) int {
+	return d.cancelOriginTasks(discKey, memberID, "", reason, actorID, actorName, false)
 }
 
 // cancelOriginTasksForExec 精准取消指定执行轮次（origin_exec == execID）派出的全部在途托管子任务，
@@ -1086,10 +1134,10 @@ func (d *Daemon) cancelOriginTasksForExecBy(discKey, execID, reason, actorID, ac
 	if execID == "" {
 		return 0
 	}
-	return d.cancelOriginTasks(discKey, "", execID, reason, actorID, actorName)
+	return d.cancelOriginTasks(discKey, "", execID, reason, actorID, actorName, true)
 }
 
-func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason, actorID, actorName string) int {
+func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason, actorID, actorName string, includeLocal bool) int {
 	if discKey == "" || d.store == nil {
 		return 0
 	}
@@ -1105,6 +1153,9 @@ func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason, actorID, a
 	var workersToClose []string
 	var stoppedOrigins []store.TaskOrigin
 	for _, o := range origins {
+		if !includeLocal && o.LocalOnly {
+			continue
+		}
 		if memberID != "" && o.MemberID != memberID {
 			continue
 		}
@@ -1131,7 +1182,9 @@ func (d *Daemon) cancelOriginTasks(discKey, memberID, execID, reason, actorID, a
 		}
 	}
 	for _, o := range stoppedOrigins {
-		d.larkOnOriginTaskUpdated(o)
+		if !o.LocalOnly {
+			d.larkOnOriginTaskUpdated(o)
+		}
 	}
 	return stopped
 }
@@ -1148,17 +1201,34 @@ func (d *Daemon) stopRunningOriginTasksForWorker(workerID string) {
 	}
 	now := time.Now()
 	var updated []store.TaskOrigin
+	var localStopped []struct {
+		t store.Task
+		o store.TaskOrigin
+	}
 	for _, t := range ts {
 		origin, oerr := d.store.TaskOrigin(t.ID)
 		if oerr != nil {
 			continue
 		}
-		if ok, serr := d.store.StopOriginTask(t.ID, "stopped by the user", "user", "", false, now); serr == nil && ok {
-			updated = append(updated, origin)
+		if ok, serr := d.store.StopOriginTask(t.ID, "stopped by the user", "user", "", origin.LocalOnly, now); serr == nil && ok {
+			if origin.LocalOnly {
+				if fresh, ferr := d.store.Task(t.ID); ferr == nil {
+					t = fresh
+				}
+				localStopped = append(localStopped, struct {
+					t store.Task
+					o store.TaskOrigin
+				}{t: t, o: origin})
+			} else {
+				updated = append(updated, origin)
+			}
 		}
 	}
-	if len(updated) > 0 {
+	if len(updated) > 0 || len(localStopped) > 0 {
 		d.taskNotify()
+		for _, item := range localStopped {
+			d.deliverOriginTaskResult(item.t, item.o, store.TaskStopped, "stopped by the user", "")
+		}
 		for _, o := range updated {
 			d.larkOnOriginTaskUpdated(o)
 		}
@@ -1214,7 +1284,7 @@ func (d *Daemon) stopOriginTask(discKey, memberID, taskID, reason, actorID, acto
 	}
 	if ok {
 		d.taskNotify()
-		if notifyLark {
+		if notifyLark && !origin.LocalOnly {
 			d.larkOnOriginTaskUpdated(origin)
 		}
 	}
@@ -1259,8 +1329,8 @@ func (d *Daemon) retryOriginTask(discKey, memberID, taskID string, isOwner bool,
 	if rerr != nil {
 		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeInternal, "check active dispatched tasks: %v", rerr)
 	}
-	if maxDispatchedTasksPerDiscussion > 0 && len(running) >= maxDispatchedTasksPerDiscussion {
-		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeConflict, "too many active dispatched tasks (%d/%d); wait for one to finish", len(running), maxDispatchedTasksPerDiscussion)
+	if activeManaged := countManagedRunningOrigins(running); maxDispatchedTasksPerDiscussion > 0 && activeManaged >= maxDispatchedTasksPerDiscussion {
+		return store.Task{}, oldOrigin, rpc.Errorf(rpc.CodeConflict, "too many active dispatched tasks (%d/%d); wait for one to finish", activeManaged, maxDispatchedTasksPerDiscussion)
 	}
 	w, werr := d.store.Workspace(oldTask.WorkspaceID)
 	if werr != nil {
@@ -1412,7 +1482,7 @@ func (d *Daemon) deliverOriginTaskResult(t store.Task, origin store.TaskOrigin, 
 	if t.Title != "" {
 		fmt.Fprintf(&b, "Title: %s\n", t.Title)
 	}
-	if origin.ReplyTo != "" {
+	if !origin.LocalOnly && origin.ReplyTo != "" {
 		fmt.Fprintf(&b, "Origin Feishu message_id: %s\n", origin.ReplyTo)
 	}
 	if strings.TrimSpace(summary) != "" {
@@ -1421,7 +1491,11 @@ func (d *Daemon) deliverOriginTaskResult(t store.Task, origin store.TaskOrigin, 
 	if strings.TrimSpace(report) != "" {
 		fmt.Fprintf(&b, "\nReport file: %s\n", strings.TrimSpace(report))
 	}
-	b.WriteString("\nRead the report above and output the final Feishu Card 2.0 response for this ticket directly.")
+	if origin.LocalOnly {
+		b.WriteString("\nReview the subtask result above and continue assisting the user directly.")
+	} else {
+		b.WriteString("\nRead the report above and output the final Feishu Card 2.0 response for this ticket directly.")
+	}
 
 	// 继承发起托管子任务的原轮次信任级别与调用者身份，防止外部报障经子任务回传后自动提权为 TrustOwner；
 	// 若本条子任务经非主人重试显式降级为 TrustExternal（origin.Trust 非空），优先采用显式降级结果。
@@ -1437,13 +1511,17 @@ func (d *Daemon) deliverOriginTaskResult(t store.Task, origin store.TaskOrigin, 
 			callerAppID = ox.CallerAppID
 		}
 	}
+	clientIDPrefix := "origin-result-"
+	if origin.LocalOnly {
+		clientIDPrefix = "origin-local-"
+	}
 	_, xs, _, perr := d.store.PostMessageMulti(store.PostInput{
 		Discussion:   origin.DiscussionKey,
 		Body:         strings.TrimSpace(b.String()),
 		Quote:        origin.QuoteMsgID,
 		Target:       origin.MemberID,
 		Targets:      []string{origin.MemberID},
-		ClientID:     "origin-result-" + t.ID + "-" + status,
+		ClientID:     clientIDPrefix + t.ID + "-" + status,
 		CallerOpenID: callerOpenID,
 		CallerAppID:  callerAppID,
 		Trust:        trust,
@@ -1453,14 +1531,16 @@ func (d *Daemon) deliverOriginTaskResult(t store.Task, origin store.TaskOrigin, 
 		log.Printf("task %s: deliver origin result to discussion %s: %v", t.ID, origin.DiscussionKey, perr)
 		return
 	}
-	// 无条件为新 exec 登记所属飞书绑定、原报障 reply_to 与 thread_id（使用专用状态 origin_result，
-	// 既让 SyncTarget 在群聊下即使省略 --reply-to 也能正确发卡，又避免被网关误判为 silentTriage 吞掉异常错误卡）。
-	if bind, ok := d.activeLarkBinding(origin.DiscussionKey); ok {
-		for _, x := range xs {
-			_ = d.store.SaveLarkCard(store.LarkCard{
-				Kind: "exec", RefID: x.ID, BotID: bind.BotID, ChatID: bind.ChatID,
-				ReplyTo: origin.ReplyTo, ThreadID: origin.ThreadID, DiscussionKey: origin.DiscussionKey, Status: "origin_result",
-			})
+	// 纯本地自动挂载的原生机器人子任务严禁登记飞书执行卡，物理隔离飞书外发；
+	// 既有 --dispatch 托管子任务照常登记 origin_result 飞书卡以承接群聊原消息回复与异常错误卡。
+	if !origin.LocalOnly {
+		if bind, ok := d.activeLarkBinding(origin.DiscussionKey); ok {
+			for _, x := range xs {
+				_ = d.store.SaveLarkCard(store.LarkCard{
+					Kind: "exec", RefID: x.ID, BotID: bind.BotID, ChatID: bind.ChatID,
+					ReplyTo: origin.ReplyTo, ThreadID: origin.ThreadID, DiscussionKey: origin.DiscussionKey, Status: "origin_result",
+				})
+			}
 		}
 	}
 	d.taskNotify()
@@ -1554,12 +1634,15 @@ func (d *Daemon) taskDone(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	done := store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "done", Body: p.Summary, Outcome: status, CreatedAt: time.Now()}
 	if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil {
-		// 托管子任务不走 PTY/Stop hook 唤醒协调者，直接往讨论投递新请求并宽限回收子终端
+		// 托管子任务不走 PTY/Stop hook 唤醒协调者，直接往讨论投递新请求；
+		// 仅显式 --dispatch 托管子任务刷新飞书受理卡并宽限回收只读子终端，纯本地子任务物理隔离飞书外发且保留常规 worker 终端。
 		_ = d.store.AddMessage(done)
 		t, _ = d.store.Task(t.ID)
 		d.deliverOriginTaskResult(t, origin, status, p.Summary, p.Report)
-		d.larkOnOriginTaskUpdated(origin)
-		d.scheduleOriginWorkerReclaim(t.ID, t.Worker)
+		if !origin.LocalOnly {
+			d.larkOnOriginTaskUpdated(origin)
+			d.scheduleOriginWorkerReclaim(t.ID, t.Worker)
+		}
 		return d.taskInfo(t, nil, nil), nil
 	}
 	if err := d.postMessage(t, done); err != nil {
@@ -1635,7 +1718,7 @@ func (d *Daemon) taskAsk(ctx context.Context, raw json.RawMessage) (any, error) 
 				return nil, err
 			}
 		} else {
-			if _, oerr := d.store.TaskOrigin(t.ID); oerr == nil {
+			if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil && !origin.LocalOnly {
 				return nil, rpc.Errorf(rpc.CodeConflict, "dispatched read-only subtask cannot use posse task ask; record open questions in your report and run posse task done")
 			}
 			if t.Status != store.TaskRunning {
@@ -1973,6 +2056,7 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 	}()
 	// 先改状态，worker 终端退出时就不会再当作意外退出通知派发方。讨论任务的轮次一起记成停止、解开成员绑定，
 	// 下一轮重新启动 worker
+	stoppedLocalOrigin := false
 	if t.DiscussionID != "" {
 		if _, err := d.store.EndTask(t.ID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now()); err != nil {
 			return nil, err
@@ -1984,14 +2068,17 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 	} else if t.Status == store.TaskRunning {
 		if hasOrigin {
 			// 外部用户从桌面/CLI 关闭子任务时通知协调者；协调者自己主动关单则在同一事务内标为已通知。
+			// 纯本地子任务由外部关闭时直接走 deliverOriginTaskResult 落本地托管回传卡，故一并标为已通知防重复注记。
 			selfClose := callerInfo.TerminalID != ""
 			actorID := "user"
 			if selfClose {
 				actorID = callerInfo.TerminalID
 			}
-			if _, err := d.store.StopOriginTask(t.ID, "stopped by the user", actorID, "", selfClose, time.Now()); err != nil {
+			changed, err := d.store.StopOriginTask(t.ID, "stopped by the user", actorID, "", selfClose || origin.LocalOnly, time.Now())
+			if err != nil {
 				return nil, err
 			}
+			stoppedLocalOrigin = origin.LocalOnly && changed && !selfClose
 		} else if _, err := d.store.FinishTask(t.ID, store.TaskStopped, "", "", time.Now()); err != nil {
 			return nil, err
 		}
@@ -1999,10 +2086,13 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 	d.destroyTerminal(t.Worker, 2*time.Second)
 	d.taskNotify()
 	t, _ = d.store.Task(t.ID)
-	if t.Group != "" && t.Coordinator != "" {
+	if t.Group != "" && t.Coordinator != "" && !hasOrigin {
 		go d.deliver(t.Coordinator)
 	}
-	if hasOrigin {
+	if stoppedLocalOrigin {
+		d.deliverOriginTaskResult(t, origin, store.TaskStopped, "stopped by the user", "")
+	}
+	if hasOrigin && !origin.LocalOnly {
 		d.larkOnOriginTaskUpdated(origin)
 	}
 	d.onScheduleTaskEnded(t.ID, store.TaskStopped, "stopped by user", "", false)
@@ -2055,7 +2145,9 @@ func (d *Daemon) workerGone(terminalID, reason string) {
 			if origin, oerr := d.store.TaskOrigin(t.ID); oerr == nil {
 				t, _ = d.store.Task(t.ID)
 				d.deliverOriginTaskResult(t, origin, store.TaskExited, "worker exited unexpectedly: "+reason, "")
-				d.larkOnOriginTaskUpdated(origin)
+				if !origin.LocalOnly {
+					d.larkOnOriginTaskUpdated(origin)
+				}
 				continue
 			}
 			go d.deliver(t.Coordinator)
@@ -2611,9 +2703,12 @@ func (d *Daemon) nudgeBatchFor(terminalID string, viaHook, nativeOnly bool) nudg
 		var soleGroup string
 		multiSource := false
 		for _, m := range msgs {
-			// 托管 origin 任务通过讨论投递结果，绝不走 PTY/Stop hook 注入协调者终端（防跨单串台 B1）
-			if _, oerr := d.store.TaskOrigin(m.TaskID); oerr == nil {
-				continue
+			// 托管 origin 任务终态通过讨论投递结果，绝不走 PTY/Stop hook 注入协调者终端（防跨单串台 B1）；
+			// 纯本地子任务保留常规 question 提醒通道，仅屏蔽 done/exit。
+			if origin, oerr := d.store.TaskOrigin(m.TaskID); oerr == nil {
+				if !origin.LocalOnly || m.Kind == "done" || m.Kind == "exit" {
+					continue
+				}
 			}
 			if m.Kind == "done" {
 				if t, ok := getTask(m.TaskID); ok && t.Group != "" {

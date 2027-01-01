@@ -512,8 +512,13 @@ func (s *Store) ClearMemberNativeSession(memberID string) error {
 	if strings.TrimSpace(memberID) == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`UPDATE disc_members SET native_session_id='', native_transcript_path='', native_cwd='', apply_pending=1 WHERE id=?`, memberID)
-	return err
+	return s.withTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE disc_members SET native_session_id='', native_transcript_path='', native_cwd='', native_sync_session_id='', native_sync_turn_key='', native_sync_offset=0, apply_pending=1 WHERE id=?`, memberID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM disc_native_sync_digests WHERE member_id=?`, memberID)
+		return err
+	})
 }
 
 // MarkLarkEvent 记录事件去重键：首次返回 true，已处理过返回 false。顺手清理 7 天前的旧去重记录。

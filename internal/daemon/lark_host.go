@@ -96,6 +96,9 @@ func (h larkHost) BindingByDiscussion(discKey string) (store.LarkBinding, error)
 // 单聊绑定双向全同步，其余轮次也回写；群聊里桌面发起的轮次和成员之间互相 @ 的中间轮次不回写，
 // 只有提问（followRoot）按链根找回飞书发起的那一轮，好让主人在飞书里回答。
 func (h larkHost) SyncTarget(discKey, execID string, followRoot bool) (store.LarkBinding, string, string, bool) {
+	if execID != "" && h.d.isLocalOnlyExec(execID) {
+		return store.LarkBinding{}, "", "", false
+	}
 	bindings, err := h.d.store.LarkBindingsByDiscussion(discKey)
 	if err != nil || len(bindings) == 0 {
 		// 绑定刚因 /new 或解绑退役时，终态结果卡刷新兜底按已持久化 lark_cards 定位原会话收拢，杜绝僵尸卡
@@ -1737,7 +1740,7 @@ func (h larkHost) StatusExtras(b store.LarkBinding) lark.StatusExtras {
 		}
 	}
 	if origins, err := h.d.store.RunningTaskOriginsForDiscussion(b.DiscussionKey); err == nil {
-		out.RunningTasks = len(origins)
+		out.RunningTasks = countManagedRunningOrigins(origins)
 	}
 	return out
 }
@@ -1749,6 +1752,9 @@ func (h larkHost) RunningTasksForDiscussion(discKey string) []lark.RunningTaskRe
 	}
 	out := make([]lark.RunningTaskRef, 0, len(origins))
 	for _, o := range origins {
+		if o.LocalOnly {
+			continue
+		}
 		tk, err := h.d.store.Task(o.TaskID)
 		if err != nil {
 			continue
@@ -1772,7 +1778,7 @@ func (h larkHost) StopRunningTasksForBinding(b store.LarkBinding, operatorID, op
 	if !h.isSharedBindingDiscussion(b) {
 		memberFilter = ""
 	}
-	n := h.d.cancelOriginTasksForDiscussionBy(b.DiscussionKey, memberFilter, "stopped by the user", operatorID, operatorName)
+	n := h.d.cancelManagedOriginTasksForDiscussionBy(b.DiscussionKey, memberFilter, "stopped by the user", operatorID, operatorName)
 	if n > 0 {
 		h.d.taskNotify()
 	}
@@ -1817,6 +1823,9 @@ func (h larkHost) OriginTasksForExec(discKey, originExec string) []lark.OriginTa
 	}
 	out := make([]lark.OriginTaskRef, 0, len(origins))
 	for _, o := range origins {
+		if o.LocalOnly {
+			continue
+		}
 		tk, terr := h.d.store.Task(o.TaskID)
 		if terr != nil {
 			continue
@@ -1831,7 +1840,7 @@ func (h larkHost) OriginTaskByID(taskID string) (lark.OriginTaskRef, bool) {
 		return lark.OriginTaskRef{}, false
 	}
 	o, err := h.d.store.TaskOrigin(taskID)
-	if err != nil {
+	if err != nil || o.LocalOnly {
 		return lark.OriginTaskRef{}, false
 	}
 	tk, err := h.d.store.Task(taskID)
@@ -1846,6 +1855,11 @@ func (h larkHost) OriginTaskByID(taskID string) (lark.OriginTaskRef, bool) {
 }
 
 func (h larkHost) StopOriginTask(b store.LarkBinding, taskID, operatorID, operatorName string) (lark.OriginTaskRef, bool, error) {
+	if h.d.store != nil {
+		if o, err := h.d.store.TaskOrigin(strings.TrimSpace(taskID)); err == nil && o.LocalOnly {
+			return lark.OriginTaskRef{}, false, store.ErrNotFound
+		}
+	}
 	// 单任务按钮已显式指定 taskID 并校验 DiscussionKey 归属，不按当前默认 MemberID 限制，兼容同群 @其他成员与 /role 切换；
 	// 飞书侧回调会同步刷新受理卡，此处传 notifyLark=false 避免双重 PatchCard。
 	stopped, origin, err := h.d.stopOriginTask(b.DiscussionKey, "", taskID, "stopped by the user", operatorID, operatorName, false)
@@ -1866,6 +1880,11 @@ func (h larkHost) StopOriginTask(b store.LarkBinding, taskID, operatorID, operat
 }
 
 func (h larkHost) RetryOriginTask(b store.LarkBinding, taskID string, isOwner bool, operatorID, operatorName string) (lark.OriginTaskRef, error) {
+	if h.d.store != nil {
+		if o, err := h.d.store.TaskOrigin(strings.TrimSpace(taskID)); err == nil && o.LocalOnly {
+			return lark.OriginTaskRef{}, store.ErrNotFound
+		}
+	}
 	newTask, newOrigin, err := h.d.retryOriginTask(b.DiscussionKey, "", taskID, isOwner, operatorID, operatorName)
 	if err != nil {
 		return lark.OriginTaskRef{}, err

@@ -193,10 +193,18 @@ type session struct {
 	lastStopReply          string    // 本轮 Stop hook 携带的最后一条助手回复（未按状态摘要二次截断，受 Grok 32KB 载荷上限约束）
 	lastStopReplyTruncated bool      // Stop hook 是否标记 last_assistant_message_truncated=true
 	lastStopReplyAt        time.Time
-	pushAt                 time.Time     // 上次给手机推送这个终端的时间（push.go）
-	closed                 bool          // session.Close 已触发，用于立即取消待确认的后台投递定时器
-	closedCh               chan struct{} // 懒初始化，在 Close 时关闭
-	confirmSeq             atomic.Uint64 // 单调递增的投递确认代次，较新投递自动令旧确认失效
+	// lastSyncStop* 与 lastGrokPrompt* 专供原生机器人反向同步消费，不受 UserPromptSubmit 清除 lastStopReply 影响。
+	lastSyncStopReply     string
+	lastSyncStopTruncated bool
+	lastSyncStopAt        time.Time
+	lastSyncStopSeq       uint64
+	lastGrokPrompt        string
+	lastGrokPromptAt      time.Time
+	lastGrokPromptSeq     uint64
+	pushAt                time.Time     // 上次给手机推送这个终端的时间（push.go）
+	closed                bool          // session.Close 已触发，用于立即取消待确认的后台投递定时器
+	closedCh              chan struct{} // 懒初始化，在 Close 时关闭
+	confirmSeq            atomic.Uint64 // 单调递增的投递确认代次，较新投递自动令旧确认失效
 }
 
 func (s *session) closedDone() <-chan struct{} {
@@ -360,6 +368,47 @@ func (s *session) noteStopReplyLocked(reply string, truncated bool, at time.Time
 	s.lastStopReply = reply
 	s.lastStopReplyTruncated = truncated
 	s.lastStopReplyAt = at
+	s.lastSyncStopReply = reply
+	s.lastSyncStopTruncated = truncated
+	s.lastSyncStopAt = at
+	s.lastSyncStopSeq++
+}
+
+func (s *session) noteGrokPromptLocked(prompt string, at time.Time) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	s.lastGrokPrompt = prompt
+	s.lastGrokPromptAt = at
+	s.lastGrokPromptSeq++
+}
+
+func (s *session) syncStopReplySnapshot() (reply string, truncated bool, seq uint64, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastSyncStopReply, s.lastSyncStopTruncated, s.lastSyncStopSeq, s.lastSyncStopAt
+}
+
+func (s *session) grokPromptSnapshot() (prompt string, seq uint64, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastGrokPrompt, s.lastGrokPromptSeq, s.lastGrokPromptAt
+}
+
+func (s *session) discardSyncStopReply() {
+	s.mu.Lock()
+	s.lastSyncStopReply, s.lastSyncStopTruncated, s.lastSyncStopAt = "", false, time.Time{}
+	s.mu.Unlock()
+}
+
+func (s *session) agentProcessGroup() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agentPg
 }
 
 func (s *session) clearStopReplyLocked() {
@@ -393,6 +442,8 @@ func (s *session) resetDiscTrackingLocked() {
 	s.lastBusyAt, s.lastIdleAt = time.Time{}, time.Time{}
 	s.lastInterruptAt, s.lastUserTypingAt, s.lastRoundAt = time.Time{}, time.Time{}, time.Time{}
 	s.lastStopReply, s.lastStopReplyTruncated, s.lastStopReplyAt = "", false, time.Time{}
+	s.lastSyncStopReply, s.lastSyncStopTruncated, s.lastSyncStopAt = "", false, time.Time{}
+	s.lastGrokPrompt, s.lastGrokPromptAt = "", time.Time{}
 }
 
 func (s *session) userName() string {
@@ -1901,6 +1952,7 @@ func (d *Daemon) closeSessionLocked(s *session, grace time.Duration, forcePin, d
 		}
 		d.mu.Unlock()
 		d.sendDedup.DropTerminal(s.ID)
+		d.dropNativeBotSyncByWorker(s.ID)
 		if d.mobile != nil {
 			d.mobile.DropTerminalSendDedup(s.ID)
 		}
@@ -1913,6 +1965,7 @@ func (d *Daemon) closeSessionLocked(s *session, grace time.Duration, forcePin, d
 	}
 	d.mu.Unlock()
 	d.sendDedup.DropTerminal(s.ID)
+	d.dropNativeBotSyncByWorker(s.ID)
 	if d.mobile != nil {
 		d.mobile.DropTerminalSendDedup(s.ID)
 	}

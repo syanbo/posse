@@ -165,6 +165,17 @@ CREATE TABLE IF NOT EXISTS disc_queued_messages (
 CREATE UNIQUE INDEX IF NOT EXISTS disc_queued_messages_client ON disc_queued_messages(discussion, client_id) WHERE client_id != '';
 CREATE INDEX IF NOT EXISTS disc_queued_messages_order ON disc_queued_messages(discussion, state, sort_order, created_at);
 CREATE INDEX IF NOT EXISTS disc_queued_messages_recall ON disc_queued_messages(discussion, recalled_token) WHERE recalled_token != '';
+CREATE TABLE IF NOT EXISTS disc_native_sync_digests (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	member_id TEXT NOT NULL,
+	role TEXT NOT NULL,
+	digest TEXT NOT NULL,
+	alt_digest TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS disc_native_sync_digests_lookup ON disc_native_sync_digests(member_id, role, digest, id);
+CREATE INDEX IF NOT EXISTS disc_native_sync_digests_alt ON disc_native_sync_digests(member_id, role, alt_digest, id) WHERE alt_digest != '';
+CREATE INDEX IF NOT EXISTS disc_native_sync_digests_member_created ON disc_native_sync_digests(member_id, created_at);
 `
 
 // 讨论状态
@@ -354,6 +365,10 @@ type Member struct {
 	NativeSessionID      string `json:"nativeSessionId,omitempty"`
 	NativeTranscriptPath string `json:"nativeTranscriptPath,omitempty"`
 	NativeCWD            string `json:"nativeCwd,omitempty"`
+	// NativeSync* 持久化原生机器人终端直输反向同步的三元游标（会话 ID、末条稳定幂等键、读取偏移），不进局域网协议同步。
+	NativeSyncSessionID string `json:"nativeSyncSessionId,omitempty"`
+	NativeSyncTurnKey   string `json:"nativeSyncTurnKey,omitempty"`
+	NativeSyncOffset    int64  `json:"nativeSyncOffset,omitempty"`
 	// ApplyPending 为 true 表示配置修改在成员忙时暂存，下一轮派发前自动轮换空闲 worker 使其真正生效。
 	ApplyPending bool `json:"applyPending,omitempty"`
 }
@@ -549,7 +564,7 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	return d, err
 }
 
-const memberCols = `id,discussion,name,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,bot_id,permission,sandbox,native_agent,native_session_id,native_transcript_path,native_cwd,apply_pending`
+const memberCols = `id,discussion,name,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,bot_id,permission,sandbox,native_agent,native_session_id,native_transcript_path,native_cwd,native_sync_session_id,native_sync_turn_key,native_sync_offset,apply_pending`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
@@ -558,7 +573,7 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var applyPending int
 	err := row.Scan(&m.ID, &m.Discussion, &m.Name, &m.Agent, &m.Model, &m.Effort, &m.WorkspaceID, &m.WorkspaceLabel, &m.ConfigVersion,
 		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.BotID, &m.Permission, &m.Sandbox,
-		&m.NativeAgent, &m.NativeSessionID, &m.NativeTranscriptPath, &m.NativeCWD, &applyPending)
+		&m.NativeAgent, &m.NativeSessionID, &m.NativeTranscriptPath, &m.NativeCWD, &m.NativeSyncSessionID, &m.NativeSyncTurnKey, &m.NativeSyncOffset, &applyPending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -1245,9 +1260,13 @@ func (s *Store) updateMember(m Member, applyPending bool) (Member, error) {
 			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
 			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
 			native_cwd=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_cwd END,
+			native_sync_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_sync_session_id END,
+			native_sync_turn_key=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_sync_turn_key END,
+			native_sync_offset=CASE WHEN agent!=? OR workspace_id!=? THEN 0 ELSE native_sync_offset END,
 			rev=? WHERE id=?`,
 			m.Name, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.BotID, m.Permission, m.Sandbox, boolInt(pending),
 			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
+			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
 			rev, m.ID); err != nil {
 			return err
 		}
@@ -1305,6 +1324,10 @@ func (s *Store) RemoveMemberWithCleanup(id string, force bool, at time.Time) (ol
 			return err
 		}
 		_, err = tx.Exec(`UPDATE disc_members SET removed_at=?, task_id='', worker='', paused='', rev=? WHERE id=?`, ms(at), rev, id)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM disc_native_sync_digests WHERE member_id=?`, id)
 		return err
 	})
 	return old, cleanupAttIDs, err
@@ -1341,9 +1364,13 @@ func (s *Store) UpdateMemberApplyNow(m Member) (old, out Member, err error) {
 			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
 			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
 			native_cwd=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_cwd END,
+			native_sync_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_sync_session_id END,
+			native_sync_turn_key=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_sync_turn_key END,
+			native_sync_offset=CASE WHEN agent!=? OR workspace_id!=? THEN 0 ELSE native_sync_offset END,
 			task_id='', worker='', worker_config=0, paused='', rev=? WHERE id=?`,
 			m.Name, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.BotID, m.Permission, m.Sandbox,
 			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
+			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
 			rev, m.ID); err != nil {
 			return err
 		}
@@ -1593,6 +1620,9 @@ func (s *Store) ArchiveAndDrainDiscussion(key, reason string, at time.Time) (sto
 		if _, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused='', rev=? WHERE discussion=? AND removed_at IS NULL`, rev, key); uerr != nil {
 			return uerr
 		}
+		if _, uerr := tx.Exec(`DELETE FROM disc_native_sync_digests WHERE member_id IN (SELECT id FROM disc_members WHERE discussion=?)`, key); uerr != nil {
+			return uerr
+		}
 		if cleanupAttIDs, derr = deleteAllDiscQueuedMessagesTx(tx, key); derr != nil {
 			return derr
 		}
@@ -1767,7 +1797,11 @@ func (s *Store) RestartDiscussionSessions(discKey string, memberIDs []string, fo
 			}
 			if _, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused='',
 				native_agent='', native_session_id='', native_transcript_path='', native_cwd='',
+				native_sync_session_id='', native_sync_turn_key='', native_sync_offset=0,
 				rev=? WHERE id=?`, rev, m.ID); uerr != nil {
+				return uerr
+			}
+			if _, uerr := tx.Exec(`DELETE FROM disc_native_sync_digests WHERE member_id=?`, m.ID); uerr != nil {
 				return uerr
 			}
 			updated, uerr := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
@@ -2865,7 +2899,15 @@ func (src ContextSource) lastRequest() int64 {
 // IsUnmergeableClientID 判断该讨论消息是否对应独立执行单元（飞书入站消息、托管子任务回传结果或预发送队列提升项），
 // 禁止被 mergeFollowers 合并成同一轮，也跳过 dispatchMember 的合并防抖窗口。
 func IsUnmergeableClientID(clientID string) bool {
-	return strings.HasPrefix(clientID, "lark-") || strings.HasPrefix(clientID, "origin-result-") || strings.HasPrefix(clientID, "discq-")
+	return strings.HasPrefix(clientID, "lark-") ||
+		strings.HasPrefix(clientID, "origin-result-") ||
+		strings.HasPrefix(clientID, "origin-local-") ||
+		strings.HasPrefix(clientID, "discq-")
+}
+
+// IsLocalOriginClientID 判断该讨论消息是否由原生机器人纯本地托管子任务回传生成，严禁触发飞书外发。
+func IsLocalOriginClientID(clientID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(clientID), "origin-local-")
 }
 
 // DiscMessageClientID 返回指定讨论消息的 client_id；查不到时返回空字符串。
@@ -3349,6 +3391,9 @@ type FinishInput struct {
 	At      time.Time
 	// SkipAck 为 true 时跳过 posse discussion read 确认校验并同步推进 recv_seq（供原生机器人会话定稿使用）。
 	SkipAck bool
+	// SyncDigest / SyncAltDigest 非空时在同一事务内持久化已定稿助手回复的去重摘要，消除定稿与反向同步之间的竞态窗口。
+	SyncDigest    string
+	SyncAltDigest string
 }
 
 // FinishExecution 在同一事务里：核对轮次（任务、worker、running）、确认上下文已读完、结束任务、写任务 done 消息、
@@ -3418,7 +3463,15 @@ func (s *Store) FinishExecution(in FinishInput) (DiscMessage, error) {
 			state = ExecFailed
 		}
 		_, err = tx.Exec(`UPDATE disc_executions SET state=?, reply=?, ended_at=?, rev=? WHERE id=?`, state, reply.ID, ms(in.At), rev, x.ID)
-		return err
+		if err != nil {
+			return err
+		}
+		if in.SyncDigest != "" || in.SyncAltDigest != "" {
+			if err := recordNativeSyncDigestTx(tx, x.Member, NativeSyncRoleAssistant, in.SyncDigest, in.SyncAltDigest, in.At); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return reply, err
 }

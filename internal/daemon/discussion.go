@@ -67,6 +67,7 @@ type discState struct {
 	resume         func(w store.Workspace, name, sessionID string, m agent.Model, env ...string) (*session, error)
 	trace          discTraceState
 	softStop       softStopState
+	nativeSync     nativeSyncManager
 	promoteHoldMu  sync.Mutex
 	promoteHold    map[string]int
 	attLockMu      sync.Mutex
@@ -418,10 +419,12 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 		Reuse:  true,
 		At:     claimAt,
 	}
+	var capturedNativePrompt string
 	if native {
 		claimIn.Note = store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: store.MsgKindNativePrompt, CreatedAt: claimAt}
 		claimIn.Render = func(src store.ContextSource) (string, []store.ContextEnd) {
-			return nativeUserMessageText(src), nil
+			capturedNativePrompt = nativeUserMessageText(src)
+			return capturedNativePrompt, nil
 		}
 	} else {
 		claimIn.Note = store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "note", Body: roundNote(t.ID, x.ID), CreatedAt: claimAt}
@@ -439,6 +442,12 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 	}
 	claimed = true
 	finish(true)
+	if native {
+		if capturedNativePrompt == "" {
+			capturedNativePrompt = strings.TrimSpace(d.store.ExecutionContext(x.ID))
+		}
+		d.recordNativeSyncUserDigest(m.ID, capturedNativePrompt, "", claimAt)
+	}
 	d.recordTraceStartWithFallback(x.ID, t.Worker, true, m.Agent, m.NativeSessionID, m.NativeTranscriptPath)
 	d.taskNotify()
 	go d.deliver(t.Worker)
@@ -613,6 +622,12 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 			d.recordTraceStart(x.ID, s.ID, false)
 		}
 		if native {
+			if resumedNative {
+				d.recordNativeSyncUserDigest(m.ID, nativePrompt, "", claimAt)
+			} else {
+				d.recordNativeSyncUserDigest(m.ID, t.Spec, nativePrompt, claimAt)
+				d.initColdNativeSyncBaselineIfEmpty(m.ID, s)
+			}
 			d.syncMemberNativeSessionFor(m, s)
 		}
 		d.taskNotify()
@@ -987,6 +1002,7 @@ func (d *Daemon) discLoop(ctx context.Context) {
 			last = now
 			d.sweepIdleRunningExecutions()
 			d.dispatchAll()
+			d.syncNativeBotSessions()
 		}
 	}
 }
@@ -1133,10 +1149,12 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 		}
 		// 确认结算成功后再重置 Codex 回合状态、冻结模型与固化过程账本，防止并发 task ask 被提前固化，也避免 Codex 队列永久死锁。
 		s.resetDiscussionTurn()
+		s.discardSyncStopReply()
 		d.freezeExecModel(updated.ID, updated.Agent, updated.Worker)
 		d.finalizeTraceAsync(updated.ID, updated.Worker)
 		d.taskNotify()
 		d.discKick()
+		d.kickNativeBotSync(s.ID)
 		d.larkOnExecFinished(updated.Discussion, updated.ID, store.ExecInterrupted, reason)
 	}
 }
@@ -1210,6 +1228,9 @@ func (d *Daemon) sweepStuckOriginTasks() {
 		return
 	}
 	for _, origin := range origins {
+		if origin.LocalOnly {
+			continue
+		}
 		t, err := d.store.Task(origin.TaskID)
 		if err != nil || t.Status != store.TaskRunning {
 			continue
@@ -1357,13 +1378,15 @@ func (d *Daemon) reclaimIdleWorkers(onlyDiscussion string, forceZeroTTL bool) in
 			}
 		}
 		if s != nil {
-			// 回收空闲 PTY 前先落盘最新原生 SessionID/TranscriptPath，保障下次发消息无感 --resume。
+			// 回收空闲 PTY 前先做一次终态反向同步并落盘最新原生 SessionID/TranscriptPath，保障不漏终端直输且下次无感 --resume。
+			d.syncNativeBotSessionFor(m, s, true)
 			d.syncMemberNativeSessionFor(m, s)
 		}
 		old, ok, rerr := d.store.ReclaimIdleMemberWorker(m.ID, wid)
 		if rerr != nil || !ok {
 			continue
 		}
+		d.dropNativeBotSync(m.ID)
 		d.perms.CancelTerminal(old.Worker)
 		d.closeDiscWorker(old.TaskID, old.Worker)
 		reclaimed++

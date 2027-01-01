@@ -100,6 +100,7 @@ func (d *Daemon) stopActiveExecution(ctx context.Context, x store.Execution, opt
 					// 严格只发送 1 次 0x1b：Claude/Codex/Grok 连按多次 Esc 会弹出回退菜单或清空输入框草稿。
 					_ = s.Inject([]byte{0x1b})
 					s.resetDiscussionTurn()
+					s.discardSyncStopReply()
 					d.scheduleSoftStopFallback(softStopWatch{
 						workerID:    x.Worker,
 						memberID:    x.Member,
@@ -117,6 +118,7 @@ func (d *Daemon) stopActiveExecution(ctx context.Context, x store.Execution, opt
 				if !opts.skipKick {
 					d.discKick()
 				}
+				d.kickNativeBotSync(x.Worker)
 				d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, stopReason)
 				return struct{}{}, nil
 			}

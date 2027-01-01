@@ -1769,6 +1769,15 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 		switch {
 		case p.Event == "UserPromptSubmit" || p.Event == "SessionStart" || (p.Event == "Stop" && continued):
 			s.clearStopReplyLocked()
+			if p.Event == "SessionStart" {
+				s.lastSyncStopReply, s.lastSyncStopTruncated, s.lastSyncStopAt = "", false, time.Time{}
+				s.lastGrokPrompt, s.lastGrokPromptAt = "", time.Time{}
+			}
+			if p.Agent == "grok" && p.Event == "UserPromptSubmit" {
+				if prompt := extractHookUserPrompt(p.Payload); prompt != "" {
+					s.noteGrokPromptLocked(prompt, st.At)
+				}
+			}
 		case p.Event == "Stop" && !continued && len(st.Subagents) == 0:
 			if lastMsg, truncated := agent.LastAssistantMessageInfo(p.Payload); lastMsg != "" {
 				s.noteStopReplyLocked(lastMsg, truncated, st.At)
@@ -2017,6 +2026,7 @@ func (d *Daemon) exitAgentFor(s *session, st host.AgentState, wantGen uint64, wa
 		return s.Agent()
 	}
 	s.chatQueue.clearAndCleanup()
+	d.dropNativeBotSyncByWorker(s.ID)
 	s.noteStatus(prev.Status, st.Status)
 	if (prev.Status == agent.StatusWaiting) != (st.Status == agent.StatusWaiting) && (s.discWorker.Load() || s.taskWorker) {
 		d.perms.BumpListRev()
@@ -2053,6 +2063,12 @@ func (d *Daemon) afterAgentWithBusy(s *session, prev host.AgentState, st host.Ag
 	}
 	if st.SessionID != "" && (st.SessionID != prev.SessionID || st.TranscriptPath != prev.TranscriptPath) {
 		go d.syncMemberNativeSession(s)
+		if s.discWorker.Load() {
+			d.kickNativeBotSync(s.ID)
+		}
+	}
+	if s.discWorker.Load() && (st.Event == "UserPromptSubmit" || st.Event == "Stop") {
+		d.kickNativeBotSync(s.ID)
 	}
 	if recordBusy && (st.Status == agent.StatusWorking || st.Status == agent.StatusWaiting) {
 		s.noteBusy(st.At)
@@ -2080,6 +2096,9 @@ func (d *Daemon) afterAgentWithBusy(s *session, prev host.AgentState, st host.Ag
 		go d.deliver(s.ID)
 		// 讨论 worker 汇报后停到输入框，下一轮这时才能派
 		d.discKick()
+		if s.discWorker.Load() {
+			d.kickNativeBotSync(s.ID)
+		}
 		d.maybeScheduleChatQueueDequeue(s)
 		// OSC done 若比 Stop/StopFailure/StopCancelled hook 早到，会先推入 idle 并排入旧 idleAt 定时器；
 		// 随后回合结束 hook 刷新 lastIdleAt 后需补排一次复核，避免旧定时器因时间戳变化放弃而多等一轮 3s 巡检。
@@ -2163,6 +2182,7 @@ func (d *Daemon) checkAgentGone(s *session) {
 	_, args := agent.OfProcess(pg)
 	log.Printf("terminal %s: %s gone, process group %d is now %q", s.ID, name, pg, args)
 	s.chatQueue.clearAndCleanup()
+	d.dropNativeBotSyncByWorker(s.ID)
 	s.markRead()
 	d.refreshAwake()
 	go d.workerGone(s.ID, "worker agent exited before reporting")

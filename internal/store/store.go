@@ -230,6 +230,9 @@ func Open(path string) (*Store, error) {
 		{"disc_members", "native_session_id", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_members", "native_transcript_path", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_members", "native_cwd", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "native_sync_session_id", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "native_sync_turn_key", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "native_sync_offset", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
@@ -318,6 +321,7 @@ func Open(path string) (*Store, error) {
 		{"task_origins", "retried_by_name", "TEXT NOT NULL DEFAULT ''"},
 		{"task_origins", "coord_notified_at", "INTEGER"},
 		{"task_origins", "coord_notified_exec", "TEXT NOT NULL DEFAULT ''"},
+		{"task_origins", "local_only", "INTEGER NOT NULL DEFAULT 0"},
 		{"lark_task_runs", "generation", "INTEGER NOT NULL DEFAULT 1"},
 		{"lark_task_runs", "app_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_task_runs", "execution_id", "TEXT NOT NULL DEFAULT ''"},
