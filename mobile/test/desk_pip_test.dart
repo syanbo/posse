@@ -1099,6 +1099,242 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 15)),
   );
+
+  testWidgets(
+    'DeskPipController preserves resumeToken/hasFrame on transient closed error and resumes seamlessly on new RPC',
+    (tester) async {
+      final rpc1 = _WarmPipRpc();
+      final rpc2 = _WarmPipRpc();
+      final receiver = _WarmPipReceiver();
+      final model = _SwappablePipModel(rpc1);
+      addTearDown(model.dispose);
+      addTearDown(rpc1.frames.close);
+      addTearDown(rpc2.frames.close);
+      addTearDown(receiver.frames.close);
+
+      final ctrl = DeskPipController(model);
+      addTearDown(ctrl.dispose);
+
+      unawaited(
+        ctrl.open(
+          initialSize: const Size(390, 844),
+          receiverOverride: receiver,
+        ),
+      );
+      for (var i = 0; i < 10 && !rpc1.frames.hasListener; i++) {
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      rpc1.frames.add({
+        'type': 'ready',
+        'port': 9001,
+        'codec': 'hevc',
+        'nonceB64': base64.encode(Uint8List(16)),
+        'pause': true,
+        'resume': {'token': 'tok-pip-closed', 'graceSec': 60},
+      });
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      receiver.frames.add(
+        const DeskStats(
+          video: true,
+          hasFrame: true,
+          linkAlive: true,
+          width: 1600,
+          height: 900,
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+      expect(ctrl.up, isTrue);
+      expect(ctrl.warmState.resumeToken, 'tok-pip-closed');
+      expect(ctrl.warmState.hasFrame, isTrue);
+      final texBefore = ctrl.textureId;
+      expect(texBefore, isNotNull);
+
+      // 模拟瞬时断链：旧流先抛出 RpcException('closed')
+      rpc1.frames.addError(RpcException('closed', 'connection closed'));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+      // 必须保留 resumeToken、hasFrame 与纹理，不进入 failed/disconnected 黑屏
+      expect(ctrl.warmState.resumeToken, 'tok-pip-closed');
+      expect(ctrl.warmState.hasFrame, isTrue);
+      expect(ctrl.textureId, texBefore);
+      expect(ctrl.errorCode, isNull);
+      expect(ctrl.resuming, isTrue);
+
+      // 新 RPC 到位后自动走 desk.resume + rekey 无缝续接
+      model.swapRpc(rpc2);
+      for (var i = 0; i < 10 && !rpc2.frames.hasListener; i++) {
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      expect(
+        rpc2.subscribes.any(
+          (s) => s.$1 == 'desk.resume' && s.$2['token'] == 'tok-pip-closed',
+        ),
+        isTrue,
+      );
+      rpc2.frames.add({
+        'type': 'ready',
+        'port': 9002,
+        'codec': 'hevc',
+        'nonceB64': base64.encode(Uint8List(16)),
+        'pause': true,
+        'resumed': true,
+        'resume': {'token': 'tok-pip-2', 'graceSec': 60},
+      });
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      receiver.frames.add(
+        const DeskStats(
+          video: true,
+          hasFrame: true,
+          linkAlive: true,
+          width: 1600,
+          height: 900,
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+      expect(receiver.calls, contains('rekey'));
+      expect(ctrl.up, isTrue);
+      expect(ctrl.resuming, isFalse);
+
+      await tester.runAsync(() => ctrl.close());
+    },
+    timeout: const Timeout(Duration(seconds: 15)),
+  );
+
+  testWidgets(
+    'DeskPipController reconnects automatically instead of freezing after background pause timeout or background stream end',
+    (tester) async {
+      var now = DateTime(2027, 1, 1, 12, 0, 0);
+      final rpc = _WarmPipRpc();
+      final receiver = _WarmPipReceiver();
+      final model = _SwappablePipModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+
+      final ctrl = DeskPipController(model, clock: () => now);
+      addTearDown(ctrl.dispose);
+
+      Future<void> pumpTicks([int count = 6]) async {
+        for (var i = 0; i < count; i++) {
+          await tester.pump();
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        }
+      }
+
+      unawaited(
+        ctrl.open(
+          initialSize: const Size(390, 844),
+          receiverOverride: receiver,
+        ),
+      );
+      await pumpTicks(10);
+      rpc.frames.add({
+        'type': 'ready',
+        'port': 9001,
+        'codec': 'hevc',
+        'nonceB64': base64.encode(Uint8List(16)),
+        'pause': true,
+        'resume': {'token': 'tok-bg-1', 'graceSec': 60},
+      });
+      await pumpTicks();
+      receiver.frames.add(
+        const DeskStats(
+          video: true,
+          hasFrame: true,
+          linkAlive: true,
+          width: 1600,
+          height: 900,
+        ),
+      );
+      await pumpTicks();
+      expect(ctrl.up, isTrue);
+      expect(
+        rpc.subscribes.where((s) => s.$1 == 'desk.subscribe').length,
+        1,
+      );
+
+      // 场景 1：退后台后进程被挂起超过 60s（Timer 未触发），回前台不得卡在过期暂停态，自动重新拉流
+      ctrl.didChangeAppLifecycleState(AppLifecycleState.paused);
+      await pumpTicks();
+      now = now.add(const Duration(seconds: 120));
+      ctrl.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await pumpTicks(10);
+
+      expect(
+        rpc.subscribes.where((s) => s.$1 == 'desk.subscribe').length,
+        2,
+      );
+      rpc.frames.add({
+        'type': 'ready',
+        'port': 9002,
+        'codec': 'hevc',
+        'nonceB64': base64.encode(Uint8List(16)),
+        'pause': true,
+        'resume': {'token': 'tok-bg-2', 'graceSec': 60},
+      });
+      await pumpTicks();
+      receiver.frames.add(
+        const DeskStats(
+          video: true,
+          hasFrame: true,
+          linkAlive: true,
+          width: 1600,
+          height: 900,
+        ),
+      );
+      await pumpTicks();
+      expect(ctrl.up, isTrue);
+
+      // 场景 2：退后台期间服务端因超时推 end 帧使 warm.phase 回到 idle（但 visible 仍为 true），
+      // 回前台须自动重新订阅拉流，不得被 open() 的 if (_visible) return 短路冻结。
+      ctrl.didChangeAppLifecycleState(AppLifecycleState.paused);
+      await pumpTicks();
+      rpc.frames.add({'type': 'end', 'reason': 'timeout'});
+      await pumpTicks();
+      expect(ctrl.visible, isTrue);
+      expect(ctrl.up, isFalse);
+
+      ctrl.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await pumpTicks(10);
+
+      expect(
+        rpc.subscribes.where((s) => s.$1 == 'desk.subscribe').length,
+        3,
+      );
+      rpc.frames.add({
+        'type': 'ready',
+        'port': 9003,
+        'codec': 'hevc',
+        'nonceB64': base64.encode(Uint8List(16)),
+        'pause': true,
+        'resume': {'token': 'tok-bg-3', 'graceSec': 60},
+      });
+      await pumpTicks();
+      receiver.frames.add(
+        const DeskStats(
+          video: true,
+          hasFrame: true,
+          linkAlive: true,
+          width: 1600,
+          height: 900,
+        ),
+      );
+      await pumpTicks();
+      expect(ctrl.up, isTrue);
+
+      await tester.runAsync(() => ctrl.close());
+    },
+    timeout: const Timeout(Duration(seconds: 15)),
+  );
 }
 
 class _MemoryPasswordStore extends DeskPasswordStore {
@@ -1227,6 +1463,110 @@ class _FakePipModel extends PosseAppModel {
 
   @override
   final PhoneRpc rpc;
+
+  @override
+  PairingOffer? get offer => PairingOffer(
+    endpoint: 'ws://127.0.0.1:6789',
+    endpoints: const ['ws://127.0.0.1:6789'],
+    publicKeyB64: 'pip-test-key',
+    deviceToken: 'tok',
+  );
+
+  @override
+  String get connectedUrl => 'ws://127.0.0.1:6789';
+}
+
+class _WarmPipReceiver extends _FakePipReceiver {
+  final calls = <String>[];
+
+  @override
+  Future<int> start({
+    String? host,
+    int? port,
+    String? tsHost,
+    int? tsPort,
+    String? relay,
+    Uint8List? relayToken,
+    required Uint8List keyToPhone,
+    required Uint8List keyToMac,
+    DeskCodec codec = DeskCodec.hevc,
+    bool nack = false,
+  }) async {
+    calls.add('start');
+    return 1;
+  }
+
+  @override
+  Future<int> rekey({
+    String? host,
+    int? port,
+    String? tsHost,
+    int? tsPort,
+    String? relay,
+    Uint8List? relayToken,
+    required Uint8List keyToPhone,
+    required Uint8List keyToMac,
+    DeskCodec codec = DeskCodec.hevc,
+    bool nack = false,
+  }) async {
+    calls.add('rekey');
+    return 1;
+  }
+
+  @override
+  Future<void> pause() async {
+    calls.add('pause');
+  }
+
+  @override
+  Future<void> resume() async {
+    calls.add('resume');
+  }
+
+  @override
+  Future<void> stop() async {
+    calls.add('stop');
+  }
+}
+
+class _WarmPipRpc extends _FakePipRpc {
+  final subscribes = <(String, Map<String, Object?>)>[];
+
+  @override
+  Future<RpcStream> subscribe(
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    subscribes.add((method, Map<String, Object?>.of(params)));
+    return RpcStream(method, frames.stream, () async {});
+  }
+
+  @override
+  Future<Map<String, Object?>> call(
+    String method,
+    Map<String, Object?> params, {
+    Duration? timeout,
+  }) async {
+    if (method == 'desk.pause') {
+      return {'paused': params['paused'] == true, 'graceSec': 60};
+    }
+    return super.call(method, params, timeout: timeout);
+  }
+}
+
+class _SwappablePipModel extends PosseAppModel {
+  _SwappablePipModel(this._rpc)
+    : super(store: MemoryPairingStore(), settingsStore: MemorySettingsStore());
+
+  PhoneRpc? _rpc;
+
+  @override
+  PhoneRpc? get rpc => _rpc;
+
+  void swapRpc(PhoneRpc? next) {
+    _rpc = next;
+    notifyListeners();
+  }
 
   @override
   PairingOffer? get offer => PairingOffer(

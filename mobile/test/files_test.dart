@@ -839,6 +839,7 @@ void _svgTextTests() {
 
 class _TextCacheRpc extends _FilesRpc {
   String textContent = 'v1';
+  bool textTruncated = false;
   Completer<Map<String, Object?>>? pendingRead;
   RpcException? readError;
   var readCount = 0;
@@ -856,7 +857,7 @@ class _TextCacheRpc extends _FilesRpc {
         return pending.future;
       }
       if (readError case final err?) throw err;
-      return {'content': textContent, 'truncated': false};
+      return {'content': textContent, 'truncated': textTruncated};
     }
     return super.call(method, params, timeout: timeout);
   }
@@ -1150,6 +1151,33 @@ void _cacheTests() {
       await tester.tap(find.text('源码'));
       await tester.pumpAndSettle();
       expect(find.text('not valid svg content'), findsOneWidget);
+
+      // >512KB 截断 SVG 按安全降级提示展示，不交给 SvgPicture 闪红错，切到源码仍可看原文与截断提示。
+      await tester.pumpWidget(const SizedBox());
+      rpc
+        ..textContent = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0'
+        ..textTruncated = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FileViewer(model: model, worktree: 'w', path: 'huge.svg'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('files-svg-too-large')), findsOneWidget);
+      expect(find.byType(ZoomImage), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is SvgPicture && w.bytesLoader is SvgBytesLoader,
+        ),
+        findsNothing,
+      );
+      expect(find.text('无法渲染这个 SVG'), findsNothing);
+      expect(find.textContaining('512 KB'), findsOneWidget);
+
+      await tester.tap(find.text('源码'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('<svg'), findsOneWidget);
+      expect(find.text('文件太大，只显示前 512 KB'), findsOneWidget);
     },
   );
 }

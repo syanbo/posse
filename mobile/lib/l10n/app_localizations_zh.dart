@@ -4377,4 +4377,37 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get discLarkLocalShort => '仅本地';
+
+  @override
+  String get chatContextCatCachedInput => '缓存输入';
+
+  @override
+  String get chatContextCatCacheWrite => '缓存写入';
+
+  @override
+  String get chatContextCatNewInput => '新增输入';
+
+  @override
+  String get chatContextCatOutput => '输出';
+
+  @override
+  String get chatContextCatReasoning => '推理';
+
+  @override
+  String get chatContextCatRules => '规则文件';
+
+  @override
+  String get chatContextCatCustomAgents => '自定义子代理';
+
+  @override
+  String get chatContextCatSlashCommands => '斜杠命令';
+
+  @override
+  String get chatContextCatSummarized => '历史摘要';
+
+  @override
+  String get chatContextSecMcpServers => 'MCP 服务';
+
+  @override
+  String get filesSvgTooLarge => 'SVG 超过 512 KB，暂不预览，可查看源码或保存';
 }

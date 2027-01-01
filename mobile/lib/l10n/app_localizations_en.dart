@@ -4558,4 +4558,38 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discLarkLocalShort => 'Local only';
+
+  @override
+  String get chatContextCatCachedInput => 'Cached input';
+
+  @override
+  String get chatContextCatCacheWrite => 'Cache write';
+
+  @override
+  String get chatContextCatNewInput => 'New input';
+
+  @override
+  String get chatContextCatOutput => 'Output';
+
+  @override
+  String get chatContextCatReasoning => 'Reasoning';
+
+  @override
+  String get chatContextCatRules => 'Rules';
+
+  @override
+  String get chatContextCatCustomAgents => 'Custom agents';
+
+  @override
+  String get chatContextCatSlashCommands => 'Slash commands';
+
+  @override
+  String get chatContextCatSummarized => 'Summarized conversation';
+
+  @override
+  String get chatContextSecMcpServers => 'MCP servers';
+
+  @override
+  String get filesSvgTooLarge =>
+      'SVG is over 512 KB; view source or save to open';
 }

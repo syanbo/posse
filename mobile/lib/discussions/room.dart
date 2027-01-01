@@ -1032,11 +1032,37 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   Future<void> openDiscContextSheet() async {
     final memberId = activeContextMemberId();
     final brief = activeMemberContext();
+    final mem = memberId.isEmpty
+        ? null
+        : state.members
+              .where((m) => discText(m, 'id') == memberId)
+              .firstOrNull;
+    final term = mem == null
+        ? const <String, Object?>{}
+        : discMap(mem['terminal']);
+    final agent = [
+      brief?.agent ?? '',
+      if (mem != null) discText(mem, 'nativeAgent'),
+      if (mem != null) discText(mem, 'agent'),
+      discText(term, 'agent'),
+    ].firstWhere((s) => s.isNotEmpty, orElse: () => '');
+    final sessionId = [
+      brief?.sessionId ?? '',
+      if (mem != null) discText(mem, 'nativeSessionId'),
+      if (mem != null) discText(mem, 'nativeSyncSessionId'),
+      discText(term, 'sessionId'),
+    ].firstWhere((s) => s.isNotEmpty, orElse: () => '');
+    final transcriptPath = mem == null
+        ? ''
+        : discText(mem, 'nativeTranscriptPath');
     await showChatContextBreakdownSheet(
       context,
       model: widget.api.model,
       discussion: widget.room,
       member: memberId.isNotEmpty ? memberId : null,
+      agent: agent.isNotEmpty ? agent : null,
+      sessionId: sessionId.isNotEmpty ? sessionId : null,
+      transcriptPath: transcriptPath.isNotEmpty ? transcriptPath : null,
       initial: brief?.toBreakdown(),
     );
   }
@@ -2634,17 +2660,17 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                 (attachments.isNotEmpty || recalledAttachments.isNotEmpty);
             final composerReserve = !writable
                 ? (68.0 + safeBottom)
-                : (64.0 +
+                : (96.0 +
                       (!locked && answering.isEmpty && isLarkGroup
                           ? 32.0
                           : 0.0) +
-                      (locked ? 36.0 : 0.0) +
-                      (hasTrayAtts ? 60.0 : 0.0) +
-                      (quote.isNotEmpty || answering.isNotEmpty ? 36.0 : 0.0) +
+                      (locked ? 40.0 : 0.0) +
+                      (hasTrayAtts ? 76.0 : 0.0) +
+                      (quote.isNotEmpty || answering.isNotEmpty ? 40.0 : 0.0) +
                       (input.text.contains('\n') || input.text.length > 40
-                          ? 72.0
+                          ? 96.0
                           : 0.0) +
-                      (voice.hasFailedRetry ? 40.0 : 0.0) +
+                      (voice.hasFailedRetry ? 48.0 : 0.0) +
                       safeBottom);
             final dockMaxHeight = max(
               0.0,

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../app_state.dart';
 import '../chat/anchor.dart';
@@ -41,6 +42,8 @@ class HistoryScreen extends StatefulWidget {
 const _historyPageSize = 60;
 const _historyRetryCooldown = Duration(seconds: 3);
 const _historyIndexingPollDelay = Duration(seconds: 2);
+const _historyRowDividerInset = 52.0;
+const _historyPrefetchExtent = 250.0;
 
 class _TimeBucketState {
   _TimeBucketState({
@@ -948,6 +951,57 @@ class _HistoryScreenState extends State<HistoryScreen> {
     );
   }
 
+  Widget _pagedSectionSliver(
+    BuildContext context, {
+    required List<HistorySession> sessions,
+    required DateTime now,
+    Widget? sentinel,
+  }) {
+    final c = PosseColors.of(context);
+    const radius = Radius.circular(Rd.card);
+    final hasTail = sentinel != null;
+    final total = sessions.length + (hasTail ? 1 : 0);
+    return SliverList.builder(
+      itemCount: total,
+      itemBuilder: (context, i) {
+        if (i == sessions.length) return sentinel!;
+        final first = i == 0;
+        final last = i == sessions.length - 1;
+        final row = _row(context, sessions[i], now);
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            0,
+            16,
+            last ? (hasTail ? 0 : 20) : 0,
+          ),
+          child: Material(
+            color: c.card,
+            borderRadius: BorderRadius.vertical(
+              top: first ? radius : Radius.zero,
+              bottom: last ? radius : Radius.zero,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                row,
+                if (!last)
+                  Padding(
+                    padding: const EdgeInsets.only(
+                      left: _historyRowDividerInset,
+                    ),
+                    child: Divider(height: 1, thickness: 1, color: c.line),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   List<Widget> _pagedTimeGroup(
     BuildContext context,
     _TimeBucketState bucket,
@@ -956,6 +1010,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
   ) {
     final label = historyTimeBucketLabel(context.l10n, bucket.index);
     final open = _open[label] ?? first;
+    final showSentinel =
+        open && (bucket.hasMore || bucket.loading || bucket.error != null);
+    final sentinel = showSentinel
+        ? _LoadMoreSentinel(
+            key: ValueKey('tb-$_seq-${bucket.index}'),
+            loading: bucket.loading,
+            error: bucket.error,
+            onTrigger: () => unawaited(_loadBucketPage(bucket)),
+            onRetry: () => unawaited(_loadBucketPage(bucket, manual: true)),
+          )
+        : null;
     return [
       _groupHeaderSliver(
         context,
@@ -976,23 +1041,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
           }
         },
       ),
-      if (open && bucket.sessions.isNotEmpty)
-        SliverSection(
-          inset: 52,
-          itemCount: bucket.sessions.length,
-          itemBuilder: (context, i) => _row(context, bucket.sessions[i], now),
-        ),
-      if (open && (bucket.hasMore || bucket.loading || bucket.error != null))
-        SliverToBoxAdapter(
-          child: _LoadMoreSentinel(
-            key: ValueKey(
-              'tb-$_seq-${bucket.index}-${bucket.sessions.length}-${bucket.nextCursor}',
-            ),
-            loading: bucket.loading,
-            error: bucket.error,
-            onTrigger: () => unawaited(_loadBucketPage(bucket)),
-            onRetry: () => unawaited(_loadBucketPage(bucket, manual: true)),
-          ),
+      if (open && (bucket.sessions.isNotEmpty || sentinel != null))
+        _pagedSectionSliver(
+          context,
+          sessions: bucket.sessions,
+          now: now,
+          sentinel: sentinel,
         ),
     ];
   }
@@ -1004,6 +1058,25 @@ class _HistoryScreenState extends State<HistoryScreen> {
     DateTime now,
   ) {
     final open = _open[group.label] ?? first;
+    final showSentinel =
+        open && (group.hasMore || group.loading || group.error != null);
+    final sentinel = showSentinel
+        ? _LoadMoreSentinel(
+            key: ValueKey('fg-$_seq-${group.label}'),
+            loading: group.loading,
+            error: group.error,
+            onTrigger: () => unawaited(
+              _loadFolderGroupPage(group, initial: !group.dedicatedLoaded),
+            ),
+            onRetry: () => unawaited(
+              _loadFolderGroupPage(
+                group,
+                initial: !group.dedicatedLoaded,
+                manual: true,
+              ),
+            ),
+          )
+        : null;
     return [
       _groupHeaderSliver(
         context,
@@ -1021,31 +1094,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
           }
         },
       ),
-      if (open && group.sessions.isNotEmpty)
-        SliverSection(
-          inset: 52,
-          itemCount: group.sessions.length,
-          itemBuilder: (context, i) => _row(context, group.sessions[i], now),
-        ),
-      if (open && (group.hasMore || group.loading || group.error != null))
-        SliverToBoxAdapter(
-          child: _LoadMoreSentinel(
-            key: ValueKey(
-              'fg-$_seq-${group.label}-${group.dedicatedLoaded}-${group.sessions.length}-${group.nextCursor}',
-            ),
-            loading: group.loading,
-            error: group.error,
-            onTrigger: () => unawaited(
-              _loadFolderGroupPage(group, initial: !group.dedicatedLoaded),
-            ),
-            onRetry: () => unawaited(
-              _loadFolderGroupPage(
-                group,
-                initial: !group.dedicatedLoaded,
-                manual: true,
-              ),
-            ),
-          ),
+      if (open && (group.sessions.isNotEmpty || sentinel != null))
+        _pagedSectionSliver(
+          context,
+          sessions: group.sessions,
+          now: now,
+          sentinel: sentinel,
         ),
     ];
   }
@@ -1221,11 +1275,24 @@ class _LoadMoreSentinel extends StatefulWidget {
 
 class _LoadMoreSentinelState extends State<_LoadMoreSentinel> {
   var _triggered = false;
+  var _checkScheduled = false;
+  ScrollPosition? _position;
 
   @override
   void initState() {
     super.initState();
-    _maybeTrigger();
+    _scheduleCheck();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextPos = Scrollable.maybeOf(context)?.position;
+    if (!identical(_position, nextPos)) {
+      _position?.removeListener(_onScroll);
+      _position = nextPos;
+      _position?.addListener(_onScroll);
+    }
   }
 
   @override
@@ -1237,18 +1304,53 @@ class _LoadMoreSentinelState extends State<_LoadMoreSentinel> {
         oldWidget.error != null && widget.error == null && !widget.loading;
     if (finishedLoad || clearedError) {
       _triggered = false;
-      _maybeTrigger();
+      _scheduleCheck();
     }
   }
 
-  void _maybeTrigger() {
+  @override
+  void dispose() {
+    _position?.removeListener(_onScroll);
+    _position = null;
+    super.dispose();
+  }
+
+  void _onScroll() {
     if (_triggered || widget.loading || widget.error != null) return;
-    _triggered = true;
+    _checkVisibilityAndTrigger();
+  }
+
+  void _scheduleCheck() {
+    if (_checkScheduled || _triggered || widget.loading || widget.error != null) {
+      return;
+    }
+    _checkScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !widget.loading && widget.error == null) {
-        widget.onTrigger();
-      }
+      _checkScheduled = false;
+      _checkVisibilityAndTrigger();
     });
+  }
+
+  bool _isNearViewport() {
+    final pos = _position ?? Scrollable.maybeOf(context)?.position;
+    if (pos == null || !pos.hasViewportDimension || !pos.hasPixels) {
+      return true;
+    }
+    final ro = context.findRenderObject();
+    if (ro == null || !ro.attached) return false;
+    final viewport = RenderAbstractViewport.maybeOf(ro);
+    if (viewport == null) return true;
+    final reveal = viewport.getOffsetToReveal(ro, 0.0).offset;
+    return reveal <= pos.pixels + pos.viewportDimension + _historyPrefetchExtent;
+  }
+
+  void _checkVisibilityAndTrigger() {
+    if (!mounted || _triggered || widget.loading || widget.error != null) {
+      return;
+    }
+    if (!_isNearViewport()) return;
+    _triggered = true;
+    widget.onTrigger();
   }
 
   @override

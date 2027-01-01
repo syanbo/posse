@@ -1260,6 +1260,58 @@ class ChatQueueTray extends StatelessWidget {
   ) {
     final shownThumbs = entry.thumbs.take(3).toList();
     final extraCount = entry.thumbs.length - shownThumbs.length;
+    final hasTags = entry.sourceTag.isNotEmpty || entry.syncToLark;
+    final compactActionStyle = IconButton.styleFrom(
+      padding: EdgeInsets.zero,
+      minimumSize: const Size(28, 28),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+    Widget buildTagBadges() => Wrap(
+      spacing: 4,
+      runSpacing: 2,
+      children: [
+        if (entry.sourceTag.isNotEmpty)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 88),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: c.soft(c.sky),
+                borderRadius: BorderRadius.circular(Rd.small),
+              ),
+              child: Text(
+                entry.sourceTag,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: Fs.tiny, color: c.sky),
+              ),
+            ),
+          ),
+        if (entry.syncToLark)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: c.soft(c.sky),
+              borderRadius: BorderRadius.circular(Rd.small),
+            ),
+            child: Text(
+              l.chatQueueSyncLarkTag,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: Fs.tiny, color: c.sky),
+            ),
+          ),
+      ],
+    );
+    final summaryText = Text(
+      entry.summary,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: Fs.small,
+        color: entry.summaryMuted ? c.muted : c.text,
+      ),
+    );
     return Padding(
       key: Key('chat-queue-item-${entry.id}'),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
@@ -1301,51 +1353,79 @@ class ChatQueueTray extends StatelessWidget {
                 ),
               ),
             ],
-            const SizedBox(width: 8),
-          ],
-          if (entry.sourceTag.isNotEmpty) ...[
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 96),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: c.soft(c.sky),
-                  borderRadius: BorderRadius.circular(Rd.small),
-                ),
-                child: Text(
-                  entry.sourceTag,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: Fs.tiny, color: c.sky),
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-          ],
-          if (entry.syncToLark) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: c.soft(c.sky),
-                borderRadius: BorderRadius.circular(Rd.small),
-              ),
-              child: Text(
-                l.chatQueueSyncLarkTag,
-                style: TextStyle(fontSize: Fs.tiny, color: c.sky),
-              ),
-            ),
             const SizedBox(width: 6),
           ],
           Expanded(
-            child: Text(
-              entry.summary,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: Fs.small,
-                color: entry.summaryMuted ? c.muted : c.text,
-              ),
-            ),
+            child: !hasTags
+                ? summaryText
+                : shownThumbs.isNotEmpty
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      buildTagBadges(),
+                      const SizedBox(height: 2),
+                      summaryText,
+                    ],
+                  )
+                : Row(
+                    children: [
+                      if (entry.sourceTag.isNotEmpty) ...[
+                        Flexible(
+                          flex: 0,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 88),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.soft(c.sky),
+                                borderRadius: BorderRadius.circular(Rd.small),
+                              ),
+                              child: Text(
+                                entry.sourceTag,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: Fs.tiny,
+                                  color: c.sky,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      if (entry.syncToLark) ...[
+                        Flexible(
+                          flex: 0,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: c.soft(c.sky),
+                              borderRadius: BorderRadius.circular(Rd.small),
+                            ),
+                            child: Text(
+                              l.chatQueueSyncLarkTag,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: Fs.tiny,
+                                color: c.sky,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Expanded(child: summaryText),
+                    ],
+                  ),
           ),
           const SizedBox(width: 4),
           if (entry.canSendNow && onSendNow != null)
@@ -1354,8 +1434,8 @@ class ChatQueueTray extends StatelessWidget {
               tooltip: entry.isExternal
                   ? l.chatQueuePreempt
                   : l.chatQueueSendNow,
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(),
+              style: compactActionStyle,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
               visualDensity: VisualDensity.compact,
               onPressed: entry.busy ? null : () => onSendNow!(entry),
               icon: ReiconView(
@@ -1368,8 +1448,8 @@ class ChatQueueTray extends StatelessWidget {
             IconButton(
               key: Key('chat-queue-recall-${entry.id}'),
               tooltip: l.chatQueueRecall,
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(),
+              style: compactActionStyle,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
               visualDensity: VisualDensity.compact,
               onPressed: entry.busy ? null : () => onRecall!(entry),
               icon: ReiconView(
@@ -1384,8 +1464,8 @@ class ChatQueueTray extends StatelessWidget {
               tooltip: entry.isExternal
                   ? l.chatQueueCancelExec
                   : l.chatQueueRemove,
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(),
+              style: compactActionStyle,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
               visualDensity: VisualDensity.compact,
               onPressed: entry.busy ? null : () => onRemove!(entry),
               icon: ReiconView(
@@ -1845,18 +1925,24 @@ class _ChatContextBreakdownSheetState
   void initState() {
     super.initState();
     _data = widget.initial;
-    unawaited(_load(refresh: false));
+    // initState 同步阶段不可访问 context.l10n（dependOnInheritedWidget），统一延后到微任务等挂载完成。
+    unawaited(
+      Future<void>.microtask(() {
+        if (!mounted) return;
+        unawaited(_load(refresh: false));
+      }),
+    );
   }
 
   Future<void> _load({required bool refresh}) async {
     final rpc = widget.model.rpc;
     if (rpc == null) {
-      if (mounted) {
-        setState(() {
-          _loading = false;
-          _error = context.l10n.errorNotConnected;
-        });
-      }
+      await Future<void>.microtask(() {});
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = context.l10n.errorNotConnected;
+      });
       return;
     }
     setState(() {
@@ -1951,11 +2037,31 @@ class _ChatContextBreakdownSheetState
         'skills' => l.chatContextCatSkills,
         'mcp_instructions' => l.chatContextCatMcpInstructions,
         'memory_files' => l.chatContextCatMemoryFiles,
+        'custom_agents' => l.chatContextCatCustomAgents,
+        'slash_commands' => l.chatContextCatSlashCommands,
         'autocompact_buffer' => l.chatContextCatAutoCompact,
         'free_space' => l.chatContextCatFreeSpace,
         'mcp_tools_deferred' => l.chatContextCatMcpDeferred,
         'system_tools_deferred' => l.chatContextCatSystemDeferred,
+        'cached_input' => l.chatContextCatCachedInput,
+        'cache_write' => l.chatContextCatCacheWrite,
+        'new_input' => l.chatContextCatNewInput,
+        'output' => l.chatContextCatOutput,
+        'reasoning' => l.chatContextCatReasoning,
+        'rules' => l.chatContextCatRules,
+        'summarized_conversation' => l.chatContextCatSummarized,
         _ => cat.name.isNotEmpty ? cat.name : cat.id,
+      };
+
+  String _sectionLabel(AppLocalizations l, ChatContextSection sec) =>
+      switch (sec.id) {
+        'mcp_tools' => l.chatContextCatMcpTools,
+        'mcp_servers' => l.chatContextSecMcpServers,
+        'memory_files' => l.chatContextCatMemoryFiles,
+        'skills' => l.chatContextCatSkills,
+        'mcp_tools_deferred' => l.chatContextCatMcpDeferred,
+        'system_tools_deferred' => l.chatContextCatSystemDeferred,
+        _ => sec.name.isNotEmpty ? sec.name : sec.id,
       };
 
   Color _categoryColor(PosseColors c, ChatContextCategory cat) {
@@ -1963,11 +2069,13 @@ class _ChatContextBreakdownSheetState
     if (cat.kind == 'buffer') return c.honey;
     if (cat.kind == 'deferred') return c.muted;
     return switch (cat.id) {
-      'messages' => c.sky,
-      'system_tools' || 'system_prompt' => c.accent,
-      'memory_files' => c.sage,
-      'mcp_tools' || 'mcp_instructions' => c.plum,
-      'skills' => c.teal,
+      'messages' || 'cached_input' || 'summarized_conversation' => c.sky,
+      'system_tools' || 'new_input' => c.accent,
+      'system_prompt' || 'output' => c.sage,
+      'mcp_tools' || 'cache_write' => c.honey,
+      'reasoning' || 'mcp_instructions' => c.plum,
+      'memory_files' || 'rules' || 'skills' => c.teal,
+      'custom_agents' || 'slash_commands' => c.muted,
       _ => c.sky,
     };
   }
@@ -1989,9 +2097,8 @@ class _ChatContextBreakdownSheetState
       for (final cat in data?.categories ?? const <ChatContextCategory>[])
         if (cat.kind == 'deferred') cat,
     ];
-    final barTotal = (data != null && data.maxTokens > 0)
-        ? data.maxTokens
-        : (data?.totalTokens ?? 0);
+    final hasWindowCap = data != null && data.maxTokens > 0;
+    final barTotal = hasWindowCap ? data.maxTokens : 0;
     final renderedCatTokens = usedCats.isNotEmpty
         ? usedCats.fold<int>(
             0,
@@ -1999,6 +2106,11 @@ class _ChatContextBreakdownSheetState
           )
         : (data?.totalTokens ?? 0);
     final remainingFlex = math.max(0, barTotal - renderedCatTokens);
+    final rightSummary = data == null
+        ? ''
+        : data.maxTokens > 0
+        ? '${formatCompactTokens(data.totalTokens)} / ${formatCompactTokens(data.maxTokens)}'
+        : (data.percent != null ? formatCompactTokens(data.totalTokens) : '');
 
     return SafeArea(
       top: false,
@@ -2073,44 +2185,43 @@ class _ChatContextBreakdownSheetState
                       ),
                     ),
                   ),
-                  Text(
-                    data.maxTokens > 0
-                        ? '${formatCompactTokens(data.totalTokens)} / ${formatCompactTokens(data.maxTokens)}'
-                        : formatCompactTokens(data.totalTokens),
-                    style: mono(Fs.small, color: c.muted),
-                  ),
+                  if (rightSummary.isNotEmpty)
+                    Text(
+                      rightSummary,
+                      style: mono(Fs.small, color: c.muted),
+                    ),
                 ],
               ),
-              const SizedBox(height: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(Rd.pill),
-                child: Container(
-                  height: 8,
-                  color: c.wash,
-                  child: barTotal <= 0
-                      ? null
-                      : Row(
-                          children: [
-                            if (usedCats.isNotEmpty)
-                              for (final cat in usedCats)
-                                if (cat.tokens > 0)
-                                  Flexible(
-                                    flex: cat.tokens,
-                                    child: Container(
-                                      color: _categoryColor(c, cat),
-                                    ),
-                                  ),
-                            if (usedCats.isEmpty && data.totalTokens > 0)
+              if (hasWindowCap) ...[
+                const SizedBox(height: 8),
+                ClipRRect(
+                  key: const Key('chat-context-progress-bar'),
+                  borderRadius: BorderRadius.circular(Rd.pill),
+                  child: Container(
+                    height: 8,
+                    color: c.wash,
+                    child: Row(
+                      children: [
+                        if (usedCats.isNotEmpty)
+                          for (final cat in usedCats)
+                            if (cat.tokens > 0)
                               Flexible(
-                                flex: data.totalTokens,
-                                child: Container(color: c.sky),
+                                flex: cat.tokens,
+                                child: Container(
+                                  color: _categoryColor(c, cat),
+                                ),
                               ),
-                            if (remainingFlex > 0)
-                              Spacer(flex: remainingFlex),
-                          ],
-                        ),
+                        if (usedCats.isEmpty && data.totalTokens > 0)
+                          Flexible(
+                            flex: data.totalTokens,
+                            child: Container(color: c.sky),
+                          ),
+                        if (remainingFlex > 0) Spacer(flex: remainingFlex),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
+              ],
               const SizedBox(height: 12),
               if (usedCats.isNotEmpty)
                 for (final cat in usedCats) _catRow(c, l, cat),
@@ -2146,7 +2257,7 @@ class _ChatContextBreakdownSheetState
               ],
               if (data.sections.isNotEmpty) ...[
                 const SizedBox(height: 10),
-                for (final sec in data.sections) _sectionTile(c, sec),
+                for (final sec in data.sections) _sectionTile(c, l, sec),
               ],
             ] else if (_loading) ...[
               Padding(
@@ -2226,7 +2337,11 @@ class _ChatContextBreakdownSheetState
     );
   }
 
-  Widget _sectionTile(PosseColors c, ChatContextSection sec) {
+  Widget _sectionTile(
+    PosseColors c,
+    AppLocalizations l,
+    ChatContextSection sec,
+  ) {
     final open = _openSections.contains(sec.id);
     return Container(
       margin: const EdgeInsets.only(top: 6),
@@ -2254,7 +2369,7 @@ class _ChatContextBreakdownSheetState
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      '${sec.name} (${sec.count})',
+                      '${_sectionLabel(l, sec)} (${sec.count})',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(

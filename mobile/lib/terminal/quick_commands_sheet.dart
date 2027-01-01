@@ -354,7 +354,8 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
   );
   var _dragging = false;
   var _dragToken = 0;
-  var _draggingTabs = false;
+  int? _dragTabFrom, _dragTabTarget;
+  bool get _draggingTabs => _dragTabFrom != null;
   var _tabDragToken = 0;
 
   @override
@@ -426,7 +427,7 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
   void _releaseTabDrag(int token) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || token != _tabDragToken) return;
-      if (_draggingTabs) setState(() => _draggingTabs = false);
+      if (_draggingTabs) setState(() => _dragTabFrom = _dragTabTarget = null);
     });
   }
 
@@ -464,8 +465,12 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
             : defaultPromptSnippets(l).length;
         final hasCustom = (saved[_orderKey]?.isNotEmpty ?? false);
         final bottomInset = MediaQuery.paddingOf(context).bottom;
-        final showTabHint =
-            _draggingTabs || !widget.model.settings.quickPanelTabHintDismissed;
+        final showTabHint = !widget.model.settings.quickPanelTabHintDismissed;
+        final previewFirst = switch ((_dragTabFrom, _dragTabTarget)) {
+          (final f?, 0) => tabOrder[f],
+          (0, final t?) when t > 0 => tabOrder[1],
+          _ => tabOrder.first,
+        };
 
         String labelOf(_QuickPanelTab t) => switch (t) {
           _QuickPanelTab.snippets => l.quickCommandsTabSnippets,
@@ -473,7 +478,7 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
           _QuickPanelTab.skills => l.quickCommandsTabSkills,
         };
 
-        return Column(
+        final content = Column(
           children: [
             Padding(
               padding: EdgeInsets.fromLTRB(12, 0, 12, showTabHint ? 8 : 10),
@@ -491,14 +496,15 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
                   if (_dragging || _draggingTabs || next == _tab) return;
                   setState(() => _tab = next);
                 },
-                onDragStart: () {
+                onDragStart: (from) {
                   _tabDragToken++;
                   HapticFeedback.mediumImpact();
-                  setState(() => _draggingTabs = true);
+                  setState(() => _dragTabFrom = _dragTabTarget = from);
                 },
                 currentDragToken: () => _tabDragToken,
                 onDragDispose: _releaseTabDrag,
                 onReorder: (from, to) {
+                  _dragTabTarget = null;
                   if (from == to ||
                       from < 0 ||
                       from >= tabOrder.length ||
@@ -521,7 +527,7 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
                   decoration: BoxDecoration(
                     color: _draggingTabs ? c.soft(c.accent) : c.card,
                     borderRadius: BorderRadius.circular(Rd.input),
-                    border: _draggingTabs ? null : Border.all(color: c.line),
+                    border: Border.all(color: _draggingTabs ? c.tint : c.line),
                   ),
                   child: Row(
                     children: [
@@ -529,7 +535,7 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
                         child: Text(
                           _draggingTabs
                               ? l.quickCommandsTabOrderLive(
-                                  labelOf(tabOrder.first),
+                                  labelOf(previewFirst),
                                 )
                               : l.quickCommandsTabOrderHint,
                           style: TextStyle(
@@ -556,6 +562,7 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
                             ),
                           ),
                         ),
+                      const SizedBox(height: Ic.inline + 8), // 同关闭钮高，防跳动
                     ],
                   ),
                 ),
@@ -688,6 +695,44 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
             ),
           ],
         );
+        return Stack(
+          children: [
+            Listener(
+              onPointerMove: (e) {
+                final w = (context.size?.width ?? 0) - 28;
+                if (_dragTabTarget == null || w <= 0) return;
+                final n = tabOrder.length;
+                final to = ((e.localPosition.dx - 15) * n ~/ w).clamp(0, n - 1);
+                if (_dragTabTarget != to) setState(() => _dragTabTarget = to);
+              },
+              child: content,
+            ),
+            if (_dragTabTarget != null && !showTabHint)
+              Positioned(
+                left: 12,
+                right: 12,
+                top: 57, // 38(_TabSwitcher) + 10(padding) + 1(Divider) + 8(gap)
+                child: IgnorePointer(
+                  child: Container(
+                    key: const Key('quick-commands-tab-hint'),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                    decoration: BoxDecoration(
+                      color: c.raised,
+                      borderRadius: BorderRadius.circular(Rd.input),
+                      border: Border.all(color: c.accent),
+                      boxShadow: kElevationToShadow[4],
+                    ),
+                    child: Text(
+                      l.quickCommandsTabOrderLive(labelOf(previewFirst)),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: Fs.small, color: c.accent),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
       },
     );
   }
@@ -742,7 +787,7 @@ class _TabSwitcher extends StatelessWidget {
   final int skillsCount;
   final int snippetsCount;
   final ValueChanged<_QuickPanelTab> onChanged;
-  final VoidCallback onDragStart;
+  final ValueChanged<int> onDragStart;
   final int Function() currentDragToken;
   final ValueChanged<int> onDragDispose;
   final void Function(int from, int to) onReorder;
@@ -774,7 +819,7 @@ class _TabSwitcher extends StatelessWidget {
       decoration: BoxDecoration(
         color: c.fill,
         borderRadius: BorderRadius.circular(Rd.input),
-        border: dragging ? Border.all(color: c.accent) : null,
+        border: Border.all(color: dragging ? c.accent : Colors.transparent),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -792,7 +837,7 @@ class _TabSwitcher extends StatelessWidget {
               physics: const NeverScrollableScrollPhysics(),
               buildDefaultDragHandles: false,
               itemCount: count,
-              onReorderStart: (_) => onDragStart(),
+              onReorderStart: onDragStart,
               proxyDecorator: (child, _, _) {
                 final token = currentDragToken();
                 return _DragProxyLife(

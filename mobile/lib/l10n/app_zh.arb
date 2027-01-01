@@ -1296,5 +1296,16 @@
   "discExtCardShowRaw": "查看原始文本",
   "discExtCardHideRaw": "收起原始文本",
   "discExtCardReadOnlyFoot": "飞书卡片 · 只读视图",
-  "discLarkLocalShort": "仅本地"
+  "discLarkLocalShort": "仅本地",
+  "chatContextCatCachedInput": "缓存输入",
+  "chatContextCatCacheWrite": "缓存写入",
+  "chatContextCatNewInput": "新增输入",
+  "chatContextCatOutput": "输出",
+  "chatContextCatReasoning": "推理",
+  "chatContextCatRules": "规则文件",
+  "chatContextCatCustomAgents": "自定义子代理",
+  "chatContextCatSlashCommands": "斜杠命令",
+  "chatContextCatSummarized": "历史摘要",
+  "chatContextSecMcpServers": "MCP 服务",
+  "filesSvgTooLarge": "SVG 超过 512 KB，暂不预览，可查看源码或保存"
 }

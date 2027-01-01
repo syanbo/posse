@@ -652,4 +652,104 @@ void main() {
     expect(controller.offset, 0);
     expect(find.text('文件夹项-0'), findsOneWidget);
   });
+
+  testWidgets(
+    '390x844 viewport with 60 first-page items sends only 1 history.list without scrolling and fetches page 2 only after scrolling to bottom',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final now = DateTime.now();
+      final rpc = _PagingRpc((method, params) async {
+        if (method != 'history.list') return {};
+        final cursor = params['cursor'];
+        if (cursor == null) {
+          return {
+            'sessions': [
+              for (var i = 0; i < 60; i++)
+                _sessJson(
+                  'p1-$i',
+                  '首页会话-$i',
+                  updatedAt: now.subtract(Duration(seconds: i + 1)),
+                ),
+            ],
+            'total': 180,
+            'hasMore': true,
+            'nextCursor': 'cur_page_2',
+            'timeCounts': [180, 0, 0, 0, 0],
+            'status': {'indexing': false},
+          };
+        }
+        if (cursor == 'cur_page_2') {
+          return {
+            'sessions': [
+              for (var i = 0; i < 60; i++)
+                _sessJson(
+                  'p2-$i',
+                  '第二页会话-$i',
+                  updatedAt: now.subtract(Duration(minutes: 2, seconds: i + 1)),
+                ),
+            ],
+            'total': 180,
+            'hasMore': true,
+            'nextCursor': 'cur_page_3',
+            'status': {'indexing': false},
+          };
+        }
+        return {
+          'sessions': [
+            _sessJson(
+              'p3-0',
+              '第三页会话-0',
+              updatedAt: now.subtract(const Duration(minutes: 5)),
+            ),
+          ],
+          'total': 180,
+          'hasMore': false,
+          'status': {'indexing': false},
+        };
+      });
+      final model = _PagingModel(rpc, initialStatus: _pagedHostStatus);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: HistoryScreen(model: model),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 0 滚动状态下绝不瀑布拉穿第 2 页 / 第 3 页
+      final initialCalls = rpc.calls
+          .where((c) => c.$1 == 'history.list')
+          .toList();
+      expect(initialCalls.length, 1);
+      expect(initialCalls.single.$2['cursor'], isNull);
+      expect(find.text('首页会话-0'), findsOneWidget);
+      expect(find.text('第二页会话-0'), findsNothing);
+
+      // 用户滚动到底部后触发第 2 页加载，且不会自动连环拉穿第 3 页
+      final scrollView = tester.widget<CustomScrollView>(
+        find.byType(CustomScrollView),
+      );
+      final controller = scrollView.controller!;
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+
+      final afterScrollCalls = rpc.calls
+          .where((c) => c.$1 == 'history.list')
+          .toList();
+      expect(afterScrollCalls.length, 2);
+      expect(afterScrollCalls[1].$2['cursor'], 'cur_page_2');
+      // 再往下滚动一屏进入第 2 页条目确认渲染出来
+      controller.jumpTo(controller.offset + 300);
+      await tester.pumpAndSettle();
+      expect(find.text('第二页会话-0'), findsOneWidget);
+      expect(
+        rpc.calls.where((c) => c.$1 == 'history.list').length,
+        2,
+      );
+    },
+  );
 }

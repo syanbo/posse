@@ -7879,6 +7879,72 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Local only'**
   String get discLarkLocalShort;
+
+  /// Context breakdown category label for cached input tokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Cached input'**
+  String get chatContextCatCachedInput;
+
+  /// Context breakdown category label for cache creation input tokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache write'**
+  String get chatContextCatCacheWrite;
+
+  /// Context breakdown category label for uncached new input tokens.
+  ///
+  /// In en, this message translates to:
+  /// **'New input'**
+  String get chatContextCatNewInput;
+
+  /// Context breakdown category label for output tokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Output'**
+  String get chatContextCatOutput;
+
+  /// Context breakdown category label for reasoning tokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Reasoning'**
+  String get chatContextCatReasoning;
+
+  /// Context breakdown category label for rule files.
+  ///
+  /// In en, this message translates to:
+  /// **'Rules'**
+  String get chatContextCatRules;
+
+  /// Context breakdown category label for custom sub-agents.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom agents'**
+  String get chatContextCatCustomAgents;
+
+  /// Context breakdown category label for slash commands.
+  ///
+  /// In en, this message translates to:
+  /// **'Slash commands'**
+  String get chatContextCatSlashCommands;
+
+  /// Context breakdown category label for summarized conversation context.
+  ///
+  /// In en, this message translates to:
+  /// **'Summarized conversation'**
+  String get chatContextCatSummarized;
+
+  /// Context breakdown collapsible section label for configured MCP servers.
+  ///
+  /// In en, this message translates to:
+  /// **'MCP servers'**
+  String get chatContextSecMcpServers;
+
+  /// Safe fallback notice shown instead of rendering truncated SVGs larger than 512 KB.
+  ///
+  /// In en, this message translates to:
+  /// **'SVG is over 512 KB; view source or save to open'**
+  String get filesSvgTooLarge;
 }
 
 class _AppLocalizationsDelegate

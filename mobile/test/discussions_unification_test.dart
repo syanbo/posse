@@ -1324,4 +1324,250 @@ void main() {
       state.dismissError();
     },
   );
+
+  testWidgets(
+    'DiscussionRoom passes member agent and sessionId when opening context sheet on legacy host',
+    (t) async {
+      final rpc = _FakeDiscRpc();
+      rpc.handler = (method, params) async {
+        switch (method) {
+          case 'discussion.show':
+            return {
+              'discussion': {
+                'key': 'room_ctx_legacy',
+                'title': 'LegacyCtx',
+                'status': 'active',
+                'botId': 'bot_1',
+                'rev': 1,
+                'msgSeq': 1,
+              },
+              'members': [
+                {
+                  'id': 'mb1',
+                  'name': 'PosseBot',
+                  'agent': 'codex',
+                  'nativeSessionId': 'sess_legacy_42',
+                  'nativeTranscriptPath': '/tmp/sess_legacy_42.jsonl',
+                  'botId': 'bot_1',
+                  'owner': 'self',
+                },
+              ],
+              'messages': [
+                {
+                  'id': 'm1',
+                  'seq': 1,
+                  'kind': 'user',
+                  'body': 'hello',
+                  'createdAt': '2026-12-25T10:00:00Z',
+                },
+              ],
+              'executions': const <Object?>[],
+            };
+          case 'session.context':
+            return {
+              'known': true,
+              'model': 'gpt-5.4',
+              'maxTokens': 200000,
+              'totalTokens': 40000,
+              'percent': 20,
+            };
+          default:
+            return {};
+        }
+      };
+      // 旧服务端无 posse.chatExtras.v1 能力：打开弹层须透传 agent/sessionId 自动降级调 session.context
+      final model = _FakeDiscModel(
+        rpc,
+        hostStatus: const HostStatusInfo(serverCapabilities: {}),
+      );
+      addTearDown(model.dispose);
+
+      await t.pumpWidget(
+        _wrapZh(
+          DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room_ctx_legacy',
+            self: 'self',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      await t.tap(find.byKey(const Key('chat-context-gauge')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+
+      final ctxCalls = rpc.calls
+          .where((c) => c.method == 'session.context')
+          .toList();
+      expect(ctxCalls, hasLength(1));
+      expect(ctxCalls.single.params['agent'], 'codex');
+      expect(ctxCalls.single.params['sessionId'], 'sess_legacy_42');
+      expect(
+        ctxCalls.single.params['transcriptPath'],
+        '/tmp/sess_legacy_42.jsonl',
+      );
+      expect(find.text('已用 20%'), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+    },
+  );
+
+  testWidgets(
+    'Feishu Card 2.0 skips empty-column DataTable, avoids duplicating header row when columns is empty, and shows reply duration once without overflow on long MCP names',
+    (t) async {
+      t.view.physicalSize = const Size(375, 812);
+      t.view.devicePixelRatio = 1.0;
+      addTearDown(t.view.reset);
+
+      final rpc = _FakeDiscRpc();
+      rpc.handler = (method, params) async {
+        switch (method) {
+          case 'discussion.show':
+            return {
+              'discussion': {
+                'key': 'room_card_edge',
+                'title': 'Card & Duration',
+                'status': 'active',
+                'lark': true,
+                'larkChatType': 'group',
+                'rev': 3,
+                'msgSeq': 3,
+              },
+              'members': [
+                {
+                  'id': 'mb1',
+                  'name': 'Posse 迭代机器人超长名称验证三七五小屏不溢出',
+                  'agent': 'claude',
+                  'owner': 'self',
+                },
+              ],
+              'messages': [
+                {
+                  'id': 'm_user',
+                  'seq': 1,
+                  'kind': 'user',
+                  'body': '查看状态',
+                  'authorId': 'self',
+                  'createdAt': '2026-12-25T10:00:00Z',
+                },
+                {
+                  'id': 'm_reply',
+                  'seq': 2,
+                  'kind': 'reply',
+                  'body': '已完成排查。',
+                  'authorId': 'mb1',
+                  'authorName': 'Posse 迭代',
+                  'authorAgent': 'claude',
+                  'execution': 'ex_long',
+                  'createdAt': '2026-12-25T10:03:53Z',
+                },
+                {
+                  'id': 'm_card',
+                  'seq': 3,
+                  'kind': 'user',
+                  'body': '',
+                  'authorId': 'lark:ops',
+                  'authorName': 'OpsBot',
+                  'createdAt': '2026-12-25T10:04:00Z',
+                  'card': {
+                    'source': 'OpsBot',
+                    'title': '边界表格验证',
+                    'tables': [
+                      // 空列空行：必须跳过不崩
+                      {'columns': const <String>[], 'rows': [const <String>[]]},
+                      // 无列头：首行作为表头且数据行不再重复渲染首行
+                      {
+                        'columns': const <String>[],
+                        'rows': [
+                          ['ColA', 'ColB'],
+                          ['Val1', 'Val2'],
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+              'executions': [
+                {
+                  'id': 'ex_long',
+                  'message': 'm_user',
+                  'member': 'mb1',
+                  'reply': 'm_reply',
+                  'owner': 'self',
+                  'state': 'done',
+                  'traceCount': 1,
+                  'startedAt': '2026-12-25T10:00:00Z',
+                  'endedAt': '2026-12-25T10:03:53Z',
+                },
+              ],
+            };
+          case 'discussion.execution.trace':
+            return {
+              'eventCount': 1,
+              'summary': {
+                'events': [
+                  {
+                    'kind': 'mcp',
+                    'name':
+                        'mcp__lark_calendar__list_primary_calendar_events_with_very_long_tool_name',
+                    'detail': 'calendar_id=primary&start=2026-12-25',
+                    'count': 2,
+                  },
+                ],
+              },
+            };
+          default:
+            return {};
+        }
+      };
+      final model = _FakeDiscModel(rpc);
+      addTearDown(model.dispose);
+
+      await t.pumpWidget(
+        _wrapZh(
+          DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room_card_edge',
+            self: 'self',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+
+      // 1. 仅有效表格被渲染，空列空行表被跳过；无列头表首行 ColA 只渲染 1 次
+      expect(find.byType(DataTable), findsOneWidget);
+      expect(find.text('ColA'), findsOneWidget);
+      expect(find.text('ColB'), findsOneWidget);
+      expect(find.text('Val1'), findsOneWidget);
+      expect(find.text('Val2'), findsOneWidget);
+
+      // 点放大表格进入预览页：ColA 同样仅渲染 1 次
+      await t.tap(find.byKey(const Key('disc-card-zoom-table-m_card-1')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('ColA'), findsOneWidget);
+      expect(find.text('Val1'), findsOneWidget);
+      Navigator.of(t.element(find.byType(Scaffold).last)).pop();
+      await t.pumpAndSettle();
+
+      // 2. 回合耗时仅在分割线显示一次「用时 3m 53s」，下方已完成执行状态行不再重复显示「3m 53s」
+      expect(find.text('用时 3m 53s'), findsOneWidget);
+      expect(find.text('3m 53s'), findsNothing);
+
+      // 3. 展开长 MCP 工具名过程摘要在 375pt 下 0 RenderFlex 溢出
+      await t.tap(find.textContaining('过程'));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(
+        find.textContaining('mcp__lark_calendar__list_primary'),
+        findsOneWidget,
+      );
+
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+    },
+  );
 }

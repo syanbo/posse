@@ -1777,6 +1777,7 @@ class _ChatScreenState extends State<ChatScreen> {
       enqueueSent = true;
       final res = await rpc.call('session.chat.queue.enqueue', {
         'terminal': tab.terminalId,
+        if (caption.isNotEmpty) 'rawText': caption,
         if (caption.isNotEmpty) 'text': caption,
         if (caption.isNotEmpty) 'caption': caption,
         if (attPayloads.isNotEmpty) 'attachments': attPayloads,
@@ -2192,12 +2193,12 @@ class _ChatScreenState extends State<ChatScreen> {
                 (_window.error != null ? 52.0 : 0.0);
             final composerReserve = _ended
                 ? (68.0 + safeBottom)
-                : (64.0 +
-                      (_attachments.isNotEmpty ? 60.0 : 0.0) +
+                : (96.0 +
+                      (_attachments.isNotEmpty ? 76.0 : 0.0) +
                       (_input.text.contains('\n') || _input.text.length > 40
-                          ? 72.0
+                          ? 96.0
                           : 0.0) +
-                      (_voice.hasFailedRetry ? 40.0 : 0.0) +
+                      (_voice.hasFailedRetry ? 48.0 : 0.0) +
                       safeBottom);
             final dockMaxHeight = math.max(
               0.0,

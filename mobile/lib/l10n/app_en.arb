@@ -6217,5 +6217,49 @@
   "discLarkLocalShort": "Local only",
   "@discLarkLocalShort": {
     "description": "Short label on the Feishu sync toggle when sending locally only."
+  },
+  "chatContextCatCachedInput": "Cached input",
+  "@chatContextCatCachedInput": {
+    "description": "Context breakdown category label for cached input tokens."
+  },
+  "chatContextCatCacheWrite": "Cache write",
+  "@chatContextCatCacheWrite": {
+    "description": "Context breakdown category label for cache creation input tokens."
+  },
+  "chatContextCatNewInput": "New input",
+  "@chatContextCatNewInput": {
+    "description": "Context breakdown category label for uncached new input tokens."
+  },
+  "chatContextCatOutput": "Output",
+  "@chatContextCatOutput": {
+    "description": "Context breakdown category label for output tokens."
+  },
+  "chatContextCatReasoning": "Reasoning",
+  "@chatContextCatReasoning": {
+    "description": "Context breakdown category label for reasoning tokens."
+  },
+  "chatContextCatRules": "Rules",
+  "@chatContextCatRules": {
+    "description": "Context breakdown category label for rule files."
+  },
+  "chatContextCatCustomAgents": "Custom agents",
+  "@chatContextCatCustomAgents": {
+    "description": "Context breakdown category label for custom sub-agents."
+  },
+  "chatContextCatSlashCommands": "Slash commands",
+  "@chatContextCatSlashCommands": {
+    "description": "Context breakdown category label for slash commands."
+  },
+  "chatContextCatSummarized": "Summarized conversation",
+  "@chatContextCatSummarized": {
+    "description": "Context breakdown category label for summarized conversation context."
+  },
+  "chatContextSecMcpServers": "MCP servers",
+  "@chatContextSecMcpServers": {
+    "description": "Context breakdown collapsible section label for configured MCP servers."
+  },
+  "filesSvgTooLarge": "SVG is over 512 KB; view source or save to open",
+  "@filesSvgTooLarge": {
+    "description": "Safe fallback notice shown instead of rendering truncated SVGs larger than 512 KB."
   }
 }

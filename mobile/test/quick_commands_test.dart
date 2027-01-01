@@ -485,4 +485,117 @@ void main() {
     ]);
     expect(find.text('/diff'), findsOneWidget);
   });
+
+  testWidgets(
+    'Tab drag updates live default-tab hint dynamically and does not shift list layout when hint was dismissed',
+    (tester) async {
+      final model = PosseAppModel(
+        store: MemoryPairingStore(),
+        settingsStore: MemorySettingsStore(),
+      );
+      model.updateSettings((s) => s.quickPanelTabHintDismissed = true);
+      addTearDown(model.dispose);
+
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: FilledButton(
+                  onPressed: () {
+                    unawaited(
+                      showQuickCommandsSheet(
+                        context,
+                        model: model,
+                        terminalId: 't_1',
+                        agent: 'claude',
+                        initialData: const QuickCommandsData(
+                          agent: 'claude',
+                          commands: [
+                            QuickCommandItem(name: '/exit', insert: '/exit'),
+                          ],
+                        ),
+                        load: () async => null,
+                      ),
+                    );
+                  },
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('quick-commands-tab-commands')));
+      await tester.pumpAndSettle();
+
+      // 记录拖拽前下方列表顶部位置
+      final dividerBefore = tester.getTopLeft(find.byType(Divider).first).dy;
+      final itemBefore = tester.getTopLeft(find.text('/exit')).dy;
+      expect(find.byKey(const Key('quick-commands-tab-hint')), findsNothing);
+
+      // 长按「命令」页签并向左拖到「片段」槽位（不松手）
+      final from = tester.getCenter(
+        find.byKey(const Key('quick-commands-tab-commands')),
+      );
+      final to =
+          tester.getCenter(
+            find.byKey(const Key('quick-commands-tab-snippets')),
+          ) -
+          const Offset(8, 0);
+      final gesture = await tester.startGesture(from);
+      await tester.pump(const Duration(milliseconds: 600));
+      for (var i = 1; i <= 8; i++) {
+        await gesture.moveTo(Offset.lerp(from, to, i / 8)!);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      // 拖拽中提示文案已实时更新为新的默认首页「命令」（不再停留在陈旧的「片段」）
+      expect(find.byKey(const Key('quick-commands-tab-hint')), findsOneWidget);
+      expect(find.text('松手保存顺序，默认首页：命令'), findsOneWidget);
+
+      // 叠层展示实时提示，分割线与下方列表位置 0 跳动
+      expect(
+        tester.getTopLeft(find.byType(Divider).first).dy,
+        closeTo(dividerBefore, 0.5),
+      );
+      expect(tester.getTopLeft(find.text('/exit')).dy, closeTo(itemBefore, 0.5));
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(model.settings.quickPanelTabOrder.first, 'commands');
+
+      // 未关闭静态提示时，拖拽首位页签「命令」右移到第 2 位同样实时预览「片段」且 0 跳动
+      model.updateSettings((s) => s.quickPanelTabHintDismissed = false);
+      await tester.pumpAndSettle();
+      final staticDivider = tester.getTopLeft(find.byType(Divider).first).dy;
+      final staticItem = tester.getTopLeft(find.text('/exit')).dy;
+      final fromFirst = tester.getCenter(
+        find.byKey(const Key('quick-commands-tab-commands')),
+      );
+      final toSecond =
+          tester.getCenter(
+            find.byKey(const Key('quick-commands-tab-snippets')),
+          ) +
+          const Offset(8, 0);
+      final g2 = await tester.startGesture(fromFirst);
+      await tester.pump(const Duration(milliseconds: 600));
+      for (var i = 1; i <= 8; i++) {
+        await g2.moveTo(Offset.lerp(fromFirst, toSecond, i / 8)!);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(find.text('松手保存顺序，默认首页：片段'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.byType(Divider).first).dy,
+        closeTo(staticDivider, 0.5),
+      );
+      expect(tester.getTopLeft(find.text('/exit')).dy, closeTo(staticItem, 0.5));
+      await g2.up();
+      await tester.pumpAndSettle();
+      expect(model.settings.quickPanelTabOrder.first, 'snippets');
+    },
+  );
 }

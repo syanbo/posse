@@ -19,6 +19,7 @@ import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/e2ee.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/terminal/terminal_draft_store.dart';
+import 'package:posse_mobile/ui/loading.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/workspace/models.dart';
 
@@ -86,7 +87,7 @@ class _UnifiedModel extends PosseAppModel {
     : _host = hostStatus,
       super(store: MemoryPairingStore(), settingsStore: MemorySettingsStore());
 
-  final _UnifiedChatRpc _rpc;
+  final _UnifiedChatRpc? _rpc;
   final HostStatusInfo? _host;
 
   @override
@@ -938,6 +939,387 @@ void main() {
 
       await t.pumpWidget(const SizedBox());
       await t.pump();
+    },
+  );
+
+  testWidgets(
+    'ChatScreen enqueues busy message with attachment and includes rawText alongside text and caption',
+    (t) async {
+      final rpc = _UnifiedChatRpc();
+      addTearDown(rpc.disposeStreams);
+      rpc.onCall = (method, params) async {
+        switch (method) {
+          case 'session.chat.queue.upload':
+            return {'staged': 'staged_att_1'};
+          case 'session.chat.queue.enqueue':
+            return {
+              'queue': {
+                'paused': false,
+                'items': [
+                  {
+                    'id': 'q_att_1',
+                    'caption': params['caption'] ?? params['text'] ?? '',
+                    'attachments': [
+                      {'id': 'a1', 'name': 'photo.png', 'isImage': true},
+                    ],
+                  },
+                ],
+              },
+            };
+          default:
+            return {};
+        }
+      };
+
+      final model = _UnifiedModel(
+        rpc,
+        hostStatus: const HostStatusInfo(
+          serverCapabilities: {'posse.chatQueue.v1', 'posse.chatExtras.v1'},
+        ),
+      );
+      addTearDown(model.dispose);
+
+      // 预写入一条带本地图片字节的草稿附件（通过召回队列还原到输入卡再入队验证）
+      const tab = SessionTab(
+        terminalId: 'term_raw_1',
+        worktreeId: 'wt_1',
+        title: 'RawText Queue',
+        agent: 'claude',
+        state: 'working',
+        sessionId: 'sess_raw_1',
+      );
+
+      await t.pumpWidget(_wrapZh(ChatScreen(model: model, tab: tab)));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+
+      // 先经召回给输入卡带上一张图片附件与文字，再重新入队验证 rawText 透传
+      rpc.chatFrames.add({
+        'type': 'queue',
+        'paused': false,
+        'items': [
+          {
+            'id': 'q_seed',
+            'caption': '附带文字说明',
+            'attachments': [
+              {
+                'id': 'att_1',
+                'name': 'shot.png',
+                'isImage': true,
+                'handle': 'hmac_handle_1',
+              },
+            ],
+          },
+        ],
+      });
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+
+      // 点击撤回编辑，将附件与文字回填到输入框
+      rpc.onCall = (method, params) async {
+        if (method == 'session.chat.queue.recall') {
+          return {
+            'item': {
+              'id': 'q_seed',
+              'text': '附带文字说明',
+              'caption': '附带文字说明',
+              'attachments': [
+                {
+                  'id': 'att_1',
+                  'name': 'shot.png',
+                  'isImage': true,
+                  'handle': 'hmac_handle_1',
+                },
+              ],
+            },
+            'queue': {'paused': false, 'items': const <Object?>[]},
+          };
+        }
+        if (method == 'session.chat.queue.enqueue') {
+          return {
+            'queue': {
+              'paused': false,
+              'items': [
+                {'id': 'q_next', 'caption': params['rawText'] ?? ''},
+              ],
+            },
+          };
+        }
+        return {};
+      };
+
+      await t.tap(find.byKey(const Key('chat-queue-recall-q_seed')));
+      await t.pumpAndSettle();
+
+      await t.tap(find.byTooltip('发送'));
+      await t.pumpAndSettle();
+
+      final enqueueCall = rpc.calls.lastWhere(
+        (c) => c.method == 'session.chat.queue.enqueue',
+      );
+      expect(enqueueCall.params['rawText'], '附带文字说明');
+      expect(enqueueCall.params['text'], '附带文字说明');
+      expect(enqueueCall.params['caption'], '附带文字说明');
+      expect(enqueueCall.params['attachments'], isA<List>());
+      expect((enqueueCall.params['attachments']! as List).length, 1);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+    },
+  );
+
+  testWidgets(
+    'showChatContextBreakdownSheet handles disconnected and legacy host without initState FlutterError',
+    (t) async {
+      // 1. 断连（rpc == null）打开弹层：0 异常且显示断连错误，不永久转圈
+      final offlineModel = _UnifiedModel(null);
+      addTearDown(offlineModel.dispose);
+
+      await t.pumpWidget(
+        _wrapZh(
+          Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => unawaited(
+                  showChatContextBreakdownSheet(
+                    context,
+                    model: offlineModel,
+                    terminalId: 'term_offline',
+                  ),
+                ),
+                child: const Text('open-offline'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('open-offline'));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.byKey(const Key('chat-context-breakdown-sheet')), findsOneWidget);
+      expect(find.byType(HexSpinner), findsNothing);
+      final zh = lookupAppLocalizations(const Locale('zh'));
+      expect(find.text(zh.errorNotConnected), findsOneWidget);
+
+      Navigator.of(t.element(find.byKey(const Key('chat-context-breakdown-sheet')))).pop();
+      await t.pumpAndSettle();
+
+      // 2. 旧服务端（无 posse.chatExtras.v1）且无 fallback agent/sessionId：0 异常且退出转圈展示错误
+      final legacyRpc = _UnifiedChatRpc();
+      addTearDown(legacyRpc.disposeStreams);
+      final legacyModel = _UnifiedModel(
+        legacyRpc,
+        hostStatus: const HostStatusInfo(serverCapabilities: {}),
+      );
+      addTearDown(legacyModel.dispose);
+
+      await t.pumpWidget(
+        _wrapZh(
+          Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => unawaited(
+                  showChatContextBreakdownSheet(
+                    context,
+                    model: legacyModel,
+                    terminalId: 'term_legacy',
+                  ),
+                ),
+                child: const Text('open-legacy'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('open-legacy'));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.byKey(const Key('chat-context-breakdown-sheet')), findsOneWidget);
+      expect(find.byType(HexSpinner), findsNothing);
+      expect(legacyRpc.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'ChatQueueTray._row does not overflow on 375pt viewport with 4 thumbs, sourceTag, syncToLark, and all 3 actions',
+    (t) async {
+      t.view.physicalSize = const Size(375, 812);
+      t.view.devicePixelRatio = 1.0;
+      addTearDown(t.view.reset);
+
+      var sent = 0;
+      var recalled = 0;
+      var removed = 0;
+      await t.pumpWidget(
+        _wrapZh(
+          Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: ChatQueueTray(
+                entries: [
+                  ChatQueueTrayEntry(
+                    id: 'q_375',
+                    summary: '这是一条非常长的排队消息摘要用来验证 375pt 屏幕不会横向溢出',
+                    sourceTag: '飞书群同步来源很长',
+                    syncToLark: true,
+                    canSendNow: true,
+                    canRecall: true,
+                    thumbs: [
+                      for (var i = 0; i < 4; i++)
+                        ChatQueueTrayThumb(
+                          label: 'img_$i.png',
+                          thumbKey: 'k_$i',
+                          loadThumb: () async => _png1x1,
+                        ),
+                    ],
+                  ),
+                ],
+                paused: false,
+                collapsed: false,
+                onToggle: () {},
+                onSendNow: (_) => sent++,
+                onRecall: (_) => recalled++,
+                onRemove: (_) => removed++,
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+
+      await t.tap(find.byKey(const Key('chat-queue-send-q_375')));
+      await t.tap(find.byKey(const Key('chat-queue-recall-q_375')));
+      await t.tap(find.byKey(const Key('chat-queue-remove-q_375')));
+      await t.pump();
+      expect(sent, 1);
+      expect(recalled, 1);
+      expect(removed, 1);
+    },
+  );
+
+  testWidgets(
+    'ChatContextBreakdownSheet localizes all categories and sections in Chinese, uses distinct colors for cached vs new input, and avoids full bar or duplicate 211K when maxTokens == 0',
+    (t) async {
+      final rpc = _UnifiedChatRpc();
+      addTearDown(rpc.disposeStreams);
+      rpc.onCall = (method, params) async {
+        if (method == 'session.chat.context') {
+          return {
+            'known': true,
+            'model': 'gpt-5.4',
+            'maxTokens': 0,
+            'totalTokens': 211000,
+            'categories': [
+              {
+                'id': 'cached_input',
+                'name': 'Cached input',
+                'tokens': 180000,
+                'kind': 'used',
+              },
+              {
+                'id': 'new_input',
+                'name': 'New input',
+                'tokens': 31000,
+                'kind': 'used',
+              },
+            ],
+            'sections': [
+              {
+                'id': 'mcp_servers',
+                'name': 'MCP servers',
+                'count': 2,
+                'items': [
+                  {'name': 'lark'},
+                  {'name': 'github'},
+                ],
+              },
+              {
+                'id': 'memory_files',
+                'name': 'Memory files',
+                'count': 1,
+                'items': [
+                  {'name': 'AGENTS.md'},
+                ],
+              },
+              {
+                'id': 'skills',
+                'name': 'Skills',
+                'count': 3,
+                'items': [
+                  {'name': 'posse-verify'},
+                ],
+              },
+            ],
+          };
+        }
+        return {};
+      };
+      final model = _UnifiedModel(
+        rpc,
+        hostStatus: const HostStatusInfo(
+          serverCapabilities: {'posse.chatExtras.v1'},
+        ),
+      );
+      addTearDown(model.dispose);
+
+      await t.pumpWidget(
+        _wrapZh(
+          Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => unawaited(
+                  showChatContextBreakdownSheet(
+                    context,
+                    model: model,
+                    terminalId: 'term_ctx_zh',
+                  ),
+                ),
+                child: const Text('open-ctx'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('open-ctx'));
+      await t.pumpAndSettle();
+
+      // 5 处英文硬编码全部本地化
+      expect(find.textContaining('Cached input'), findsNothing);
+      expect(find.textContaining('New input'), findsNothing);
+      expect(find.textContaining('MCP servers'), findsNothing);
+      expect(find.textContaining('Memory files'), findsNothing);
+      expect(find.textContaining('Skills'), findsNothing);
+
+      expect(find.text('缓存输入'), findsOneWidget);
+      expect(find.text('新增输入'), findsOneWidget);
+      expect(find.text('MCP 服务 (2)'), findsOneWidget);
+      expect(find.text('记忆文件 (1)'), findsOneWidget);
+      expect(find.text('技能 (3)'), findsOneWidget);
+
+      // maxTokens == 0：不渲染满格蓝进度条，且顶部不重复显示 211K
+      expect(find.byKey(const Key('chat-context-progress-bar')), findsNothing);
+      expect(find.text('已用 211K'), findsOneWidget);
+      expect(find.text('211K'), findsNothing);
+
+      // cached_input 与 new_input 的图例色点颜色明显区分
+      final cachedRow = find.ancestor(
+        of: find.text('缓存输入'),
+        matching: find.byType(Row),
+      );
+      final newRow = find.ancestor(
+        of: find.text('新增输入'),
+        matching: find.byType(Row),
+      );
+      final cachedDot = t.widget<Container>(
+        find.descendant(of: cachedRow.first, matching: find.byType(Container)).first,
+      );
+      final newDot = t.widget<Container>(
+        find.descendant(of: newRow.first, matching: find.byType(Container)).first,
+      );
+      final cachedColor = (cachedDot.decoration! as BoxDecoration).color;
+      final newColor = (newDot.decoration! as BoxDecoration).color;
+      expect(cachedColor, isNot(equals(newColor)));
     },
   );
 }

@@ -310,12 +310,16 @@ extension _MessageViews on _DiscussionRoomState {
                 children: [
                   AgentTile(agent: agentName, size: _avatar),
                   const SizedBox(width: 6),
-                  Text(
-                    displayName,
-                    style: TextStyle(
-                      fontSize: Fs.small,
-                      fontWeight: Fw.medium,
-                      color: c.text,
+                  Flexible(
+                    child: Text(
+                      displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: Fs.small,
+                        fontWeight: Fw.medium,
+                        color: c.text,
+                      ),
                     ),
                   ),
                 ],
@@ -469,22 +473,28 @@ extension _MessageViews on _DiscussionRoomState {
     );
   }
 
-  /// 当回复对应轮次耗时 >= 10 秒时，在回复下方居中绘制轻分割线「── 用时 XXs ──」。
-  Widget replyDurationDivider(DiscJson m) {
-    if (m['kind'] != 'reply') return const SizedBox.shrink();
+  /// 返回回复对应已完成轮次的耗时；不足 10 秒返回 null。
+  Duration? replyWorkedDuration(DiscJson m) {
+    if (m['kind'] != 'reply') return null;
     final execId = discText(m, 'execution');
-    if (execId.isEmpty) return const SizedBox.shrink();
+    if (execId.isEmpty) return null;
     final x = state.executions
         .where((e) => discText(e, 'id') == execId)
         .firstOrNull;
-    if (x == null) return const SizedBox.shrink();
+    if (x == null) return null;
     final started = DateTime.tryParse(discText(x, 'startedAt'));
     final ended = DateTime.tryParse(discText(x, 'endedAt'));
     if (started == null || ended == null || ended.isBefore(started)) {
-      return const SizedBox.shrink();
+      return null;
     }
     final dur = ended.difference(started);
-    if (dur.inSeconds < 10) return const SizedBox.shrink();
+    return dur.inSeconds >= 10 ? dur : null;
+  }
+
+  /// 当回复对应轮次耗时 >= 10 秒时，在回复下方居中绘制轻分割线「── 用时 XXs ──」。
+  Widget replyDurationDivider(DiscJson m) {
+    final dur = replyWorkedDuration(m);
+    if (dur == null) return const SizedBox.shrink();
     final c = PosseColors.of(context);
     final label = context.l10n.chatWorkedDuration(discFormatDuration(dur));
     return Padding(
@@ -887,7 +897,12 @@ extension _MessageViews on _DiscussionRoomState {
             for (final x in xs)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: execution(x, false),
+                child: execution(
+                  x,
+                  false,
+                  showDuration: !(replyWorkedDuration(m) != null &&
+                      discText(x, 'id') == discText(m, 'execution')),
+                ),
               ),
           ],
         ),
@@ -1473,6 +1488,8 @@ extension _MessageViews on _DiscussionRoomState {
       ];
       if (rows.isEmpty) continue;
       final effectiveCols = cols.isNotEmpty ? cols : rows.first;
+      if (effectiveCols.isEmpty) continue;
+      final dataRows = cols.isNotEmpty ? rows : rows.skip(1).toList();
       bodySections.add(
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1507,7 +1524,7 @@ extension _MessageViews on _DiscussionRoomState {
                       ),
                   ],
                   rows: [
-                    for (final r in rows)
+                    for (final r in dataRows)
                       DataRow(
                         cells: [
                           for (var ci = 0; ci < effectiveCols.length; ci++)
@@ -1536,7 +1553,7 @@ extension _MessageViews on _DiscussionRoomState {
                     builder: (_) => _CardTablePreviewScreen(
                       title: title.isNotEmpty ? title : l.discExtCardBadge,
                       columns: effectiveCols,
-                      rows: rows,
+                      rows: dataRows,
                       onTapTaskId: cardTaskTap,
                     ),
                   ),
@@ -2072,16 +2089,22 @@ extension _MessageViews on _DiscussionRoomState {
       children: [
         ReiconView(icon, size: Ic.inline, color: failed ? c.danger : iconColor),
         const SizedBox(width: 6),
-        Text(
-          name,
-          style: mono(
-            Fs.small,
-            color: failed ? c.danger : c.text,
-          ).copyWith(fontWeight: Fw.medium),
+        Flexible(
+          flex: 2,
+          child: Text(
+            name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: mono(
+              Fs.small,
+              color: failed ? c.danger : c.text,
+            ).copyWith(fontWeight: Fw.medium),
+          ),
         ),
         if (detail.isNotEmpty) ...[
           const SizedBox(width: 6),
           Flexible(
+            flex: 3,
             child: Text(
               detail,
               maxLines: 1,
@@ -2102,7 +2125,7 @@ extension _MessageViews on _DiscussionRoomState {
   }
 
   /// 一轮执行：状态图形、谁、状态、耗时，原因跟在后面；本机活跃轮次带实时进度，支持展开过程摘要。
-  Widget execution(DiscJson x, bool mine) {
+  Widget execution(DiscJson x, bool mine, {bool showDuration = true}) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final id = discText(x, 'id');
@@ -2158,7 +2181,7 @@ extension _MessageViews on _DiscussionRoomState {
       ),
     };
     final reason = discText(x, 'reasonText');
-    final dur = execDuration(x);
+    final dur = showDuration ? execDuration(x) : '';
     final statusLabel = (st == 'starting' || st == 'running') && liveWaiting
         ? l.sessionStateWaiting
         : status(st);
@@ -2579,7 +2602,9 @@ class _CardTablePreviewScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: SideSafe(
-        child: Scrollbar(
+        child: columns.isEmpty
+            ? const SizedBox.shrink()
+            : Scrollbar(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(16),
             child: SingleChildScrollView(

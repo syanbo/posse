@@ -1014,7 +1014,8 @@ class _FileViewerState extends State<FileViewer> {
   bool get _markdown => {'md', 'markdown'}.contains(_ext(widget.path));
   bool get _html => {'html', 'htm'}.contains(_ext(widget.path));
   bool get _svg => _ext(widget.path) == 'svg';
-  bool get _needsFullPreviewText => _html || _svg;
+  // 超过 512 KB 的 HTML 按完整内容拉取再交由 WebView 预览；超大 SVG 不送入 flutter_svg 解析器以免闪红错或卡顿。
+  bool get _needsFullPreviewText => _html;
   bool get _previewable => _markdown || _html || _svg;
 
   String get _computerKey => widget.model.activeId ?? '';
@@ -1103,7 +1104,7 @@ class _FileViewerState extends State<FileViewer> {
           if (_needsFullPreviewText && !truncated) _fullHtml = null;
         });
       }
-      // 超过 512 KB 的 HTML 与 SVG 按完整内容拉取再预览，避免截断导致内容残缺
+      // 超过 512 KB 的 HTML 按完整内容拉取再预览，避免截断导致内容残缺
       if (_needsFullPreviewText &&
           truncated &&
           !binary &&
@@ -1288,17 +1289,16 @@ class _FileViewerState extends State<FileViewer> {
       );
     }
     if (_svg && !_source) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (_fullHtml == null) ?notice,
-          Expanded(
-            child: _SvgPreview(
-              key: ValueKey(widget.path),
-              source: _fullHtml ?? text,
-            ),
-          ),
-        ],
+      if (_truncated) {
+        return EmptyState(
+          key: const Key('files-svg-too-large'),
+          icon: Reicons.image,
+          text: context.l10n.filesSvgTooLarge,
+        );
+      }
+      return _SvgPreview(
+        key: ValueKey(widget.path),
+        source: text,
       );
     }
     if (_markdown && !_source) {

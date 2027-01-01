@@ -157,4 +157,15 @@ void main() {
       findsOneWidget,
     );
   });
+
+  test('pixelBee wing SVGs use high-contrast outline colors for light backgrounds', () {
+    for (final icon in [Reicons.pixelBee, Reicons.pixelBeeFrontWing]) {
+      expect(icon.svg, contains('#5A8EB8'));
+      expect(icon.svg, isNot(contains('#DFF1FF')));
+    }
+    for (final icon in [Reicons.pixelBee, Reicons.pixelBeeBackWing]) {
+      expect(icon.svg, contains('#4E82AD'));
+      expect(icon.svg, isNot(contains('#C7E4FA')));
+    }
+  });
 }
