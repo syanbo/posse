@@ -195,7 +195,7 @@ func init() {
 		{"discussion archive", "Archive a discussion (read-only; needs no active or queued requests)", "<discussion>", cmdDiscussionArchive},
 		{"discussion restore", "Restore an archived discussion", "<discussion>", cmdDiscussionRestore},
 		{"profile", "Show your name and avatar (shared by all your discussions and paired phones)", "", cmdProfile},
-		{"profile set", "Change your name or avatar in every discussion", "[--name NAME] [--avatar FILE | --no-avatar]", cmdProfileSet},
+		{"profile set", "Change your name or avatar in every discussion", "[--name NAME] [--avatar FILE|wf:<pack>/<slug> | --no-avatar]", cmdProfileSet},
 		{"session title", "Name the agent session running in this terminal", "'<MMDD｜类型｜摘要>'", cmdSessionTitle},
 		{"session guide", "How to draft a session title (for agents)", "", cmdSessionGuide},
 		{"web", "Drive the web tabs of the Posse window: open, snapshot, click, fill, screenshot (posse web guide)", "<command>", cmdWeb},

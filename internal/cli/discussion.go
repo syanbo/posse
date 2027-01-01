@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"posse/internal/store"
+	"posse/internal/winkfold"
 )
 
 // 讨论（docs/features/discussions.md）：用户在讨论里 @ 成员发请求；成员的专用 worker 用
@@ -578,12 +579,23 @@ type profileOut struct {
 	Rev              int64
 }
 
-func printProfile(e *env, r profileOut) {
-	avatar := "none"
-	if r.Avatar != "" {
-		avatar = r.Avatar[:12]
+func formatProfileAvatar(avatar string) string {
+	if avatar == "" {
+		return "none"
 	}
-	fmt.Fprintf(e.out, "name %s, avatar %s (fingerprint %s)\n", r.Name, avatar, r.ID)
+	if strings.HasPrefix(avatar, winkfold.RefPrefix) {
+		return avatar
+	}
+	if len(avatar) > 12 {
+		if r := []rune(avatar); len(r) > 12 {
+			return string(r[:12])
+		}
+	}
+	return avatar
+}
+
+func printProfile(e *env, r profileOut) {
+	fmt.Fprintf(e.out, "name %s, avatar %s (fingerprint %s)\n", r.Name, formatProfileAvatar(r.Avatar), r.ID)
 }
 
 func cmdProfile(e *env, args []string) error {
@@ -604,21 +616,29 @@ func cmdProfileSet(e *env, args []string) error {
 		return err
 	}
 	params := map[string]any{"caller": caller()}
-	set := false
+	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) {
-		set = true
+		visited[f.Name] = true
 		if f.Name == "name" {
 			params["name"] = *name
 		}
 	})
-	if !set {
-		return fmt.Errorf("nothing to change: pass --name, --avatar or --no-avatar")
-	}
-	if *avatar != "" && *noAvatar {
+	if visited["avatar"] && *noAvatar {
 		return fmt.Errorf("--avatar and --no-avatar cannot be used together")
 	}
-	if *avatar != "" {
-		params["path"] = filePath(*avatar)
+	if !visited["name"] && !visited["avatar"] && !*noAvatar {
+		return fmt.Errorf("nothing to change: pass --name, --avatar or --no-avatar")
+	}
+	if visited["avatar"] {
+		trimmed := strings.TrimSpace(*avatar)
+		if trimmed == "" {
+			return fmt.Errorf("--avatar cannot be empty; pass an image path, a wf:<pack>/<slug> ref, or --no-avatar")
+		}
+		if strings.HasPrefix(trimmed, winkfold.RefPrefix) {
+			params["avatar"] = trimmed
+		} else {
+			params["path"] = filePath(*avatar)
+		}
 	}
 	params["remove"] = *noAvatar
 	var r profileOut
