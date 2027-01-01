@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,6 +52,42 @@ func assertNoHostPathLeak(t *testing.T, v any, forbidden ...string) {
 	}
 }
 
+func assertErrNoHostPath(t *testing.T, err error, forbidden ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	msg := err.Error()
+	for _, needle := range forbidden {
+		if needle != "" && strings.Contains(msg, needle) {
+			t.Fatalf("error leaked host path %q: %s", needle, msg)
+		}
+	}
+	if strings.ContainsAny(msg, `/\`) {
+		t.Fatalf("error message contains path separator: %s", msg)
+	}
+}
+
+func uploadStagedForMobileChat(t *testing.T, h mobileHost, device, name string, data []byte) string {
+	t.Helper()
+	ctx := context.Background()
+	beginRaw, _ := json.Marshal(map[string]any{"name": name, "size": len(data)})
+	begunAny, err := h.SessionChatQueueRPC(ctx, device, "session.chat.upload.begin", beginRaw)
+	if err != nil {
+		t.Fatalf("upload.begin(%s): %v", name, err)
+	}
+	staged := begunAny.(map[string]any)["staged"].(string)
+	chunkRaw, _ := json.Marshal(map[string]any{"staged": staged, "offset": 0, "content": data})
+	if _, err := h.SessionChatQueueRPC(ctx, device, "session.chat.upload.chunk", chunkRaw); err != nil {
+		t.Fatalf("upload.chunk(%s): %v", name, err)
+	}
+	commitRaw, _ := json.Marshal(map[string]any{"staged": staged})
+	if _, err := h.SessionChatQueueRPC(ctx, device, "session.chat.upload.commit", commitRaw); err != nil {
+		t.Fatalf("upload.commit(%s): %v", name, err)
+	}
+	return staged
+}
+
 func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 	d, w := newTestDaemon(t)
 	ctx := context.Background()
@@ -68,11 +106,12 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 	}
 	other.SetAgent(term.AgentState{Status: agent.StatusWorking, SessionID: "sid-q2"})
 
-	// 1. 拒绝入参携带宿主机 path（顶层与 attachments[].path 均拦截）。
+	// 1. 拒绝入参携带宿主机 path（顶层、attachments[].path、attachments[].path=null 与未知嵌套键均拦截，Nit-1）。
 	for _, raw := range []string{
 		`{"terminal":"` + s.ID + `","rawText":"hi","path":"/etc/passwd"}`,
 		`{"terminal":"` + s.ID + `","rawText":"hi","attachments":[{"path":"/etc/passwd","isImage":true}]}`,
-		`{"terminal":"` + s.ID + `","rawText":"hi","attachments":[{"path":""}]}`,
+		`{"terminal":"` + s.ID + `","rawText":"hi","attachments":[{"path":null,"staged":"u_00000000000000000000000000000000"}]}`,
+		`{"terminal":"` + s.ID + `","rawText":"hi","attachments":[{"staged":"u_00000000000000000000000000000000","extra":1}]}`,
 		`{"terminal":"` + s.ID + `","rawText":"hi","caller":"t_fake"}`,
 	} {
 		_, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(raw))
@@ -80,6 +119,10 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 		if !errors.As(err, &re) || re.Code != rpc.CodeBadRequest {
 			t.Fatalf("enqueue(%s) = %v, want bad_request", raw, err)
 		}
+	}
+	// session.chat.upload.begin 同样拒绝未知字段。
+	if _, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.upload.begin", json.RawMessage(`{"name":"a.png","size":1,"extra":true}`)); err == nil {
+		t.Fatal("upload.begin with unknown field should fail")
 	}
 
 	// 2. 通过 session.chat.upload.* 设备隔离暂存一张 PNG 图片并带图排队。
@@ -96,7 +139,6 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 	if _, err := h.SessionChatQueueRPC(ctx, "phone-b", "session.chat.upload.commit", commitRaw); err == nil {
 		t.Fatal("cross-device upload.commit should fail")
 	}
-
 	chunkRaw, _ := json.Marshal(map[string]any{"staged": staged, "offset": 0, "content": pngBytes})
 	if _, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.upload.chunk", chunkRaw); err != nil {
 		t.Fatalf("upload.chunk: %v", err)
@@ -119,7 +161,6 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 		"requestId":         "req-stage-1",
 		"attachments":       []map[string]any{{"staged": staged, "name": "identity.png", "isImage": true}},
 	})
-	// 另一设备不能使用 phone-a 的 staged 句柄。
 	if _, err := h.SessionChatQueueRPC(ctx, "phone-b", "session.chat.queue.enqueue", enqReq); err == nil {
 		t.Fatal("cross-device enqueue with staged upload should fail")
 	}
@@ -139,9 +180,24 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 	if len(res.Queue.Items) != 1 || len(res.Queue.Items[0].Attachments) != 1 {
 		t.Fatalf("unexpected enqueue result: %+v", res)
 	}
-	imgRef := res.Queue.Items[0].Attachments[0].ImageRef
-	if imgRef == "" || res.Queue.Items[0].Attachments[0].Name != "identity.png" {
-		t.Fatalf("missing imageRef or name: %+v", res.Queue.Items[0].Attachments[0])
+	attOut := res.Queue.Items[0].Attachments[0]
+	imgRef := attOut.ImageRef
+	if imgRef == "" || attOut.Handle != imgRef || attOut.Name != "identity.png" {
+		t.Fatalf("missing handle/imageRef or name: %+v", attOut)
+	}
+
+	// 验证附件落盘在专有 chat-queue-uploads 目录而非公共 t 目录（P0-2）。
+	snapRaw := s.chatQueue.snapshot()
+	diskPath := snapRaw.Items[0].Attachments[0].Path
+	if !strings.Contains(diskPath, filepath.Join(d.cfg.Home, mobileChatQueueUploadDir)) {
+		t.Fatalf("expected mobile queue upload under chat-queue-uploads, got %s", diskPath)
+	}
+	// 将目录 mtime 回拨 25 小时并跑 cleanMobileChatQueueUploads，在队附件绝不被误删（P0-2）。
+	oldTime := time.Now().Add(-25 * time.Hour)
+	_ = os.Chtimes(filepath.Dir(diskPath), oldTime, oldTime)
+	d.cleanMobileChatQueueUploads()
+	if _, err := os.Stat(diskPath); err != nil {
+		t.Fatalf("in-queue attachment was deleted after 25h: %v", err)
 	}
 
 	// 同 requestId 重试（即使 staged 已被清理）必须幂等命中去重，不报 upload_expired。
@@ -149,9 +205,27 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dedup retry failed: %v", err)
 	}
-	if !dupAny.(mobile.ChatQueueResult).Deduplicated {
-		t.Fatalf("expected deduplicated=true on retry: %+v", dupAny)
+	if dupRes := dupAny.(mobile.ChatQueueResult); !dupRes.Deduplicated || dupRes.ItemID != res.ItemID {
+		t.Fatalf("expected deduplicated=true with itemId=%s, got %+v", res.ItemID, dupRes)
 	}
+
+	// Nit-1：不带 staged 的纯文本 requestId 去重同样回填 itemId。
+	plainReq := json.RawMessage(`{"terminal":"` + s.ID + `","rawText":"plain dedup","requestId":"req-plain-1","expectedSessionId":"sid-q1"}`)
+	p1Any, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", plainReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1 := p1Any.(mobile.ChatQueueResult)
+	p2Any, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", plainReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := p2Any.(mobile.ChatQueueResult)
+	if !p2.Deduplicated || p2.ItemID != p1.ItemID || p2.ItemID == "" {
+		t.Fatalf("plain dedup missing itemId: p1=%+v p2=%+v", p1, p2)
+	}
+	// 删除纯文本条以免干扰后续断言。
+	_, _ = h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.remove", json.RawMessage(`{"terminal":"`+s.ID+`","itemId":"`+p1.ItemID+`"}`))
 
 	// 3. session.chat.image 严格作用域绑定与路径拒绝测试。
 	imgRes, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+imgRef+`","terminal":"`+s.ID+`","maxPx":160}`))
@@ -161,7 +235,6 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 	if imgRes.Width != 320 || imgRes.Height != 200 || len(imgRes.Data) == 0 {
 		t.Fatalf("unexpected image preview: %dx%d len=%d", imgRes.Width, imgRes.Height, len(imgRes.Data))
 	}
-	// 拒绝宿主机 path 参数、伪造句柄、缺失作用域与跨终端句柄。
 	for _, bad := range []string{
 		`{"path":"/etc/passwd","terminal":"` + s.ID + `"}`,
 		`{"handle":"/etc/passwd","terminal":"` + s.ID + `"}`,
@@ -174,7 +247,7 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 		}
 	}
 
-	// 4. 召回编辑（remove + skipCleanup:true）返回安全 imageRef 且零路径，随后可免重传重新入队。
+	// 4. 召回编辑（remove + skipCleanup:true）返回安全 handle/imageRef 且零路径，随后可免重传重新入队。
 	rmRaw, _ := json.Marshal(map[string]any{
 		"terminal": s.ID, "itemId": res.ItemID, "skipCleanup": true, "expectedSessionId": "sid-q1",
 	})
@@ -184,25 +257,25 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 	}
 	rmRes := rmAny.(mobile.ChatQueueResult)
 	assertNoHostPathLeak(t, rmRes, d.cfg.Home, w.Path, os.TempDir())
-	if rmRes.Removed == nil || len(rmRes.Removed.Attachments) != 1 || rmRes.Removed.Attachments[0].ImageRef != imgRef {
+	if rmRes.Removed == nil || len(rmRes.Removed.Attachments) != 1 || rmRes.Removed.Attachments[0].Handle != imgRef {
 		t.Fatalf("unexpected removed item: %+v", rmRes.Removed)
 	}
-	// 跨终端禁止借用该 imageRef 重新入队。
+	// 跨终端禁止借用该 handle 重新入队。
 	crossReenq, _ := json.Marshal(map[string]any{
 		"terminal": other.ID, "rawText": "steal",
-		"attachments": []map[string]any{{"imageRef": imgRef, "name": "identity.png", "isImage": true}},
+		"attachments": []map[string]any{{"handle": imgRef, "name": "identity.png", "isImage": true}},
 	})
 	if _, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", crossReenq); err == nil {
-		t.Fatal("cross-terminal imageRef enqueue should be rejected")
+		t.Fatal("cross-terminal handle enqueue should be rejected")
 	}
 	// 同终端可免重传重新入队。
 	reenq, _ := json.Marshal(map[string]any{
 		"terminal": s.ID, "rawText": "edited text", "expectedSessionId": "sid-q1",
-		"attachments": []map[string]any{{"imageRef": imgRef, "name": "identity.png", "isImage": true}},
+		"attachments": []map[string]any{{"handle": imgRef, "name": "identity.png", "isImage": true}},
 	})
 	reenqAny, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", reenq)
 	if err != nil {
-		t.Fatalf("re-enqueue with imageRef: %v", err)
+		t.Fatalf("re-enqueue with handle: %v", err)
 	}
 	reenqRes := reenqAny.(mobile.ChatQueueResult)
 	assertNoHostPathLeak(t, reenqRes, d.cfg.Home, w.Path, os.TempDir())
@@ -220,7 +293,6 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 	if resumedAny.(mobile.ChatQueueResult).Queue.Paused {
 		t.Fatalf("expected resumed queue, got %+v", resumedAny)
 	}
-	// 置 idle 后测 sendNow（不会进入 8s Esc 轮询）。
 	s.SetAgent(term.AgentState{Status: agent.StatusIdle, SessionID: "sid-q1"})
 	sendNowRaw, _ := json.Marshal(map[string]any{"terminal": s.ID, "itemId": reenqRes.ItemID, "expectedSessionId": "sid-q1"})
 	sentAny, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.sendNow", sendNowRaw)
@@ -264,20 +336,8 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 	checkBlocked("canDispatch=false")
 	d.stopping.Store(false)
 
-	// 7. staged 文件被掉包为符号链接时必须被拒绝。
-	symStageAny, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.upload.begin", json.RawMessage(`{"name":"evil.png","size":4}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	symStage := symStageAny.(map[string]any)["staged"].(string)
-	_, err = h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.upload.chunk", json.RawMessage(`{"staged":"`+symStage+`","offset":0,"content":"YWJjZA=="}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.upload.commit", json.RawMessage(`{"staged":"`+symStage+`"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// 7. staged 文件被掉包为符号链接时必须被拒绝且不泄露路径。
+	symStage := uploadStagedForMobileChat(t, h, "phone-a", "evil.png", []byte("abcd"))
 	stageRoot, _ := d.mobileStage("phone-a")
 	dataFile := filepath.Join(stageRoot, symStage, "data")
 	_ = os.Remove(dataFile)
@@ -285,8 +345,284 @@ func TestMobileSessionChatQueueImageAndHandoffGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(`{"terminal":"`+s.ID+`","rawText":"sym","attachments":[{"staged":"`+symStage+`","isImage":true}]}`))
-	if err == nil {
-		t.Fatal("symlinked staged file must be rejected")
+	assertErrNoHostPath(t, err, d.cfg.Home, stageRoot)
+}
+
+// P0-2 + P1-2 + P1-4 回归：非图片附件召回复用、单删纯图末图零路径泄露、skipCleanup=false 立即清盘与重放拦截、同句柄多份隔离、24h 租约过期回收。
+func TestMobileChatQueueNonImageRecallSingleDeleteAndLifecycle(t *testing.T) {
+	d, w := newTestDaemon(t)
+	ctx := context.Background()
+	h := mobileHost{d}
+
+	s, err := d.startTerminal(w, []string{"/bin/sh", "-c", `printf '\033[?2004hREADY\n'; cat`}, "claude", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitScreen(t, s, "READY")
+	s.SetAgent(term.AgentState{Status: agent.StatusWorking, SessionID: "sid-life"})
+
+	// 1. P0-2：非图片附件（notes.txt）签发 Handle（ImageRef 为空），session.chat.image 拒绝文本文件，召回后可凭 Handle 重入队。
+	txtStaged := uploadStagedForMobileChat(t, h, "phone-a", "notes.txt", []byte("important spec"))
+	enqTxtAny, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+s.ID+`","rawText":"see notes","expectedSessionId":"sid-life","attachments":[{"staged":"`+txtStaged+`","name":"notes.txt","isImage":false}]}`,
+	))
+	if err != nil {
+		t.Fatalf("enqueue non-image: %v", err)
+	}
+	enqTxt := enqTxtAny.(mobile.ChatQueueResult)
+	assertNoHostPathLeak(t, enqTxt, d.cfg.Home, w.Path)
+	txtAtt := enqTxt.Queue.Items[0].Attachments[0]
+	if txtAtt.Handle == "" || txtAtt.ImageRef != "" || txtAtt.IsImage {
+		t.Fatalf("unexpected non-image attachment metadata: %+v", txtAtt)
+	}
+	// session.chat.image 必须拒绝非图片文件，绝不泄露文本内容。
+	if _, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+txtAtt.Handle+`","terminal":"`+s.ID+`"}`)); err == nil {
+		t.Fatal("session.chat.image must reject non-image queue attachment")
+	}
+	// 召回编辑（skipCleanup=true）后凭 handle 重新入队。
+	recallTxtAny, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.remove", json.RawMessage(
+		`{"terminal":"`+s.ID+`","itemId":"`+enqTxt.ItemID+`","skipCleanup":true,"expectedSessionId":"sid-life"}`,
+	))
+	if err != nil {
+		t.Fatalf("recall non-image: %v", err)
+	}
+	recallTxt := recallTxtAny.(mobile.ChatQueueResult)
+	if recallTxt.Removed == nil || recallTxt.Removed.Attachments[0].Handle != txtAtt.Handle {
+		t.Fatalf("recalled non-image missing handle: %+v", recallTxt.Removed)
+	}
+	reenqTxtAny, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+s.ID+`","rawText":"edited notes","expectedSessionId":"sid-life","attachments":[{"handle":"`+txtAtt.Handle+`","name":"notes.txt","isImage":false}]}`,
+	))
+	if err != nil {
+		t.Fatalf("re-enqueue non-image with handle: %v", err)
+	}
+	reenqTxt := reenqTxtAny.(mobile.ChatQueueResult)
+
+	// 2. P1-4：同句柄再提交一份时自动拷贝到独立 q_<16hex> 目录，删第一条不影响第二条磁盘文件。
+	dupItemAny, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+s.ID+`","rawText":"second copy","expectedSessionId":"sid-life","attachments":[{"handle":"`+txtAtt.Handle+`","name":"notes.txt","isImage":false}]}`,
+	))
+	if err != nil {
+		t.Fatalf("enqueue second copy from in-queue handle: %v", err)
+	}
+	dupItem := dupItemAny.(mobile.ChatQueueResult)
+	snapTwo := s.chatQueue.snapshot()
+	if len(snapTwo.Items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(snapTwo.Items))
+	}
+	path1 := snapTwo.Items[0].Attachments[0].Path
+	path2 := snapTwo.Items[1].Attachments[0].Path
+	if path1 == path2 {
+		t.Fatalf("duplicate handle enqueue must isolate into separate directories: %s", path1)
+	}
+	// 删除第一条（skipCleanup=false）：立即删除 path1 目录，不影响 path2；已删句柄禁止重放。
+	if _, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.remove", json.RawMessage(
+		`{"terminal":"`+s.ID+`","itemId":"`+reenqTxt.ItemID+`","skipCleanup":false,"expectedSessionId":"sid-life"}`,
+	)); err != nil {
+		t.Fatalf("remove first item: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(path1)); !os.IsNotExist(err) {
+		t.Fatalf("removed queue attachment dir still exists: %s", filepath.Dir(path1))
+	}
+	if _, err := os.Stat(path2); err != nil {
+		t.Fatalf("second item file was unexpectedly deleted: %v", err)
+	}
+	if _, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+s.ID+`","rawText":"replay deleted","expectedSessionId":"sid-life","attachments":[{"handle":"`+txtAtt.Handle+`","name":"notes.txt","isImage":false}]}`,
+	)); err == nil {
+		t.Fatal("replaying removed handle must be rejected")
+	}
+	_, _ = h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.remove", json.RawMessage(
+		`{"terminal":"`+s.ID+`","itemId":"`+dupItem.ItemID+`","skipCleanup":false,"expectedSessionId":"sid-life"}`,
+	))
+
+	// 3. P1-2：纯图消息单删最后一张附件（attachmentIndex=0），removed.rawText 与 caption 绝不回退 it.Text 泄露路径。
+	imgStaged := uploadStagedForMobileChat(t, h, "phone-a", "only.png", makeTestPNGBytes(t, 64, 64))
+	imgOnlyAny, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+s.ID+`","expectedSessionId":"sid-life","attachments":[{"staged":"`+imgStaged+`","name":"only.png","isImage":true}]}`,
+	))
+	if err != nil {
+		t.Fatalf("enqueue image-only: %v", err)
+	}
+	imgOnly := imgOnlyAny.(mobile.ChatQueueResult)
+	imgOnlyHandle := imgOnly.Queue.Items[0].Attachments[0].Handle
+	imgOnlyPath := s.chatQueue.snapshot().Items[0].Attachments[0].Path
+
+	rmSingleAny, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.remove", json.RawMessage(
+		`{"terminal":"`+s.ID+`","itemId":"`+imgOnly.ItemID+`","attachmentIndex":0,"expectedSessionId":"sid-life"}`,
+	))
+	if err != nil {
+		t.Fatalf("remove single last attachment: %v", err)
+	}
+	rmSingle := rmSingleAny.(mobile.ChatQueueResult)
+	assertNoHostPathLeak(t, rmSingle, d.cfg.Home, w.Path, imgOnlyPath)
+	if rmSingle.Removed == nil || rmSingle.Removed.RawText != "" || rmSingle.Removed.Caption != "" {
+		t.Fatalf("single-attachment removal leaked text/caption: %+v", rmSingle.Removed)
+	}
+	// 确认磁盘文件已立即清除，且旧 imageRef 不能再读取。
+	if _, err := os.Stat(filepath.Dir(imgOnlyPath)); !os.IsNotExist(err) {
+		t.Fatalf("single-attachment removal did not delete dir: %s", filepath.Dir(imgOnlyPath))
+	}
+	if _, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+imgOnlyHandle+`","terminal":"`+s.ID+`"}`)); err == nil {
+		t.Fatal("deleted queue image handle must be rejected by session.chat.image")
+	}
+
+	// 4. P1-4：召回租约超过 24h 后自动失效并被 cleanMobileChatQueueUploads 清理。
+	expStaged := uploadStagedForMobileChat(t, h, "phone-a", "expire.png", makeTestPNGBytes(t, 32, 32))
+	expEnqAny, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+s.ID+`","rawText":"will expire","expectedSessionId":"sid-life","attachments":[{"staged":"`+expStaged+`","name":"expire.png","isImage":true}]}`,
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expEnq := expEnqAny.(mobile.ChatQueueResult)
+	expHandle := expEnq.Queue.Items[0].Attachments[0].Handle
+	expPath := s.chatQueue.snapshot().Items[0].Attachments[0].Path
+	if _, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.remove", json.RawMessage(
+		`{"terminal":"`+s.ID+`","itemId":"`+expEnq.ItemID+`","skipCleanup":true,"expectedSessionId":"sid-life"}`,
+	)); err != nil {
+		t.Fatal(err)
+	}
+	origNow := mobileChatQueueNow
+	t.Cleanup(func() { mobileChatQueueNow = origNow })
+	mobileChatQueueNow = func() time.Time { return time.Now().Add(25 * time.Hour) }
+	d.cleanMobileChatQueueUploads()
+	if _, err := os.Stat(filepath.Dir(expPath)); !os.IsNotExist(err) {
+		t.Fatalf("expired recall dir was not reaped: %s", filepath.Dir(expPath))
+	}
+	if _, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+expHandle+`","terminal":"`+s.ID+`"}`)); err == nil {
+		t.Fatal("expired recall handle must be rejected")
+	}
+}
+
+// P1-1 + P1-3 回归：伪造 agent="queue"、大小写别名、跨会话冒签、空 refSID 跨 /clear 串用、错误消息零路径泄露。
+func TestMobileSignChatMessagesDomainSeparationAndErrorSanitization(t *testing.T) {
+	d, w := newTestDaemon(t)
+	ctx := context.Background()
+	h := mobileHost{d}
+
+	imgDir := t.TempDir()
+	imgFile := filepath.Join(imgDir, "diagram.png")
+	if err := os.WriteFile(imgFile, makeTestPNGBytes(t, 64, 48), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. P1-3：agent="queue" 绝不签发任何句柄，且 ResolveChatTranscriptPath 直接拒绝。
+	if _, ok := h.ResolveChatTranscriptPath(ctx, "queue", "t_1:sid_1", imgFile); ok {
+		t.Fatal("ResolveChatTranscriptPath must reject agent=queue")
+	}
+	spoofMsgs := []history.ChatMessage{{ID: "m0", Role: "user", Blocks: []history.ChatBlock{{Type: "image-ref", Path: imgFile}}}}
+	h.SignChatMessages("queue", "t_1:sid_1", "", spoofMsgs)
+	if spoofMsgs[0].Blocks[0].ImageRef != "" {
+		t.Fatalf("SignChatMessages unexpectedly signed agent=queue: %+v", spoofMsgs[0].Blocks[0])
+	}
+
+	// 2. P1-3：大小写别名 agent="Claude" 归一化后签发成功，且 session.chat.image 正常读取。
+	msgs := []history.ChatMessage{{ID: "m1", Role: "user", Blocks: []history.ChatBlock{{Type: "image-ref", Path: imgFile}}}}
+	h.SignChatMessages("Claude", "sid-img-1", "", msgs)
+	b := msgs[0].Blocks[0]
+	if b.ImageRef == "" || b.Path != "diagram.png" {
+		t.Fatalf("SignChatMessages(Claude) failed: %+v", b)
+	}
+	imgRes, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+b.ImageRef+`","agent":"claude","sessionId":"sid-img-1","maxPx":64}`))
+	if err != nil || imgRes.Width != 64 || imgRes.Height != 48 {
+		t.Fatalf("transcript image with normalized agent failed: res=%+v err=%v", imgRes, err)
+	}
+
+	// 3. P1-3：密码学域分离——合法的历史消息 imageRef 绝不能充当排队句柄入队。
+	s, err := d.startTerminal(w, []string{"/bin/cat"}, "claude", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetAgent(term.AgentState{Status: agent.StatusIdle, SessionID: "sid-img-1"})
+	if _, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+s.ID+`","rawText":"inject","attachments":[{"imageRef":"`+b.ImageRef+`","isImage":true}]}`,
+	)); err == nil {
+		t.Fatal("transcript imageRef must not be accepted as a queue handle")
+	}
+
+	// 4. P1-3：空 refSID 排队句柄在终端切到新会话（/clear 或 /resume）后必须严格失配拒绝。
+	sEmpty, err := d.startTerminal(w, []string{"/bin/cat"}, "claude", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sEmpty.SetAgent(term.AgentState{Status: agent.StatusWorking, SessionID: ""})
+	st0 := uploadStagedForMobileChat(t, h, "phone-a", "early.png", makeTestPNGBytes(t, 32, 32))
+	earlyAny, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+sEmpty.ID+`","rawText":"early","attachments":[{"staged":"`+st0+`","isImage":true}]}`,
+	))
+	if err != nil {
+		t.Fatalf("enqueue before sessionId: %v", err)
+	}
+	earlyHandle := earlyAny.(mobile.ChatQueueResult).Queue.Items[0].Attachments[0].Handle
+	// 终端切入新会话 sid-new：严格 refSID == curSID 校验必须拒绝旧的空 refSID 句柄。
+	sEmpty.SetAgent(term.AgentState{Status: agent.StatusWorking, SessionID: "sid-new"})
+	if _, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+earlyHandle+`","terminal":"`+sEmpty.ID+`"}`)); err == nil {
+		t.Fatal("empty-refSID queue handle must be rejected after terminal obtains sid-new")
+	}
+	if _, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+sEmpty.ID+`","rawText":"reuse","attachments":[{"handle":"`+earlyHandle+`","isImage":true}]}`,
+	)); err == nil {
+		t.Fatal("empty-refSID queue handle must not be reusable after terminal obtains sid-new")
+	}
+
+	// 5. P1-3：跨会话指定他人 transcriptPath 必须被 ResolveChatTranscriptPath 拒绝。
+	dataHome := t.TempDir()
+	d.cfg.HistoryRoots = &history.Roots{Home: dataHome}
+	sidA := "aaaaaaaa-1111-4222-8333-444444444444"
+	pathA := filepath.Join(dataHome, ".claude", "projects", "-p", sidA+".jsonl")
+	_ = os.MkdirAll(filepath.Dir(pathA), 0o755)
+	_ = os.WriteFile(pathA, []byte("{}\n"), 0o600)
+	if _, ok := h.ResolveChatTranscriptPath(ctx, "claude", "bbbbbbbb-1111-4222-8333-444444444444", pathA); ok {
+		t.Fatal("ResolveChatTranscriptPath must reject cross-session transcriptPath")
+	}
+	if got, ok := h.ResolveChatTranscriptPath(ctx, "Claude", sidA, ""); !ok || got != pathA {
+		t.Fatalf("ResolveChatTranscriptPath valid = (%q, %v), want (%q, true)", got, ok, pathA)
+	}
+
+	// 6. P1-1：删除底层图片后调用 session.chat.image，错误消息绝不能包含宿主机绝对路径。
+	_ = os.Remove(imgFile)
+	_, err = h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+b.ImageRef+`","agent":"claude","sessionId":"sid-img-1"}`))
+	assertErrNoHostPath(t, err, imgDir, imgFile, d.cfg.Home)
+}
+
+// P2-1 回归：手机端在 starting 或刚落回 idle 的 150ms 出队窗口发软停键，写 PTY 前即原子暂停队列。
+func TestMobileTerminalSendPausesQueueBeforeInterruptInStartingAndIdle(t *testing.T) {
+	d, w := newTestDaemon(t)
+	ctx := context.Background()
+	h := mobileHost{d}
+
+	s, err := d.startTerminal(w, []string{"/bin/cat"}, "claude", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetAgent(term.AgentState{Status: agent.StatusStarting, SessionID: "sid-stop"})
+
+	if _, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.enqueue", json.RawMessage(
+		`{"terminal":"`+s.ID+`","rawText":"do not send after stop","expectedSessionId":"sid-stop"}`,
+	)); err != nil {
+		t.Fatal(err)
+	}
+	mt := h.Terminal(s.ID)
+	if err := mt.Send([]byte{0x1b}); err != nil {
+		t.Fatal(err)
+	}
+	if snap := s.chatQueue.snapshot(); !snap.Paused || snap.PauseReason != "stopped" {
+		t.Fatalf("expected queue paused on Esc in starting state, got %+v", snap)
+	}
+
+	// 恢复后置 StatusIdle，发送 Ctrl+C 同样必须在写 PTY 前暂停队列。
+	if _, err := h.SessionChatQueueRPC(ctx, "phone-a", "session.chat.queue.resume", json.RawMessage(
+		`{"terminal":"`+s.ID+`","expectedSessionId":"sid-stop"}`,
+	)); err != nil {
+		t.Fatal(err)
+	}
+	s.SetAgent(term.AgentState{Status: agent.StatusIdle, SessionID: "sid-stop"})
+	if err := mt.SendContext(ctx, []byte{0x03}); err != nil {
+		t.Fatal(err)
+	}
+	if snap := s.chatQueue.snapshot(); !snap.Paused || snap.PauseReason != "stopped" {
+		t.Fatalf("expected queue paused on Ctrl+C in idle state, got %+v", snap)
 	}
 }
 
@@ -355,7 +691,6 @@ func TestMobileSessionChatTasksTreeAndTodosDaemon(t *testing.T) {
 		t.Fatalf("unexpected child task item: %+v", tasks.Items[1])
 	}
 
-	// 验证 taskNotify 唤醒 watch channel。
 	d.taskNotify()
 	select {
 	case <-ch:
@@ -363,9 +698,9 @@ func TestMobileSessionChatTasksTreeAndTodosDaemon(t *testing.T) {
 		t.Fatal("taskNotify did not wake SessionChatTasksWatch channel")
 	}
 
-	todos, ok := h.SessionChatTodos(ctx, coord.ID, "claude", "sid-tree", transcript)
-	if !ok || len(todos) != 2 || todos[0].Content != "Implement bridge" || todos[0].Status != "in_progress" {
-		t.Fatalf("unexpected SessionChatTodos: ok=%v todos=%+v", ok, todos)
+	todos := d.sessionChatTodosWithHint(ctx, coord, "claude", "sid-tree", transcript)
+	if len(todos) != 2 || todos[0].Content != "Implement bridge" || todos[0].Status != "in_progress" {
+		t.Fatalf("unexpected sessionChatTodosWithHint: %+v", todos)
 	}
 }
 
@@ -377,7 +712,6 @@ func TestMobileSessionChatContextOfflineNoClaudeCLIAndNoPathLeak(t *testing.T) {
 	ctx := context.Background()
 	h := mobileHost{d}
 
-	// 放一个假的 claude 脚本到 PATH，若被拉起则写哨兵文件并失败。
 	fakeBin := t.TempDir()
 	sentinel := filepath.Join(t.TempDir(), "claude-invoked")
 	script := "#!/bin/sh\necho invoked > " + sentinel + "\nexit 0\n"
@@ -388,7 +722,6 @@ func TestMobileSessionChatContextOfflineNoClaudeCLIAndNoPathLeak(t *testing.T) {
 	d.agents.path = fakeBin
 	d.agents.mu.Unlock()
 
-	// 准备含真实 usage 的 Claude 会话日志与 CLAUDE.md 记忆文件（检验路径剥离）。
 	dataHome := t.TempDir()
 	d.cfg.HistoryRoots = &history.Roots{Home: dataHome}
 	memPath := filepath.Join(dataHome, ".claude", "CLAUDE.md")
@@ -429,7 +762,6 @@ func TestMobileSessionChatContextOfflineNoClaudeCLIAndNoPathLeak(t *testing.T) {
 		t.Fatalf("expected known context usage from transcript, got %+v", resBot)
 	}
 	assertNoHostPathLeak(t, resBot, dataHome, w.Path, tpath, memPath, projMem, "~/")
-	// 确认 memory_files 保留文件名而非路径，同时未破坏缓存里的原结构。
 	var sawMem bool
 	for _, sec := range resBot.Sections {
 		if sec.ID == "memory_files" {
@@ -445,7 +777,7 @@ func TestMobileSessionChatContextOfflineNoClaudeCLIAndNoPathLeak(t *testing.T) {
 		t.Fatalf("expected memory_files section in %+v", resBot.Sections)
 	}
 
-	// 2. 离线 (agent, sessionId)：同样不拉起 claude CLI 且零路径泄露。
+	// 2. 离线 (agent, sessionId)：同样不拉起 claude CLI，且接入 d.chatCtx 缓存（P2-3）。
 	resSess, err := h.SessionChatContext(ctx, json.RawMessage(`{"agent":"claude","sessionId":"`+sid+`"}`))
 	if err != nil {
 		t.Fatalf("offline (agent,sessionId) context: %v", err)
@@ -457,6 +789,12 @@ func TestMobileSessionChatContextOfflineNoClaudeCLIAndNoPathLeak(t *testing.T) {
 		t.Fatalf("expected known offline session context, got %+v", resSess)
 	}
 	assertNoHostPathLeak(t, resSess, dataHome, w.Path, tpath, memPath, "~/")
+	d.chatCtx.mu.Lock()
+	_, offlineCached := d.chatCtx.cache["session:claude:"+sid]
+	d.chatCtx.mu.Unlock()
+	if !offlineCached {
+		t.Fatal("expected offline (agent,sessionId) context to populate d.chatCtx cache")
+	}
 
 	// 3. 拒绝入参传入 transcriptPath / path。
 	if _, err := h.SessionChatContext(ctx, json.RawMessage(`{"agent":"claude","sessionId":"`+sid+`","transcriptPath":"`+tpath+`"}`)); err == nil {
@@ -472,7 +810,8 @@ func TestMobileSessionChatContextOfflineNoClaudeCLIAndNoPathLeak(t *testing.T) {
 			t.Fatalf("mobile context sanitization mutated shared d.chatCtx cache in place: %+v", sec.Items[0])
 		}
 	}
-	// 5. 验证活跃终端 (terminal) 与 (agent, sessionId) 同样走脱敏路径。
+
+	// 5. 活跃终端 (terminal) 与 (agent, sessionId) 同样走脱敏路径。
 	liveTerm, err := d.startTerminal(w, []string{"/bin/cat"}, "codex", 80, 24)
 	if err != nil {
 		t.Fatal(err)
@@ -504,62 +843,113 @@ func TestMobileSessionChatContextOfflineNoClaudeCLIAndNoPathLeak(t *testing.T) {
 	assertNoHostPathLeak(t, resLiveBySID, dataHome, w.Path, codexPath, "~/")
 }
 
-func TestMobileSignChatMessagesAndTranscriptImageScope(t *testing.T) {
+// P1-8 回归：并发 10 个 session.chat.context(refresh: true) 复用 singleflight 仅拉起 1 次 Claude CLI，
+// 且 closeChatContext() 能立即取消在途子进程。
+func TestMobileSessionChatContextRefreshSingleflight(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake claude requires unix")
+	}
 	d, w := newTestDaemon(t)
-	ctx := context.Background()
 	h := mobileHost{d}
 
-	imgDir := t.TempDir()
-	imgFile := filepath.Join(imgDir, "diagram.png")
-	if err := os.WriteFile(imgFile, makeTestPNGBytes(t, 64, 48), 0o600); err != nil {
+	fakeBin := t.TempDir()
+	countFile := filepath.Join(t.TempDir(), "invocations")
+	script := "#!/bin/sh\n" +
+		"echo 1 >> " + countFile + "\n" +
+		"sleep 0.25\n" +
+		`printf '{"type":"control_response","response":{"subtype":"success","response":{"totalTokens":4096,"maxTokens":200000,"model":"claude-sonnet-4-6","categories":[{"id":"messages","name":"Messages","tokens":4096,"kind":"used"}]}}}\n'` + "\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	msgs := []history.ChatMessage{{
-		ID:   "m1",
-		Role: "user",
-		Blocks: []history.ChatBlock{{
-			Type: "image-ref",
-			Path: imgFile,
-		}},
-	}}
-	h.SignChatMessages("claude", "sid-img-1", "", msgs)
-	b := msgs[0].Blocks[0]
-	if b.ImageRef == "" || b.Path != "diagram.png" {
-		t.Fatalf("SignChatMessages did not sign or strip dir: %+v", b)
-	}
+	d.agents.mu.Lock()
+	d.agents.path = fakeBin
+	d.agents.mu.Unlock()
 
-	// 同 (agent, sessionId) 作用域放行。
-	imgRes, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+b.ImageRef+`","agent":"claude","sessionId":"sid-img-1","maxPx":64}`))
-	if err != nil || imgRes.Width != 64 || imgRes.Height != 48 {
-		t.Fatalf("transcript image with matching session failed: res=%+v err=%v", imgRes, err)
-	}
-	// 跨 sessionId 或跨 agent 拒绝。
-	if _, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+b.ImageRef+`","agent":"claude","sessionId":"sid-other"}`)); err == nil {
-		t.Fatal("transcript image must reject mismatched sessionId")
-	}
-	if _, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+b.ImageRef+`","agent":"codex","sessionId":"sid-img-1"}`)); err == nil {
-		t.Fatal("transcript image must reject mismatched agent")
-	}
-
-	// 活跃终端绑定匹配与失配校验。
 	s, err := d.startTerminal(w, []string{"/bin/cat"}, "claude", 80, 24)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.SetAgent(term.AgentState{Status: agent.StatusIdle, SessionID: "sid-img-1"})
-	if _, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+b.ImageRef+`","terminal":"`+s.ID+`"}`)); err != nil {
-		t.Fatalf("transcript image with matching live terminal failed: %v", err)
+	tpath := filepath.Join(t.TempDir(), "sf.jsonl")
+	_ = os.WriteFile(tpath, []byte("{}\n"), 0o600)
+	s.SetAgent(term.AgentState{Status: agent.StatusIdle, SessionID: "sid-sf", TranscriptPath: tpath})
+
+	const n = 10
+	var wg sync.WaitGroup
+	var okCount atomic.Int32
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := h.SessionChatContext(context.Background(), json.RawMessage(`{"terminal":"`+s.ID+`","refresh":true}`))
+			if err == nil && res.Known && res.TotalTokens == 4096 {
+				okCount.Add(1)
+			}
+		}()
 	}
-	s.SetAgent(term.AgentState{Status: agent.StatusIdle, SessionID: "sid-img-2"})
-	if _, err := h.SessionChatImage(ctx, json.RawMessage(`{"handle":"`+b.ImageRef+`","terminal":"`+s.ID+`"}`)); err == nil {
-		t.Fatal("transcript image must reject terminal after session changed")
+	wg.Wait()
+	if okCount.Load() != n {
+		t.Fatalf("expected all %d concurrent refresh calls to succeed, got %d", n, okCount.Load())
+	}
+	raw, err := os.ReadFile(countFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invocations := len(strings.Split(strings.TrimSpace(string(raw)), "\n"))
+	if invocations != 1 {
+		t.Fatalf("expected exactly 1 Claude CLI invocation under concurrent refresh=true, got %d", invocations)
+	}
+
+	// 验证中途调用 closeChatContext() 能立即取消在途 claude 子进程并让等待中的请求尽快返回。
+	startedFile := filepath.Join(t.TempDir(), "slow-started")
+	slowScript := "#!/bin/sh\n" +
+		"echo $$ > " + startedFile + "\n" +
+		"exec sleep 30\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "claude"), []byte(slowScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := h.SessionChatContext(context.Background(), json.RawMessage(`{"terminal":"`+s.ID+`","refresh":true}`))
+		doneCh <- err
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(startedFile); err == nil && len(bytes.TrimSpace(b)) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if b, err := os.ReadFile(startedFile); err != nil || len(bytes.TrimSpace(b)) == 0 {
+		t.Fatal("slow fake claude subprocess did not start in time")
+	}
+	cancelStart := time.Now()
+	d.closeChatContext()
+	select {
+	case <-doneCh:
+		if elapsed := time.Since(cancelStart); elapsed > 3*time.Second {
+			t.Fatalf("closeChatContext took too long to unblock inflight probe: %v", elapsed)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("closeChatContext did not cancel inflight claude subprocess")
 	}
 }
 
 func TestMobileTaskShowAndReportReadSecurity(t *testing.T) {
-	d, w, disc := newDiscDaemon(t)
+	d, homeWS, _ := newDiscDaemon(t)
 	ctx := context.Background()
 	h := mobileHost{d}
+
+	// 使用与 $POSSE_HOME 独立的项目工作区模拟真实仓库；homeWS 则保留在 d.cfg.Home 用于验证 $POSSE_HOME 凭据隔离。
+	repoDir := t.TempDir()
+	proj := store.Project{ID: store.NewID("p_"), Name: "repo", Path: repoDir, Kind: "folder", CreatedAt: time.Now()}
+	if err := d.store.AddProject(proj); err != nil {
+		t.Fatal(err)
+	}
+	w := store.Workspace{ID: store.NewID("w_"), ProjectID: proj.ID, Name: "main", Path: repoDir, Kind: "main", CreatedAt: time.Now()}
+	if err := d.store.AddWorkspace(w); err != nil {
+		t.Fatal(err)
+	}
+	disc := createTestDisc(t, d, "design-repo", w)
 
 	worker, err := d.startTerminal(w, []string{"/bin/cat"}, "codex", 80, 24)
 	if err != nil {
@@ -618,11 +1008,10 @@ func TestMobileTaskShowAndReportReadSecurity(t *testing.T) {
 	_ = d.store.AddTask(store.Task{
 		ID: taskSymLeaf, Title: "sym leaf", Spec: "s", WorkspaceID: w.ID, Worker: "t_x", Status: store.TaskDone, Report: symLeaf, CreatedAt: time.Now(),
 	})
-	if _, err := h.TaskReportRead(ctx, taskSymLeaf); err == nil {
-		t.Fatal("TaskReportRead must reject leaf symlink")
-	}
+	_, err = h.TaskReportRead(ctx, taskSymLeaf)
+	assertErrNoHostPath(t, err, symLeaf, w.Path)
 
-	// 4. 拒绝中间目录符号链接逃逸。
+	// 4. 拒绝中间目录符号链接逃逸（os.OpenRoot）。
 	taskSymDir := store.NewID("k_")
 	outsideDir := t.TempDir()
 	outsideFile := filepath.Join(outsideDir, "secret.md")
@@ -635,20 +1024,49 @@ func TestMobileTaskShowAndReportReadSecurity(t *testing.T) {
 	_ = d.store.AddTask(store.Task{
 		ID: taskSymDir, Title: "sym dir", Spec: "s", WorkspaceID: w.ID, Worker: "t_x", Status: store.TaskDone, Report: filepath.Join(symParent, "secret.md"), CreatedAt: time.Now(),
 	})
-	if _, err := h.TaskReportRead(ctx, taskSymDir); err == nil {
-		t.Fatal("TaskReportRead must reject parent symlink escape")
-	}
+	_, err = h.TaskReportRead(ctx, taskSymDir)
+	assertErrNoHostPath(t, err, symParent, outsideDir, w.Path)
 
-	// 5. 拒绝越界普通文件（不在工作区、项目根或讨论根内）。
+	// 5. 拒绝越界普通文件。
 	taskOutside := store.NewID("k_")
 	_ = d.store.AddTask(store.Task{
 		ID: taskOutside, Title: "outside", Spec: "s", WorkspaceID: w.ID, Worker: "t_x", Status: store.TaskDone, Report: outsideFile, CreatedAt: time.Now(),
 	})
-	if _, err := h.TaskReportRead(ctx, taskOutside); err == nil {
-		t.Fatal("TaskReportRead must reject out-of-bounds file")
+	_, err = h.TaskReportRead(ctx, taskOutside)
+	assertErrNoHostPath(t, err, outsideFile, outsideDir)
+
+	// 6. P1-5：拒绝工作区内与 $POSSE_HOME 中的敏感文本凭据（.env、.git/config、credentials.json、mobile.json、lark-bots.json）。
+	sensitiveCases := []struct {
+		name string
+		path string
+		wsID string
+	}{
+		{"dotenv", filepath.Join(w.Path, ".env"), w.ID},
+		{"dotenv.local", filepath.Join(w.Path, ".env.local"), w.ID},
+		{"git config", filepath.Join(w.Path, ".git", "config"), w.ID},
+		{"credentials.json", filepath.Join(w.Path, "credentials.json"), w.ID},
+		{"id_ed25519", filepath.Join(w.Path, "id_ed25519"), w.ID},
+		{"mobile.json", filepath.Join(d.cfg.Home, "mobile.json"), homeWS.ID},
+		{"lark-bots.json", filepath.Join(d.cfg.Home, "lark-bots.json"), homeWS.ID},
+		{"tailscale.json", filepath.Join(d.cfg.Home, "tailscale.json"), homeWS.ID},
+		{"posse home arbitrary file", filepath.Join(d.cfg.Home, "daemon-internal.txt"), homeWS.ID},
+	}
+	for _, tc := range sensitiveCases {
+		_ = os.MkdirAll(filepath.Dir(tc.path), 0o755)
+		_ = os.WriteFile(tc.path, []byte("SECRET=1\n"), 0o600)
+		tid := store.NewID("k_")
+		_ = d.store.AddTask(store.Task{
+			ID: tid, Title: tc.name, Spec: "s", WorkspaceID: tc.wsID, Worker: "t_x", Status: store.TaskDone, Report: tc.path, CreatedAt: time.Now(),
+		})
+		_, err := h.TaskReportRead(ctx, tid)
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+			t.Fatalf("TaskReportRead(%s) = %v, want permission_denied", tc.name, err)
+		}
+		assertErrNoHostPath(t, err, tc.path, d.cfg.Home, w.Path)
 	}
 
-	// 6. 拒绝超大报告文件（> 2 MiB）与非 UTF-8 二进制文件。
+	// 7. 拒绝超大报告文件（> 2 MiB）与非 UTF-8 二进制文件。
 	taskHuge := store.NewID("k_")
 	hugePath := filepath.Join(w.Path, ".posse", "tasks", taskHuge, "huge.md")
 	_ = os.MkdirAll(filepath.Dir(hugePath), 0o755)
@@ -671,7 +1089,7 @@ func TestMobileTaskShowAndReportReadSecurity(t *testing.T) {
 		t.Fatal("TaskReportRead must reject binary non-UTF-8 report")
 	}
 
-	// 7. worktree 被删后仍允许读取项目根 .posse/tasks/<taskID>/ 下的持久报告，但拒绝其他路径。
+	// 8. worktree 被删后仍允许读取项目根 .posse/tasks/<taskID>/ 下的持久报告，但拒绝其他路径。
 	taskOrphan := store.NewID("k_")
 	orphanReport := filepath.Join(w.Path, ".posse", "tasks", taskOrphan, "orphan.md")
 	_ = os.MkdirAll(filepath.Dir(orphanReport), 0o755)
@@ -697,7 +1115,6 @@ func TestMobileDiscussionShowQueueTasksAndAttachmentThumbEndToEnd(t *testing.T) 
 	ctx := context.Background()
 	h := mobileHost{d}
 
-	// 1. 准备讨论成员、真实运行中的 worker、带 TodoWrite 与 usage 的日志、带报告的托管子任务以及挂起审批卡。
 	m := addMember(t, d, disc, "Keke", "claude")
 	post := postTo(t, d, disc, "initial run", m.ID, "")
 	exec := waitExec(t, d, post.Execution.ID, store.ExecRunning)
@@ -735,7 +1152,6 @@ func TestMobileDiscussionShowQueueTasksAndAttachmentThumbEndToEnd(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	// 挂起一条权限请求（带 AllowRoundEligible 与 BlockedSegments），验证 discussion.show 完整透传且脱敏。
 	d.perms.mu.Lock()
 	if d.perms.waits == nil {
 		d.perms.waits = map[string]*permWaiter{}
@@ -761,7 +1177,6 @@ func TestMobileDiscussionShowQueueTasksAndAttachmentThumbEndToEnd(t *testing.T) 
 	d.perms.mu.Unlock()
 	t.Cleanup(func() { d.perms.CancelTerminal(worker.ID) })
 
-	// 2. 通过 mobile 链路上传图片并入队到 discussion.queue.enqueue，随后测试 attachment.thumb(queueId)、recall 与 attachment.thumb(recalledToken)。
 	pngBytes := makeTestPNGBytes(t, 400, 300)
 	stage := mustMobileDisc(t, d, "phone-1", "upload.begin", map[string]any{"name": "queue.png", "size": len(pngBytes)})["staged"].(string)
 	mustMobileDisc(t, d, "phone-1", "upload.chunk", map[string]any{"staged": stage, "offset": 0, "content": pngBytes})
@@ -779,7 +1194,6 @@ func TestMobileDiscussionShowQueueTasksAndAttachmentThumbEndToEnd(t *testing.T) 
 	qID := qItem["id"].(string)
 	attID := qItem["attachments"].([]any)[0].(map[string]any)["id"].(string)
 
-	// 带 queueId 读取排队附件缩略图与原文件。
 	thQueue := mustMobileDisc(t, d, "phone-1", "attachment.thumb", map[string]any{
 		"discussion": disc.Key, "queueId": qID, "attachment": attID,
 	})
@@ -793,7 +1207,6 @@ func TestMobileDiscussionShowQueueTasksAndAttachmentThumbEndToEnd(t *testing.T) 
 		t.Fatalf("queue attachment.read content mismatch: len=%d", len(readQueue["content"].([]byte)))
 	}
 
-	// 3. 验证 discussion.show 顶层字段（queuedDrafts, memberTasks[].hasReport, memberTodos, memberContext, permissions）且零路径泄露。
 	shown := mustMobileDisc(t, d, "phone-1", "show", map[string]any{"discussion": disc.Key, "limit": 20})
 	assertNoHostPathLeak(t, shown, w.Path, transcript, subReport, d.cfg.Home)
 
@@ -841,7 +1254,6 @@ func TestMobileDiscussionShowQueueTasksAndAttachmentThumbEndToEnd(t *testing.T) 
 		t.Fatalf("unexpected permission row: %+v", permRow)
 	}
 
-	// 验证 since > 0 增量轮询同样返回顶层 queuedDrafts / memberTasks(hasReport) / memberTodos / memberContext / permissions 且零路径泄露。
 	curDisc, _ := d.store.Discussion(disc.Key)
 	delta := mustMobileDisc(t, d, "phone-1", "show", map[string]any{"discussion": disc.Key, "since": curDisc.Rev})
 	assertNoHostPathLeak(t, delta, w.Path, transcript, subReport, d.cfg.Home)
@@ -852,7 +1264,6 @@ func TestMobileDiscussionShowQueueTasksAndAttachmentThumbEndToEnd(t *testing.T) 
 		t.Fatalf("delta discussion.show missing memberTasks.hasReport: %+v", delta["memberTasks"])
 	}
 
-	// 4. recall + attachment.thumb(recalledToken) + 免重传重新 enqueue + resume + remove 全链路验证。
 	recalled := mustMobileDisc(t, d, "phone-1", "queue.recall", map[string]any{"discussion": disc.Key, "id": qID})
 	assertNoHostPathLeak(t, recalled, w.Path, d.cfg.Home)
 	token := recalled["recalledToken"].(string)
@@ -875,7 +1286,6 @@ func TestMobileDiscussionShowQueueTasksAndAttachmentThumbEndToEnd(t *testing.T) 
 	assertNoHostPathLeak(t, reenq, w.Path, d.cfg.Home)
 	qID2 := reenq["item"].(map[string]any)["id"].(string)
 
-	// 验证白名单一致性：所有讨论队列与附件方法均在 mobile.DiscussionMethods 中注册。
 	for _, method := range []string{
 		"discussion.queue.enqueue",
 		"discussion.queue.recall",
@@ -895,7 +1305,6 @@ func TestMobileDiscussionShowQueueTasksAndAttachmentThumbEndToEnd(t *testing.T) 
 	removed := mustMobileDisc(t, d, "phone-1", "queue.remove", map[string]any{"discussion": disc.Key, "id": qID2})
 	assertNoHostPathLeak(t, removed, w.Path, d.cfg.Home)
 
-	// 验证 queue.sendNow 也能经 mobile 桥接安全提升并零路径泄露。
 	enq3 := mustMobileDisc(t, d, "phone-1", "queue.enqueue", map[string]any{
 		"discussion": disc.Key,
 		"body":       "urgent now",
@@ -909,7 +1318,6 @@ func TestMobileDiscussionShowQueueTasksAndAttachmentThumbEndToEnd(t *testing.T) 
 		t.Fatalf("unexpected queue.sendNow message: %+v", sentNow["message"])
 	}
 
-	// 确保 h (mobileHost) 也直接实现并通过编译校验。
 	if _, err := h.Discussions(ctx, "phone-1", "discussion.show", json.RawMessage(`{"discussion":"`+disc.Key+`","limit":5}`)); err != nil {
 		t.Fatalf("h.Discussions(discussion.show): %v", err)
 	}

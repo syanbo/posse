@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	maxChatQueueItems       = 20
-	maxChatQueueAttachments = 8
-	chatQueueSendTimeout    = 20 * time.Second
+	maxChatQueueItems        = 20
+	maxChatQueueAttachments  = 8
+	chatQueueSendTimeout     = 20 * time.Second
+	mobileChatQueueUploadDir = "chat-queue-uploads"
 )
 
 // chatQueueDequeueSettle 是终端进入 idle 后等待状态稳定的小延迟，避开 osc-stop 与 Stop hook 双触发竞态；测试可调短。
@@ -32,6 +33,7 @@ var chatQueueAwaitBusyGrace = 3 * time.Second
 
 // chatQueueTransfer 用于热交接（handoff）与同会话重启切权限时无损迁移排队消息。
 type chatQueueTransfer struct {
+	home        string
 	SessionID   string                     `json:"sessionId,omitempty"`
 	Items       []rpc.SessionChatQueueItem `json:"items,omitempty"`
 	Paused      bool                       `json:"paused,omitempty"`
@@ -44,6 +46,8 @@ type chatQueueTransfer struct {
 // 队列使用独立互斥锁，绝不与 d.mu 或 s.mu 交叉持锁，避免死锁。
 type sessionChatQueue struct {
 	mu             sync.Mutex
+	home           string
+	onClear        func()
 	closed         bool
 	sessionID      string
 	items          []rpc.SessionChatQueueItem
@@ -55,6 +59,54 @@ type sessionChatQueue struct {
 	gen            uint64
 	seq            uint64
 	changeCh       chan struct{}
+}
+
+func (q *sessionChatQueue) setOwner(home string, onClear func()) {
+	q.mu.Lock()
+	if home != "" {
+		q.home = home
+	}
+	if onClear != nil {
+		q.onClear = onClear
+	}
+	q.mu.Unlock()
+}
+
+func (q *sessionChatQueue) hasAttachmentPath(path string) bool {
+	want := filepath.Clean(path)
+	if want == "" {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, it := range q.items {
+		for _, att := range it.Attachments {
+			if att.Path != "" && filepath.Clean(att.Path) == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (q *sessionChatQueue) ownedUploadDirs(home string) map[string]struct{} {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if home == "" {
+		home = q.home
+	}
+	var out map[string]struct{}
+	for _, it := range q.items {
+		for _, att := range it.Attachments {
+			if dir, ok := isSafeOwnedMobileQueueUpload(home, att.Path); ok {
+				if out == nil {
+					out = map[string]struct{}{}
+				}
+				out[filepath.Base(dir)] = struct{}{}
+			}
+		}
+	}
+	return out
 }
 
 func cloneQueueItem(it rpc.SessionChatQueueItem) rpc.SessionChatQueueItem {
@@ -167,13 +219,43 @@ func collectOwnedTempPaths(items []rpc.SessionChatQueueItem) []string {
 	return out
 }
 
-// clearAndCleanup 清空队列并回收所有安全的本机临时粘贴图（会话仍存活可继续入队）。
+// filterUnreferencedQueuePaths 过滤掉仍被队列余项引用的路径，避免同路径多条目共享时误删仍在队内的附件。
+func filterUnreferencedQueuePaths(candidates []string, remaining []rpc.SessionChatQueueItem) []string {
+	if len(candidates) == 0 {
+		return nil
+	}
+	if len(remaining) == 0 {
+		return candidates
+	}
+	inUse := make(map[string]struct{})
+	for _, it := range remaining {
+		for _, att := range it.Attachments {
+			if att.Path != "" {
+				inUse[filepath.Clean(att.Path)] = struct{}{}
+			}
+		}
+	}
+	out := make([]string, 0, len(candidates))
+	for _, p := range candidates {
+		if _, busy := inUse[filepath.Clean(p)]; !busy {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// clearAndCleanup 清空队列并回收所有安全的本机临时粘贴图与手机排队上传目录（会话仍存活可继续入队）。
 func (q *sessionChatQueue) clearAndCleanup() {
 	q.mu.Lock()
+	home := q.home
+	onClear := q.onClear
 	if len(q.items) == 0 && !q.paused && q.pauseReason == "" && q.pauseError == "" && q.awaitBusyAfter.IsZero() {
 		q.sessionID = ""
 		q.gen++
 		q.mu.Unlock()
+		if onClear != nil {
+			onClear()
+		}
 		return
 	}
 	toDelete := collectOwnedTempPaths(q.items)
@@ -187,12 +269,17 @@ func (q *sessionChatQueue) clearAndCleanup() {
 	q.notifyLocked()
 	q.mu.Unlock()
 
-	cleanupOwnedPasteTemps(toDelete)
+	cleanupOwnedQueueFiles(home, toDelete)
+	if onClear != nil {
+		onClear()
+	}
 }
 
-// closeAndCleanup 永久关闭终端队列并清理临时图，阻止 s.Close 宽限期内在途出队失败后重插僵尸条目。
+// closeAndCleanup 永久关闭终端队列并清理临时图与手机排队上传目录，阻止 s.Close 宽限期内在途出队失败后重插僵尸条目。
 func (q *sessionChatQueue) closeAndCleanup() {
 	q.mu.Lock()
+	home := q.home
+	onClear := q.onClear
 	q.closed = true
 	toDelete := collectOwnedTempPaths(q.items)
 	hadData := len(q.items) > 0 || q.paused || q.pauseReason != "" || q.pauseError != ""
@@ -208,7 +295,10 @@ func (q *sessionChatQueue) closeAndCleanup() {
 	}
 	q.mu.Unlock()
 
-	cleanupOwnedPasteTemps(toDelete)
+	cleanupOwnedQueueFiles(home, toDelete)
+	if onClear != nil {
+		onClear()
+	}
 }
 
 func (q *sessionChatQueue) clearIfSessionChanged(newSID string) {
@@ -220,6 +310,8 @@ func (q *sessionChatQueue) clearIfSessionChanged(newSID string) {
 		q.mu.Unlock()
 		return
 	}
+	home := q.home
+	onClear := q.onClear
 	toDelete := collectOwnedTempPaths(q.items)
 	q.items = nil
 	q.sessionID = newSID
@@ -231,7 +323,10 @@ func (q *sessionChatQueue) clearIfSessionChanged(newSID string) {
 	q.notifyLocked()
 	q.mu.Unlock()
 
-	cleanupOwnedPasteTemps(toDelete)
+	cleanupOwnedQueueFiles(home, toDelete)
+	if onClear != nil {
+		onClear()
+	}
 }
 
 // exportHandoff 复制队列状态供热交接使用（不删除原进程上的临时图片）。
@@ -242,6 +337,7 @@ func (q *sessionChatQueue) exportHandoff() *chatQueueTransfer {
 		return nil
 	}
 	out := &chatQueueTransfer{
+		home:        q.home,
 		SessionID:   q.sessionID,
 		Paused:      q.paused,
 		PauseReason: q.pauseReason,
@@ -267,6 +363,7 @@ func (q *sessionChatQueue) takeForTransfer() *chatQueueTransfer {
 		return nil
 	}
 	out := &chatQueueTransfer{
+		home:        q.home,
 		SessionID:   q.sessionID,
 		Paused:      q.paused,
 		PauseReason: q.pauseReason,
@@ -303,7 +400,7 @@ func (q *sessionChatQueue) importHandoff(tr *chatQueueTransfer) {
 		for i, it := range tr.Items {
 			cp := cloneQueueItem(it)
 			for j := range cp.Attachments {
-				cp.Attachments[j].OwnedLocal = isSafeOwnedPasteTemp(cp.Attachments[j].Path)
+				cp.Attachments[j].OwnedLocal = isSafeOwnedQueueFile(q.home, cp.Attachments[j].Path)
 			}
 			q.items[i] = cp
 		}
@@ -317,7 +414,85 @@ func cleanupChatQueueTransfer(tr *chatQueueTransfer) {
 	if tr == nil {
 		return
 	}
-	cleanupOwnedPasteTemps(collectOwnedTempPaths(tr.Items))
+	cleanupOwnedQueueFiles(tr.home, collectOwnedTempPaths(tr.Items))
+}
+
+func rpcErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) && strings.TrimSpace(re.Message) != "" {
+		return re.Message
+	}
+	return err.Error()
+}
+
+func isValidMobileQueueSubdir(name string) bool {
+	if len(name) != 18 || !strings.HasPrefix(name, "q_") {
+		return false
+	}
+	for i := 2; i < len(name); i++ {
+		ch := name[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// isSafeOwnedMobileQueueUpload 严格核对文件位于 $POSSE_HOME/chat-queue-uploads/q_<16hex>/ 下且目录与文件均非符号链接。
+func isSafeOwnedMobileQueueUpload(home, path string) (string, bool) {
+	if strings.TrimSpace(home) == "" || path == "" || !filepath.IsAbs(path) {
+		return "", false
+	}
+	clean := filepath.Clean(path)
+	subDir := filepath.Dir(clean)
+	if !isValidMobileQueueSubdir(filepath.Base(subDir)) {
+		return "", false
+	}
+	baseRoot := filepath.Clean(filepath.Join(home, mobileChatQueueUploadDir))
+	parentRoot := filepath.Clean(filepath.Dir(subDir))
+	rootOK := parentRoot == baseRoot
+	if !rootOK {
+		if rParent, e1 := filepath.EvalSymlinks(parentRoot); e1 == nil {
+			if rBase, e2 := filepath.EvalSymlinks(baseRoot); e2 == nil && rParent == rBase {
+				rootOK = true
+			}
+		}
+	}
+	if !rootOK {
+		return "", false
+	}
+	dirFI, err := os.Lstat(subDir)
+	if err != nil || dirFI.Mode()&os.ModeSymlink != 0 || !dirFI.IsDir() {
+		return "", false
+	}
+	fileFI, err := os.Lstat(clean)
+	if err != nil || fileFI.Mode()&os.ModeSymlink != 0 || !fileFI.Mode().IsRegular() {
+		return "", false
+	}
+	return subDir, true
+}
+
+func isSafeOwnedQueueFile(home, path string) bool {
+	if isSafeOwnedPasteTemp(path) {
+		return true
+	}
+	_, ok := isSafeOwnedMobileQueueUpload(home, path)
+	return ok
+}
+
+func cleanupOwnedQueueFiles(home string, paths []string) {
+	for _, p := range paths {
+		if isSafeOwnedPasteTemp(p) {
+			_ = os.Remove(p)
+			continue
+		}
+		if subDir, ok := isSafeOwnedMobileQueueUpload(home, p); ok {
+			_ = os.RemoveAll(subDir)
+		}
+	}
 }
 
 func (q *sessionChatQueue) autoDequeueCandidate(lastBusy, now time.Time) (gen uint64, ok bool) {
@@ -523,7 +698,8 @@ func (d *Daemon) tryAutoDequeue(s *session, expectedGen uint64) {
 		s.chatQueue.gen++
 		s.chatQueue.notifyLocked()
 		s.chatQueue.mu.Unlock()
-		cleanupOwnedPasteTemps(staleDelete)
+		cleanupOwnedQueueFiles(d.cfg.Home, staleDelete)
+		d.revokeMobileQueueRecallLeases(s.ID)
 		return
 	}
 	item = cloneQueueItem(s.chatQueue.items[0])
@@ -566,14 +742,14 @@ func (d *Daemon) tryAutoDequeue(s *session, expectedGen uint64) {
 			s.chatQueue.items = append([]rpc.SessionChatQueueItem{item}, s.chatQueue.items...)
 			s.chatQueue.paused = true
 			s.chatQueue.pauseReason = "send_failed"
-			s.chatQueue.pauseError = err.Error()
+			s.chatQueue.pauseError = rpcErrorMessage(err)
 			s.chatQueue.gen++
 			s.chatQueue.notifyLocked()
 		} else {
-			dropFiles = collectOwnedTempPaths([]rpc.SessionChatQueueItem{item})
+			dropFiles = filterUnreferencedQueuePaths(collectOwnedTempPaths([]rpc.SessionChatQueueItem{item}), s.chatQueue.items)
 		}
 		s.chatQueue.mu.Unlock()
-		cleanupOwnedPasteTemps(dropFiles)
+		cleanupOwnedQueueFiles(d.cfg.Home, dropFiles)
 		return
 	}
 
@@ -673,12 +849,12 @@ func (d *Daemon) sessionChatQueueEnqueue(ctx context.Context, raw json.RawMessag
 		if name == "" {
 			name = filepath.Base(path)
 		}
-		// 由服务端按本机临时粘贴图边界重新判定 OwnedLocal，绝不信任客户端传值，同时覆盖远端 PasteImage 产生的临时图。
+		// 由服务端按本机临时粘贴图或手机排队专有目录边界重新判定 OwnedLocal，绝不信任客户端传值。
 		atts = append(atts, rpc.SessionChatQueueAttachment{
 			Path:       path,
 			Name:       name,
 			IsImage:    att.IsImage,
-			OwnedLocal: isSafeOwnedPasteTemp(path),
+			OwnedLocal: isSafeOwnedQueueFile(d.cfg.Home, path),
 			OnTarget:   att.OnTarget,
 		})
 	}
@@ -728,8 +904,9 @@ func (d *Daemon) sessionChatQueueEnqueue(ctx context.Context, raw json.RawMessag
 			Attachments       []rpc.SessionChatQueueAttachment
 			ExpectedSessionID string
 		}{s.ID, rawText, cites, atts, expectedSID})
+		var cached any
 		var hit bool
-		claim, _, hit, err = d.sendDedup.Begin(ctx, s.ID, dedupKey, digest)
+		claim, cached, hit, err = d.sendDedup.Begin(ctx, s.ID, dedupKey, digest)
 		if err != nil {
 			if errors.Is(err, agent.ErrSendRequestConflict) {
 				return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
@@ -737,8 +914,10 @@ func (d *Daemon) sessionChatQueueEnqueue(ctx context.Context, raw json.RawMessag
 			return nil, err
 		}
 		if hit {
+			itemID, _ := cached.(string)
 			return rpc.SessionChatQueueResult{
 				Terminal:     s.ID,
+				ItemID:       itemID,
 				Deduplicated: true,
 				Queue:        s.chatQueue.snapshot(),
 			}, nil
@@ -746,7 +925,9 @@ func (d *Daemon) sessionChatQueueEnqueue(ctx context.Context, raw json.RawMessag
 		defer claim.Abort()
 	}
 
+	s.chatQueue.setOwner(d.cfg.Home, func() { d.revokeMobileQueueRecallLeases(s.ID) })
 	var staleDelete []string
+	var sessionChanged bool
 	s.chatQueue.mu.Lock()
 	if s.chatQueue.closed {
 		s.chatQueue.mu.Unlock()
@@ -754,6 +935,7 @@ func (d *Daemon) sessionChatQueueEnqueue(ctx context.Context, raw json.RawMessag
 	}
 	if curSID != "" && s.chatQueue.sessionID != "" && s.chatQueue.sessionID != curSID {
 		staleDelete = collectOwnedTempPaths(s.chatQueue.items)
+		sessionChanged = true
 		s.chatQueue.items = nil
 		s.chatQueue.paused = false
 		s.chatQueue.pauseReason = ""
@@ -762,7 +944,10 @@ func (d *Daemon) sessionChatQueueEnqueue(ctx context.Context, raw json.RawMessag
 	}
 	if len(s.chatQueue.items) >= maxChatQueueItems {
 		s.chatQueue.mu.Unlock()
-		cleanupOwnedPasteTemps(staleDelete)
+		cleanupOwnedQueueFiles(d.cfg.Home, staleDelete)
+		if sessionChanged {
+			d.revokeMobileQueueRecallLeases(s.ID)
+		}
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "queue is full (max %d messages)", maxChatQueueItems)
 	}
 	if curSID != "" {
@@ -784,9 +969,12 @@ func (d *Daemon) sessionChatQueueEnqueue(ctx context.Context, raw json.RawMessag
 	snap := s.chatQueue.snapshotLocked()
 	s.chatQueue.mu.Unlock()
 
-	cleanupOwnedPasteTemps(staleDelete)
+	cleanupOwnedQueueFiles(d.cfg.Home, staleDelete)
+	if sessionChanged {
+		d.revokeMobileQueueRecallLeases(s.ID)
+	}
 	if claim != nil {
-		claim.Commit(true)
+		claim.Commit(item.ID)
 	}
 
 	// 入队期间若终端刚好已完成回合回到 idle 且队列未暂停，补排一次自动出队防止悬空卡死。
@@ -827,6 +1015,7 @@ func (d *Daemon) sessionChatQueueRemove(ctx context.Context, raw json.RawMessage
 
 	bracketed := s.BracketedPaste()
 	var toDelete []string
+	var recallPaths []string
 	var removedItem *rpc.SessionChatQueueItem
 
 	s.chatQueue.mu.Lock()
@@ -840,10 +1029,16 @@ func (d *Daemon) sessionChatQueueRemove(ctx context.Context, raw json.RawMessage
 	if p.AttachmentIndex == nil {
 		rm := cloneQueueItem(s.chatQueue.items[idx])
 		removedItem = &rm
-		if !p.SkipCleanup {
-			toDelete = collectOwnedTempPaths([]rpc.SessionChatQueueItem{rm})
-		}
 		s.chatQueue.items = slices.Delete(s.chatQueue.items, idx, idx+1)
+		if !p.SkipCleanup {
+			toDelete = filterUnreferencedQueuePaths(collectOwnedTempPaths([]rpc.SessionChatQueueItem{rm}), s.chatQueue.items)
+		} else {
+			for _, att := range rm.Attachments {
+				if att.Path != "" {
+					recallPaths = append(recallPaths, att.Path)
+				}
+			}
+		}
 	} else {
 		attIdx := *p.AttachmentIndex
 		it := &s.chatQueue.items[idx]
@@ -852,9 +1047,6 @@ func (d *Daemon) sessionChatQueueRemove(ctx context.Context, raw json.RawMessage
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "attachmentIndex out of range")
 		}
 		rmAtt := it.Attachments[attIdx]
-		if !p.SkipCleanup && rmAtt.OwnedLocal && rmAtt.Path != "" {
-			toDelete = append(toDelete, rmAtt.Path)
-		}
 		it.Attachments = slices.Delete(it.Attachments, attIdx, attIdx+1)
 		// 载荷仅由 RawText / Cites / Attachments 决定；三者全空即自动移除整条，避免残留空载荷僵尸条目。
 		if strings.TrimSpace(it.RawText) == "" && len(it.Cites) == 0 && len(it.Attachments) == 0 {
@@ -863,6 +1055,11 @@ func (d *Daemon) sessionChatQueueRemove(ctx context.Context, raw json.RawMessage
 			s.chatQueue.items = slices.Delete(s.chatQueue.items, idx, idx+1)
 		} else {
 			it.Text = buildChatQueuePayload(it.RawText, it.Cites, it.Attachments, bracketed)
+		}
+		if !p.SkipCleanup && rmAtt.OwnedLocal && rmAtt.Path != "" {
+			toDelete = filterUnreferencedQueuePaths([]string{rmAtt.Path}, s.chatQueue.items)
+		} else if p.SkipCleanup && rmAtt.Path != "" {
+			recallPaths = append(recallPaths, rmAtt.Path)
 		}
 	}
 	if len(s.chatQueue.items) == 0 {
@@ -875,7 +1072,13 @@ func (d *Daemon) sessionChatQueueRemove(ctx context.Context, raw json.RawMessage
 	snap := s.chatQueue.snapshotLocked()
 	s.chatQueue.mu.Unlock()
 
-	cleanupOwnedPasteTemps(toDelete)
+	cleanupOwnedQueueFiles(d.cfg.Home, toDelete)
+	if len(toDelete) > 0 {
+		d.revokeMobileQueueRecallPaths(toDelete)
+	}
+	if len(recallPaths) > 0 {
+		d.registerMobileQueueRecallLeases(s.ID, curSID, recallPaths)
+	}
 
 	return rpc.SessionChatQueueResult{
 		Terminal: s.ID,
@@ -965,14 +1168,14 @@ func (d *Daemon) sessionChatQueueSendNow(ctx context.Context, raw json.RawMessag
 			s.chatQueue.items = slices.Insert(s.chatQueue.items, pos, item)
 			s.chatQueue.paused = true
 			s.chatQueue.pauseReason = "send_failed"
-			s.chatQueue.pauseError = err.Error()
+			s.chatQueue.pauseError = rpcErrorMessage(err)
 			s.chatQueue.gen++
 			s.chatQueue.notifyLocked()
 		} else {
-			dropFiles = collectOwnedTempPaths([]rpc.SessionChatQueueItem{item})
+			dropFiles = filterUnreferencedQueuePaths(collectOwnedTempPaths([]rpc.SessionChatQueueItem{item}), s.chatQueue.items)
 		}
 		s.chatQueue.mu.Unlock()
-		cleanupOwnedPasteTemps(dropFiles)
+		cleanupOwnedQueueFiles(d.cfg.Home, dropFiles)
 		return nil, err
 	}
 

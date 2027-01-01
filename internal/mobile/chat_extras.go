@@ -24,9 +24,12 @@ const (
 )
 
 // ChatQueueAttachment 是手机端可见的排队消息附件元数据（绝不含宿主机本地路径）。
+// 所有排队附件均签发排队专用 HMAC 句柄到 Handle（供召回编辑免重传复用）；
+// 仅图片附件同步填入 ImageRef 供 session.chat.image 拉取缩略图。
 type ChatQueueAttachment struct {
 	Name     string `json:"name,omitempty"`
 	IsImage  bool   `json:"isImage,omitempty"`
+	Handle   string `json:"handle,omitempty"`
 	ImageRef string `json:"imageRef,omitempty"`
 }
 
@@ -119,12 +122,17 @@ type SessionChatImageProvider interface {
 	SessionChatImage(ctx context.Context, params json.RawMessage) (rpc.SessionChatImageResult, error)
 }
 
+// SessionChatTranscriptResolver 是可选宿主接口，供常驻进程按权威 (agent, sessionId) 校验或反查会话转录路径，
+// 防止客户端跨会话指定他人 transcriptPath 冒签图片句柄。
+type SessionChatTranscriptResolver interface {
+	ResolveChatTranscriptPath(ctx context.Context, agentName, sessionID, hintPath string) (string, bool)
+}
+
 // SessionChatExtrasProvider 是可选宿主接口，向声明 posse.chatExtras.v1 的手机客户端暴露
-// 多级任务树、实时 Todo、图片句柄签发、真实上下文明细以及正文 k_xxxxxxxx 任务跳转与报告安全读取。
+// 多级任务树、图片句柄签发、真实上下文明细以及正文 k_xxxxxxxx 任务跳转与报告安全读取。
 type SessionChatExtrasProvider interface {
 	SessionChatImageProvider
 	SessionChatTasksWatch(ctx context.Context, terminalID, agentName, sessionID, transcriptPath string) (state ChatTasksState, changed <-chan struct{}, ok bool)
-	SessionChatTodos(ctx context.Context, terminalID, agentName, sessionID, transcriptPath string) ([]history.TodoItem, bool)
 	SignChatMessages(agentName, sessionID, transcriptPath string, msgs []history.ChatMessage)
 	SessionChatContext(ctx context.Context, params json.RawMessage) (rpc.SessionChatContextResult, error)
 	TaskShow(ctx context.Context, taskID string) (TaskLookupResult, error)
@@ -145,12 +153,30 @@ func isValidMobileTaskID(id string) bool {
 	return true
 }
 
+// stripRPCCodePrefix 剥离历史持久化的 "*rpc.Error" 前缀（如 "conflict: "），使 errtext.MessageIn 命中中文译文。
+func stripRPCCodePrefix(msg string) string {
+	code, rest, ok := strings.Cut(msg, ": ")
+	if !ok || rest == "" {
+		return msg
+	}
+	switch code {
+	case rpc.CodeBadRequest, rpc.CodeNotFound, rpc.CodeConflict, rpc.CodeBusy,
+		rpc.CodeInternal, rpc.CodeReadOnly, rpc.CodeRestarting, rpc.CodePermissionDenied,
+		rpc.CodeOutcomeUnknown, "timeout", "bad_params", "invalid_params", "upload_expired":
+		return rest
+	}
+	return msg
+}
+
 func normalizeQueueState(q ChatQueueState, lang errtext.Lang) ChatQueueState {
 	if q.Items == nil {
 		q.Items = []ChatQueueItem{}
 	}
-	if q.PauseError != "" && q.PauseErrorText == "" {
-		q.PauseErrorText = errtext.MessageIn(lang, q.PauseError)
+	if q.PauseError != "" {
+		q.PauseError = stripRPCCodePrefix(q.PauseError)
+		if q.PauseErrorText == "" {
+			q.PauseErrorText = errtext.MessageIn(lang, q.PauseError)
+		}
 	}
 	return q
 }
@@ -224,6 +250,11 @@ func (c *conn) chatExtrasMethod(req request, p json.RawMessage) bool {
 			return true
 		}
 		c.async(req.ID, func() error {
+			release, err := c.acquireHostSlots(false)
+			if err != nil {
+				return err
+			}
+			defer release()
 			ctx, cancel := context.WithTimeout(c.ctx, chatContextRPCTimeout)
 			defer cancel()
 			res, err := ep.SessionChatContext(ctx, p)

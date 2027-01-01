@@ -218,41 +218,42 @@ func (d *Daemon) sessionChatContext(ctx context.Context, raw json.RawMessage) (a
 	live := s != nil && s.Running()
 	cacheKey := fmt.Sprintf("%s|%t|%s|%s|%s", cacheSlot, live, ag, sid, stamp)
 
-	if !p.Refresh {
-		d.chatCtx.mu.Lock()
+	return d.getOrComputeChatContext(ctx, cacheSlot, cacheKey, p.Refresh, func(fetchCtx context.Context) rpc.SessionChatContextResult {
+		return d.computeSessionChatContext(fetchCtx, tid, live, ag, sid, cwd, resolvedPath, model, agyDir, agyDirs, agyMemBD, agyMemOK)
+	})
+}
+
+// getOrComputeChatContext 为活跃终端、讨论成员与离线会话提供统一的短缓存与 singleflight 合并。
+// refresh=true 仅跳过已落定缓存，仍复用同 key 正在执行中的 inflight 探针，防止并发刷出多棵 CLI 子进程树或覆盖取消句柄。
+func (d *Daemon) getOrComputeChatContext(
+	ctx context.Context,
+	cacheSlot, cacheKey string,
+	refresh bool,
+	compute func(context.Context) rpc.SessionChatContextResult,
+) (rpc.SessionChatContextResult, error) {
+	d.chatCtx.mu.Lock()
+	if !refresh {
 		if cached, ok := d.chatCtx.cache[cacheSlot]; ok && cached.key == cacheKey && time.Now().Before(cached.expires) {
 			res := cached.result
 			d.chatCtx.mu.Unlock()
 			return res, nil
 		}
-		if call := d.chatCtx.inflight[cacheKey]; call != nil {
-			d.chatCtx.mu.Unlock()
-			select {
-			case <-call.done:
-				return call.result, nil
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		d.chatCtx.mu.Unlock()
 	}
-
-	d.chatCtx.mu.Lock()
-	if d.chatCtx.closed {
-		d.chatCtx.mu.Unlock()
-		return nil, rpc.Errorf(rpc.CodeRestarting, "daemon is shutting down")
-	}
-	if d.chatCtx.inflight == nil {
-		d.chatCtx.inflight = map[string]*inflightChatContext{}
-	}
-	if call := d.chatCtx.inflight[cacheKey]; call != nil && !p.Refresh {
+	if call := d.chatCtx.inflight[cacheKey]; call != nil {
 		d.chatCtx.mu.Unlock()
 		select {
 		case <-call.done:
 			return call.result, nil
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return rpc.SessionChatContextResult{}, ctx.Err()
 		}
+	}
+	if d.chatCtx.closed {
+		d.chatCtx.mu.Unlock()
+		return rpc.SessionChatContextResult{}, rpc.Errorf(rpc.CodeRestarting, "daemon is shutting down")
+	}
+	if d.chatCtx.inflight == nil {
+		d.chatCtx.inflight = map[string]*inflightChatContext{}
 	}
 	fetchCtx, cancel := context.WithTimeout(context.Background(), claudeContextTimeout+claudeContextStrictRetry+2*time.Second)
 	call := &inflightChatContext{done: make(chan struct{}), cancel: cancel}
@@ -261,7 +262,7 @@ func (d *Daemon) sessionChatContext(ctx context.Context, raw json.RawMessage) (a
 
 	go func() {
 		defer cancel()
-		res := d.computeSessionChatContext(fetchCtx, tid, live, ag, sid, cwd, resolvedPath, model, agyDir, agyDirs, agyMemBD, agyMemOK)
+		res := compute(fetchCtx)
 		call.result = res
 		close(call.done)
 
@@ -286,7 +287,7 @@ func (d *Daemon) sessionChatContext(ctx context.Context, raw json.RawMessage) (a
 	case <-call.done:
 		return call.result, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return rpc.SessionChatContextResult{}, ctx.Err()
 	}
 }
 

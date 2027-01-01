@@ -452,6 +452,7 @@ func (d *Daemon) mobileStageLoop(ctx context.Context) {
 				mu.Unlock()
 			}
 		}
+		d.cleanMobileChatQueueUploads()
 	}
 	clean()
 	for {

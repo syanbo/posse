@@ -682,6 +682,7 @@ func (d *Daemon) adopt(in *incoming) error {
 			},
 			osc: osc, oscStatus: oscStatus, oscMsg: oscMsg, oscAt: oscAt, oscTurn: oscTurn,
 			grokName: grokName, agentTitle: agentTitle, exitedAgent: exitedAgent, exitedSessionTitle: ht.ExitedSessionTitle, exitedTitle: ht.ExitedTitle}
+		s.chatQueue.setOwner(d.cfg.Home, func() { d.revokeMobileQueueRecallLeases(s.ID) })
 		s.chatQueue.importHandoff(ht.ChatQueue)
 		// 标签名和恢复信息不在交接记录里：两边共用一个数据库
 		if rerr == nil {

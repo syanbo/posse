@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/chatfeed"
 	"posse/internal/errtext"
 	"posse/internal/history"
@@ -54,10 +56,34 @@ func (a chatSub) pageBudget() history.ChatPageBudget {
 	}
 }
 
+func (c *conn) resolveVerifiedTranscriptPath(ctx context.Context, a *chatSub) (bool, bool) {
+	if !c.hasCapability(capChatExtras) {
+		return false, true
+	}
+	resolver, ok := c.srv.host.(SessionChatTranscriptResolver)
+	if !ok {
+		return true, true
+	}
+	a.Agent = agent.NormalizeName(a.Agent)
+	a.SessionID = strings.TrimSpace(a.SessionID)
+	resolved, valid := resolver.ResolveChatTranscriptPath(ctx, a.Agent, a.SessionID, strings.TrimSpace(a.TranscriptPath))
+	if !valid {
+		return false, false
+	}
+	a.TranscriptPath = resolved
+	return true, true
+}
+
 func (c *conn) readNativeChat(id string, p json.RawMessage) error {
 	var a chatSub
 	if err := json.Unmarshal(p, &a); err != nil {
 		return errorf("invalid_params", "%v", err)
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	defer cancel()
+	canSign, valid := c.resolveVerifiedTranscriptPath(ctx, &a)
+	if !valid {
+		return errorf("permission_denied", "transcript path does not match requested session")
 	}
 	page, err := history.ReadChatTailBudget(a.Agent, a.SessionID, a.TranscriptPath, a.Limit, a.BeforeOffset, a.pageBudget())
 	if errors.Is(err, history.ErrChatNotFound) {
@@ -68,7 +94,7 @@ func (c *conn) readNativeChat(id string, p json.RawMessage) error {
 	}
 	if page.Messages == nil {
 		page.Messages = []history.ChatMessage{}
-	} else if c.hasCapability(capChatExtras) {
+	} else if canSign {
 		if ep, ok := c.srv.host.(SessionChatExtrasProvider); ok {
 			ep.SignChatMessages(a.Agent, a.SessionID, a.TranscriptPath, page.Messages)
 		}
@@ -83,9 +109,29 @@ func (c *conn) subscribeNativeChat(id string, p json.RawMessage) error {
 	if err := json.Unmarshal(p, &a); err != nil {
 		return errorf("invalid_params", "%v", err)
 	}
+	if c.hasCapability(capChatExtras) {
+		if norm := agent.NormalizeName(a.Agent); norm != "" {
+			a.Agent = norm
+		}
+		a.SessionID = strings.TrimSpace(a.SessionID)
+		a.Terminal = strings.TrimSpace(a.Terminal)
+		if resolver, ok := c.srv.host.(SessionChatTranscriptResolver); ok && a.SessionID != "" {
+			ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
+			resolved, valid := resolver.ResolveChatTranscriptPath(ctx, a.Agent, a.SessionID, strings.TrimSpace(a.TranscriptPath))
+			cancel()
+			if !valid {
+				return errorf("permission_denied", "transcript path does not match requested session")
+			}
+			a.TranscriptPath = resolved
+		}
+	}
 	sub := a.SubscriptionID
 	if sub == "" {
-		sub = a.Agent + ":" + a.SessionID
+		if a.Terminal != "" {
+			sub = a.Terminal + ":" + a.Agent + ":" + a.SessionID
+		} else {
+			sub = a.Agent + ":" + a.SessionID
+		}
 	}
 	key := "chat:" + sub
 	ctx, gen := c.startKeyedStream(key)
@@ -134,11 +180,13 @@ func (c *conn) chatStream(ctx context.Context, key string, gen uint64, reqID str
 	// 会话页开着且在前台时才算正在看这个终端；退后台由 setBackground 释放 View，避免吞掉完成推送。
 	viewKey := "chat:" + key
 	defer c.unwatchView(viewKey)
-	// 状态行和草稿每次终端有输出都可能变，转圈符号一秒好几帧；最多这么久看一次屏幕，
-	// 跳过的那次约好稍后再看，停下来的最后一帧不会漏
+	// 状态行、草稿与任务树在终端高频输出时按 statusEvery 节流；跳过的那次约好尾帧兜底。
 	status, statusAt := "", time.Time{}
 	draft := newDrafter(a.Agent)
 	sendDraft := func(screen []string, cols int, working bool) bool {
+		if draft == nil {
+			return true
+		}
 		if text, changed := draft.Next(screen, cols, working); changed {
 			return c.stream(reqID, draft.Frame(text)) == nil
 		}
@@ -197,54 +245,53 @@ func (c *conn) chatStream(ctx context.Context, key string, gen uint64, reqID str
 	}
 
 	var lastQueueSig, lastTasksSig, lastTodosSig string
-	var hadQueue, hadTasks, hadTodos bool
+	var lastQueueTermID, lastTasksTermID string
+	var hadQueue, hadTasks, hadTodos, wasAttached bool
+	var tasksAt time.Time
+	var tasksRecheck <-chan time.Time
 
-	sendQueue := func() bool {
+	clearQueue := func() bool {
+		queueCh = nil
+		lastQueueTermID = ""
+		if !hadQueue {
+			return true
+		}
+		empty := ChatQueueState{Items: []ChatQueueItem{}}
+		sigBytes, _ := json.Marshal(empty)
+		sig := "\x00" + string(sigBytes)
+		if sig == lastQueueSig {
+			return true
+		}
+		lastQueueSig = sig
+		hadQueue = false
+		return c.stream(reqID, map[string]any{
+			"type":   "queue",
+			"paused": false,
+			"items":  empty.Items,
+		}) == nil
+	}
+
+	sendQueue := func(force bool) bool {
 		qp, ok := c.srv.host.(SessionChatQueueProvider)
 		if !ok || !c.hasCapability(capChatQueue) {
 			queueCh = nil
+			lastQueueTermID = ""
 			return true
 		}
 		if term == nil {
-			queueCh = nil
-			if !hadQueue {
-				return true
-			}
-			empty := ChatQueueState{Items: []ChatQueueItem{}}
-			sigBytes, _ := json.Marshal(empty)
-			sig := "\x00" + string(sigBytes)
-			if sig == lastQueueSig {
-				return true
-			}
-			lastQueueSig = sig
-			hadQueue = false
-			return c.stream(reqID, map[string]any{
-				"type":   "queue",
-				"paused": false,
-				"items":  empty.Items,
-			}) == nil
+			return clearQueue()
 		}
 		tid := term.Info().ID
+		// 队列由 queueCh 事件精确驱动：绑定终端未变且监听通道仍打开时，普通输出 wake 无需重复拉取。
+		if !force && queueCh != nil && tid == lastQueueTermID {
+			return true
+		}
 		q, ch, watchOK := qp.SessionChatQueueWatch(tid)
 		queueCh = ch
 		if !watchOK {
-			if !hadQueue {
-				return true
-			}
-			empty := ChatQueueState{Items: []ChatQueueItem{}}
-			sigBytes, _ := json.Marshal(empty)
-			sig := "\x00" + string(sigBytes)
-			if sig == lastQueueSig {
-				return true
-			}
-			lastQueueSig = sig
-			hadQueue = false
-			return c.stream(reqID, map[string]any{
-				"type":   "queue",
-				"paused": false,
-				"items":  empty.Items,
-			}) == nil
+			return clearQueue()
 		}
+		lastQueueTermID = tid
 		q = normalizeQueueState(q, c.language())
 		sigBytes, _ := json.Marshal(q)
 		sig := tid + "\x00" + string(sigBytes)
@@ -271,37 +318,57 @@ func (c *conn) chatStream(ctx context.Context, key string, gen uint64, reqID str
 		return c.stream(reqID, frame) == nil
 	}
 
-	sendTasks := func() bool {
+	clearTasks := func() bool {
+		taskCh = nil
+		lastTasksTermID = ""
+		tasksRecheck = nil
+		if !hadTasks {
+			return true
+		}
+		empty := ChatTasksState{Items: []ChatTaskItem{}}
+		sigBytes, _ := json.Marshal(empty)
+		sig := "\x00" + string(sigBytes)
+		if sig == lastTasksSig {
+			return true
+		}
+		lastTasksSig = sig
+		hadTasks = false
+		return c.stream(reqID, map[string]any{
+			"type":         "tasks",
+			"runningCount": 0,
+			"items":        empty.Items,
+		}) == nil
+	}
+
+	sendTasks := func(force bool) bool {
 		ep, ok := c.srv.host.(SessionChatExtrasProvider)
 		if !ok || !c.hasCapability(capChatExtras) {
 			taskCh = nil
+			lastTasksTermID = ""
+			tasksRecheck = nil
 			return true
 		}
 		if term == nil {
-			taskCh = nil
-			if !hadTasks {
-				return true
-			}
-			empty := ChatTasksState{Items: []ChatTaskItem{}}
-			sigBytes, _ := json.Marshal(empty)
-			sig := "\x00" + string(sigBytes)
-			if sig == lastTasksSig {
-				return true
-			}
-			lastTasksSig = sig
-			hadTasks = false
-			return c.stream(reqID, map[string]any{
-				"type":         "tasks",
-				"runningCount": 0,
-				"items":        empty.Items,
-			}) == nil
+			return clearTasks()
 		}
 		tid := term.Info().ID
+		// 高频输出 wake 按 statusEvery 节流并预约尾帧兜底；收到 taskCh、切终端或前台补齐时强制立即拉取。
+		if !force && taskCh != nil && tid == lastTasksTermID {
+			if wait := statusEvery - time.Since(tasksAt); wait > 0 {
+				if tasksRecheck == nil {
+					tasksRecheck = time.After(wait)
+				}
+				return true
+			}
+		}
+		tasksRecheck = nil
+		tasksAt = time.Now()
 		tasks, ch, watchOK := ep.SessionChatTasksWatch(ctx, tid, a.Agent, a.SessionID, follower.Path())
 		taskCh = ch
 		if !watchOK {
-			return true
+			return clearTasks()
 		}
+		lastTasksTermID = tid
 		tasks = normalizeTasksState(tasks)
 		sigBytes, _ := json.Marshal(tasks)
 		sig := tid + "\x00" + string(sigBytes)
@@ -318,97 +385,153 @@ func (c *conn) chatStream(ctx context.Context, key string, gen uint64, reqID str
 		}) == nil
 	}
 
-	sendTodos := func() bool {
-		ep, ok := c.srv.host.(SessionChatExtrasProvider)
-		if !ok || !c.hasCapability(capChatExtras) {
+	// Todo 直接从 chatfeed 已读入内存的消息增量提取，零额外读盘且不在长工具轮次中误清空活跃清单。
+	sendTodosFrom := func(msgs []history.ChatMessage, clearIfAbsent bool) bool {
+		if !c.hasCapability(capChatExtras) {
 			return true
 		}
-		if term == nil {
-			if !hadTodos {
-				return true
-			}
-			empty := []history.TodoItem{}
-			sigBytes, _ := json.Marshal(empty)
-			sig := "\x00" + string(sigBytes)
-			if sig == lastTodosSig {
-				return true
-			}
-			lastTodosSig = sig
-			hadTodos = false
-			return c.stream(reqID, map[string]any{
-				"type":  "todos",
-				"todos": empty,
-			}) == nil
+		if _, ok := c.srv.host.(SessionChatExtrasProvider); !ok {
+			return true
 		}
-		tid := term.Info().ID
-		todos, ok := ep.SessionChatTodos(ctx, tid, a.Agent, a.SessionID, follower.Path())
+		todos, ok := history.ExtractTodosFromMessages(msgs)
 		if !ok {
-			return true
+			if !clearIfAbsent {
+				return true
+			}
+			// 首次快照或整页替换无 Todo 时仅在尚未下发过或此前非空时发空数组，确保断线重连清掉旧缓存。
+			if lastTodosSig != "" && !hadTodos {
+				return true
+			}
+			todos = []history.TodoItem{}
 		}
 		if todos == nil {
 			todos = []history.TodoItem{}
 		}
 		sigBytes, _ := json.Marshal(todos)
-		sig := tid + "\x00" + string(sigBytes)
+		sig := string(sigBytes)
 		if sig == lastTodosSig {
 			return true
 		}
 		lastTodosSig = sig
 		hadTodos = len(todos) > 0
+		frame := map[string]any{
+			"type":  "todos",
+			"todos": todos,
+		}
+		if term != nil {
+			frame["terminal"] = term.Info().ID
+		}
+		return c.stream(reqID, frame) == nil
+	}
+
+	clearTodosIfDetached := func() bool {
+		if term != nil || !wasAttached {
+			return true
+		}
+		wasAttached = false
+		if !hadTodos || !c.hasCapability(capChatExtras) {
+			return true
+		}
+		if _, ok := c.srv.host.(SessionChatExtrasProvider); !ok {
+			return true
+		}
+		empty := []history.TodoItem{}
+		sigBytes, _ := json.Marshal(empty)
+		sig := "\x00" + string(sigBytes)
+		if sig == lastTodosSig {
+			return true
+		}
+		lastTodosSig = sig
+		hadTodos = false
 		return c.stream(reqID, map[string]any{
-			"type":     "todos",
-			"terminal": tid,
-			"todos":    todos,
+			"type":  "todos",
+			"todos": empty,
 		}) == nil
 	}
 
-	sendExtras := func() bool {
-		if !sendStatus() {
-			return false
-		}
-		if !sendQueue() {
-			return false
-		}
-		if !sendTasks() {
-			return false
-		}
-		return sendTodos()
-	}
-
-	arm := func(wait time.Duration) {
-		c.noteChat(key, gen, reqID, a)
+	// bindTerminal 先绑定当前存活终端，并在仅传 terminal（sessionId 为空）时于首次观测到会话 ID 时锁定会话。
+	bindTerminal := func() {
 		wake = nil
 		term = c.chatTerminal(a)
 		if term != nil {
+			wasAttached = true
+			tid := term.Info().ID
+			if a.SessionID == "" {
+				curSID := strings.TrimSpace(c.srv.host.TerminalSessionID(tid))
+				if curSID == "" {
+					curSID = strings.TrimSpace(term.Agent().SessionID)
+				}
+				if curSID != "" {
+					a.SessionID = curSID
+					if a.Agent == "" {
+						a.Agent = agent.NormalizeName(c.srv.terminalAgent(tid))
+						if a.Agent != "" && draft == nil {
+							draft = newDrafter(a.Agent)
+						}
+					}
+					tpath := a.TranscriptPath
+					if resolver, ok := c.srv.host.(SessionChatTranscriptResolver); ok && c.hasCapability(capChatExtras) {
+						if resolved, valid := resolver.ResolveChatTranscriptPath(ctx, a.Agent, a.SessionID, tpath); valid {
+							tpath = resolved
+							a.TranscriptPath = resolved
+						}
+					}
+					follower.ResetSession(a.Agent, a.SessionID, tpath)
+				}
+			}
 			wake = term.Changed()
-			c.watchView(viewKey, term.Info().ID)
+			c.watchView(viewKey, tid)
 		} else {
 			c.unwatchView(viewKey)
 		}
+		c.noteChat(key, gen, reqID, a)
+	}
+
+	arm := func(wait time.Duration) {
+		bindTerminal()
 		timer.Reset(wait)
 	}
+
+	sendExtras := func(force bool) bool {
+		if !sendStatus() {
+			return false
+		}
+		if !sendQueue(force) {
+			return false
+		}
+		if !sendTasks(force) {
+			return false
+		}
+		return clearTodosIfDetached()
+	}
+
+	// 启动前先绑定终端，确保首帧 snapshot 提取的 todos 带上 terminal 且空 sessionId 能及时锁定。
+	bindTerminal()
 	// 先发一帧，再进入轮询。文件还没出现时只有声明了 transcriptPending 才带 pending。
-	ok, wait := c.chatTick(reqID, &a, follower, draft.Note)
+	ok, wait := c.chatTick(reqID, &a, follower, draftNote(draft), sendTodosFrom)
 	if !ok {
 		return
 	}
 	arm(wait)
-	if !sendExtras() {
+	if !sendExtras(true) {
 		return
 	}
+	needCatchup := false
 	for {
-		if c.background.Load() {
+		if c.background.Load() || needCatchup {
 			// 手机在后台时暂停推送增量消息、状态行与队列/任务/Todo 扩展帧，避免写满已冻结的 socket 触发写超时断链；
-			// 切回前台由 foregroundSignal 立即唤醒并一次性补齐最新状态，循环重取通道防瞬时切后台击穿。
+			// 若在 select 唤醒窗口发生快速前后台抖动，needCatchup 保证回前台后必定执行 chatTick + arm(wait) + sendExtras 补齐。
 			if !c.waitForeground(ctx) {
 				return
 			}
-			ok, wait = c.chatTick(reqID, &a, follower, draft.Note)
+			needCatchup = false
+			bindTerminal()
+			ok, wait = c.chatTick(reqID, &a, follower, draftNote(draft), sendTodosFrom)
 			if !ok {
 				return
 			}
 			arm(wait)
-			if !sendExtras() {
+			if !sendExtras(true) {
 				return
 			}
 			continue
@@ -420,18 +543,20 @@ func (c *conn) chatStream(ctx context.Context, key string, gen uint64, reqID str
 		case <-queueCh:
 			queueCh = nil
 			if c.background.Load() {
+				needCatchup = true
 				continue
 			}
-			if !sendQueue() {
+			if !sendQueue(true) {
 				return
 			}
 			continue
 		case <-taskCh:
 			taskCh = nil
 			if c.background.Load() {
+				needCatchup = true
 				continue
 			}
-			if !sendTasks() {
+			if !sendTasks(true) {
 				return
 			}
 			continue
@@ -439,36 +564,80 @@ func (c *conn) chatStream(ctx context.Context, key string, gen uint64, reqID str
 		case <-recheck:
 			recheck = nil
 			if c.background.Load() {
+				needCatchup = true
 				continue
 			}
 			if !sendStatus() {
 				return
 			}
 			continue
-		}
-		if c.background.Load() {
+		case <-tasksRecheck:
+			tasksRecheck = nil
+			if c.background.Load() {
+				needCatchup = true
+				continue
+			}
+			if !sendTasks(true) {
+				return
+			}
 			continue
 		}
-		ok, wait = c.chatTick(reqID, &a, follower, draft.Note)
+		if c.background.Load() {
+			needCatchup = true
+			continue
+		}
+		bindTerminal()
+		ok, wait = c.chatTick(reqID, &a, follower, draftNote(draft), sendTodosFrom)
 		if !ok {
 			return
 		}
 		arm(wait)
-		if !sendExtras() {
+		if !sendExtras(false) {
 			return
 		}
 	}
 }
 
+func draftNote(d *drafter) func([]history.ChatMessage) {
+	if d == nil {
+		return func([]history.ChatMessage) {}
+	}
+	return d.Note
+}
+
 func (c *conn) chatTerminal(a chatSub) host.Terminal {
 	if a.Terminal != "" {
-		if t := c.srv.host.Terminal(a.Terminal); t != nil && t.Running() {
-			if a.SessionID == "" || c.srv.host.TerminalSessionID(a.Terminal) == a.SessionID || t.Agent().SessionID == a.SessionID {
-				return t
+		t := c.srv.host.Terminal(a.Terminal)
+		if t == nil || !t.Running() {
+			return nil
+		}
+		// 核验前台活跃 Agent 身份：已退出回普通 Shell 或切换了 Agent 时立即解绑，绝不回退残留 SessionID。
+		if _, hasProvider := c.srv.host.(TerminalAgentProvider); hasProvider {
+			curAg := agent.NormalizeName(c.srv.terminalAgent(a.Terminal))
+			if curAg == "" {
+				return nil
+			}
+			if wantAg := agent.NormalizeName(a.Agent); wantAg != "" && curAg != wantAg {
+				return nil
 			}
 		}
+		if a.SessionID == "" {
+			return t
+		}
+		// 权威会话 ID 非空时严格匹配权威值（防 Antigravity 切会话瞬间被旧缓存 SessionID 误命中）；
+		// 仅当权威值为空（如 Antigravity 执行前台工具子命令临时无锁）时回退 t.Agent().SessionID。
+		if curSID := strings.TrimSpace(c.srv.host.TerminalSessionID(a.Terminal)); curSID != "" {
+			if curSID == a.SessionID {
+				return t
+			}
+			return nil
+		}
+		if t.Agent().SessionID == a.SessionID {
+			return t
+		}
+		return nil
 	}
-	return c.sessionTerminal(a.Agent, a.SessionID)
+	return c.sessionTerminal(agent.NormalizeName(a.Agent), a.SessionID)
 }
 
 func (c *conn) sessionTerminal(agentName, sessionID string) host.Terminal {
@@ -479,7 +648,7 @@ func (c *conn) sessionTerminal(agentName, sessionID string) host.Terminal {
 }
 
 // chatTick 委托共享的 chatfeed.Follower 读盘并转换成手机端帧格式。
-func (c *conn) chatTick(reqID string, a *chatSub, follower *chatfeed.Follower, seen func([]history.ChatMessage)) (bool, time.Duration) {
+func (c *conn) chatTick(reqID string, a *chatSub, follower *chatfeed.Follower, seen func([]history.ChatMessage), onTodos func([]history.ChatMessage, bool) bool) (bool, time.Duration) {
 	res := follower.Tick()
 	sign := func(msgs []history.ChatMessage) {
 		if len(msgs) == 0 || !c.hasCapability(capChatExtras) {
@@ -505,13 +674,25 @@ func (c *conn) chatTick(reqID string, a *chatSub, follower *chatfeed.Follower, s
 		if res.Kind == chatfeed.KindReplacement {
 			typ = "replacement"
 		}
-		return c.stream(reqID, map[string]any{
+		if c.stream(reqID, map[string]any{
 			"type": typ, "messages": res.Messages, "hasMore": res.HasMore, "beforeOffset": res.BeforeOffset,
-		}) == nil, res.Wait
+		}) != nil {
+			return false, res.Wait
+		}
+		if onTodos != nil && !onTodos(res.Messages, true) {
+			return false, res.Wait
+		}
+		return true, res.Wait
 	case chatfeed.KindAppended:
 		seen(res.Messages)
 		sign(res.Messages)
-		return c.stream(reqID, map[string]any{"type": "appended", "messages": res.Messages}) == nil, res.Wait
+		if c.stream(reqID, map[string]any{"type": "appended", "messages": res.Messages}) != nil {
+			return false, res.Wait
+		}
+		if onTodos != nil && !onTodos(res.Messages, false) {
+			return false, res.Wait
+		}
+		return true, res.Wait
 	case chatfeed.KindError:
 		return c.stream(reqID, map[string]any{"type": "error", "message": errtext.TextIn(c.language(), res.Err)}) == nil, res.Wait
 	default:

@@ -8,11 +8,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -24,15 +28,233 @@ import (
 )
 
 const (
-	mobileTaskReportMaxBytes = 2 << 20 // 手机端任务报告 UTF-8 正文体积上限（2 MiB）
-	mobileChatUploadSubdir   = "t"
+	mobileTaskReportMaxBytes     = 2 << 20 // 手机端任务报告 UTF-8 正文体积上限（2 MiB）
+	mobileChatQueueRecallTTL     = 24 * time.Hour
+	mobileChatQueueOrphanGrace   = 5 * time.Minute
+	mobileChatQueueMaxDirs       = 64
+	mobileChatQueueMaxTotalBytes = 256 << 20 // 手机排队附件专用目录总占用上限（256 MiB）
 )
 
-// 编译期断言 mobileHost 完整实现手机端活跃会话队列与扩展接口。
+// mobileChatQueueNow 供单测稳定推进时间，验证召回租约 24h 过期与孤儿回收。
+var mobileChatQueueNow = time.Now
+
+type mobileQueueRecallLease struct {
+	terminalID string
+	sessionID  string
+	expiresAt  time.Time
+}
+
+// mobileQueueRecallState 追踪手机端 remove(skipCleanup: true) 召回后的短期复用租约，
+// 配合专用目录引用计数回收，阻断已删句柄重放与 24h 后孤儿残留。
+type mobileQueueRecallState struct {
+	mu     sync.Mutex
+	leases map[string]mobileQueueRecallLease // filepath.Clean(path) -> lease
+}
+
+// 编译期断言 mobileHost 完整实现手机端活跃会话队列、扩展与权威转录路径校验接口。
 var (
-	_ mobile.SessionChatQueueProvider  = mobileHost{}
-	_ mobile.SessionChatExtrasProvider = mobileHost{}
+	_ mobile.SessionChatQueueProvider      = mobileHost{}
+	_ mobile.SessionChatExtrasProvider     = mobileHost{}
+	_ mobile.SessionChatTranscriptResolver = mobileHost{}
 )
+
+func (d *Daemon) registerMobileQueueRecallLeases(terminalID, sessionID string, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	exp := mobileChatQueueNow().Add(mobileChatQueueRecallTTL)
+	d.mobileQueueRecalls.mu.Lock()
+	if d.mobileQueueRecalls.leases == nil {
+		d.mobileQueueRecalls.leases = map[string]mobileQueueRecallLease{}
+	}
+	for _, p := range paths {
+		if clean := filepath.Clean(strings.TrimSpace(p)); clean != "" && filepath.IsAbs(clean) {
+			d.mobileQueueRecalls.leases[clean] = mobileQueueRecallLease{
+				terminalID: terminalID,
+				sessionID:  sessionID,
+				expiresAt:  exp,
+			}
+		}
+	}
+	d.mobileQueueRecalls.mu.Unlock()
+}
+
+func (d *Daemon) hasValidMobileQueueRecallLease(terminalID, sessionID, path string) bool {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	if clean == "" {
+		return false
+	}
+	now := mobileChatQueueNow()
+	d.mobileQueueRecalls.mu.Lock()
+	defer d.mobileQueueRecalls.mu.Unlock()
+	lease, ok := d.mobileQueueRecalls.leases[clean]
+	if !ok {
+		return false
+	}
+	if !now.Before(lease.expiresAt) {
+		delete(d.mobileQueueRecalls.leases, clean)
+		return false
+	}
+	return lease.terminalID == terminalID && lease.sessionID == sessionID
+}
+
+func (d *Daemon) consumeMobileQueueRecallLeases(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	d.mobileQueueRecalls.mu.Lock()
+	for _, p := range paths {
+		delete(d.mobileQueueRecalls.leases, filepath.Clean(p))
+	}
+	d.mobileQueueRecalls.mu.Unlock()
+}
+
+func (d *Daemon) revokeMobileQueueRecallPaths(paths []string) {
+	d.consumeMobileQueueRecallLeases(paths)
+}
+
+// revokeMobileQueueRecallLeases 在终端关闭、清空或切会话时吊销其全部召回租约，并清理无人引用的专有上传目录。
+func (d *Daemon) revokeMobileQueueRecallLeases(terminalID string) {
+	if terminalID == "" {
+		return
+	}
+	var dropped []string
+	d.mobileQueueRecalls.mu.Lock()
+	for p, lease := range d.mobileQueueRecalls.leases {
+		if lease.terminalID == terminalID {
+			dropped = append(dropped, p)
+			delete(d.mobileQueueRecalls.leases, p)
+		}
+	}
+	d.mobileQueueRecalls.mu.Unlock()
+	if len(dropped) == 0 {
+		return
+	}
+	activeDirs := d.collectActiveMobileQueueUploadDirs()
+	for _, p := range dropped {
+		if subDir, ok := isSafeOwnedMobileQueueUpload(d.cfg.Home, p); ok {
+			if _, busy := activeDirs[filepath.Base(subDir)]; !busy {
+				_ = os.RemoveAll(subDir)
+			}
+		}
+	}
+}
+
+func (d *Daemon) collectActiveMobileQueueUploadDirs() map[string]struct{} {
+	active := map[string]struct{}{}
+	d.mu.Lock()
+	sessions := make([]*session, 0, len(d.terms))
+	for _, s := range d.terms {
+		sessions = append(sessions, s)
+	}
+	d.mu.Unlock()
+	for _, s := range sessions {
+		for dir := range s.chatQueue.ownedUploadDirs(d.cfg.Home) {
+			active[dir] = struct{}{}
+		}
+	}
+	return active
+}
+
+// cleanMobileChatQueueUploads 回收已过期召回租约与无人引用的孤儿排队上传目录，绝不删除仍在任意终端队列中的文件。
+func (d *Daemon) cleanMobileChatQueueUploads() {
+	if strings.TrimSpace(d.cfg.Home) == "" {
+		return
+	}
+	now := mobileChatQueueNow()
+	activeDirs := d.collectActiveMobileQueueUploadDirs()
+	var expiredPaths []string
+	d.mobileQueueRecalls.mu.Lock()
+	for p, lease := range d.mobileQueueRecalls.leases {
+		if !now.Before(lease.expiresAt) {
+			expiredPaths = append(expiredPaths, p)
+			delete(d.mobileQueueRecalls.leases, p)
+			continue
+		}
+		if subDir, ok := isSafeOwnedMobileQueueUpload(d.cfg.Home, p); ok {
+			activeDirs[filepath.Base(subDir)] = struct{}{}
+		}
+	}
+	d.mobileQueueRecalls.mu.Unlock()
+
+	for _, p := range expiredPaths {
+		if subDir, ok := isSafeOwnedMobileQueueUpload(d.cfg.Home, p); ok {
+			if _, busy := activeDirs[filepath.Base(subDir)]; !busy {
+				_ = os.RemoveAll(subDir)
+			}
+		}
+	}
+
+	root := filepath.Join(d.cfg.Home, mobileChatQueueUploadDir)
+	fi, err := os.Lstat(root)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if _, busy := activeDirs[ent.Name()]; busy {
+			continue
+		}
+		info, ierr := ent.Info()
+		if ierr != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) <= mobileChatQueueOrphanGrace {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(root, ent.Name()))
+	}
+}
+
+// sanitizeMobileFSError 统一脱敏手机端文件系统与 RPC 错误，确保任何失败分支均不在 error.message 中泄露宿主机绝对路径。
+func sanitizeMobileFSError(err error, notFoundMsg, permMsg, fallbackMsg string) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	hasPathSep := func(s string) bool {
+		return strings.ContainsAny(s, `/\`)
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		if !hasPathSep(re.Message) {
+			return err
+		}
+		switch re.Code {
+		case rpc.CodeNotFound:
+			return rpc.Errorf(rpc.CodeNotFound, "%s", notFoundMsg)
+		case rpc.CodePermissionDenied:
+			return rpc.Errorf(rpc.CodePermissionDenied, "%s", permMsg)
+		case rpc.CodeBadRequest:
+			return rpc.Errorf(rpc.CodeBadRequest, "%s", fallbackMsg)
+		case rpc.CodeConflict:
+			return rpc.Errorf(rpc.CodeConflict, "%s", fallbackMsg)
+		default:
+			return rpc.Errorf(re.Code, "%s", fallbackMsg)
+		}
+	}
+	if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+		return rpc.Errorf(rpc.CodeNotFound, "%s", notFoundMsg)
+	}
+	if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
+		return rpc.Errorf(rpc.CodePermissionDenied, "%s", permMsg)
+	}
+	var pe *fs.PathError
+	var le *os.LinkError
+	var se *os.SyscallError
+	if errors.As(err, &pe) || errors.As(err, &le) || errors.As(err, &se) || hasPathSep(err.Error()) {
+		return rpc.Errorf(rpc.CodeInternal, "%s", fallbackMsg)
+	}
+	return err
+}
 
 // SessionChatQueueWatch 原子返回指定终端的脱敏队列快照与下一次队列变更广播通道。
 func (h mobileHost) SessionChatQueueWatch(terminalID string) (mobile.ChatQueueState, <-chan struct{}, bool) {
@@ -49,20 +271,40 @@ func (h mobileHost) SessionChatQueueWatch(terminalID string) (mobile.ChatQueueSt
 // SessionChatQueueRPC 处理手机端活跃会话队列操作与设备隔离附件暂存上传。
 func (h mobileHost) SessionChatQueueRPC(ctx context.Context, device, method string, raw json.RawMessage) (any, error) {
 	if suffix, ok := strings.CutPrefix(method, "session.chat.upload."); ok {
-		return h.d.mobileDiscUpload(ctx, device, "discussion.upload."+suffix, raw)
+		var allowed map[string]bool
+		switch suffix {
+		case "begin":
+			allowed = map[string]bool{"name": true, "size": true}
+		case "status", "commit", "abort":
+			allowed = map[string]bool{"staged": true}
+		case "chunk":
+			allowed = map[string]bool{"staged": true, "offset": true, "content": true}
+		default:
+			return nil, rpc.Errorf("method_not_found", "unknown method %s", method)
+		}
+		if _, err := decodeMobileStrictObject(raw, allowed); err != nil {
+			return nil, err
+		}
+		res, err := h.d.mobileDiscUpload(ctx, device, "discussion.upload."+suffix, raw)
+		return res, sanitizeMobileFSError(err, "chat upload not found", "chat upload permission denied", "chat upload failed")
 	}
+	var (
+		res any
+		err error
+	)
 	switch method {
 	case "session.chat.queue.enqueue":
-		return h.d.mobileSessionChatQueueEnqueue(ctx, device, raw)
+		res, err = h.d.mobileSessionChatQueueEnqueue(ctx, device, raw)
 	case "session.chat.queue.remove":
-		return h.d.mobileSessionChatQueueRemove(ctx, raw)
+		res, err = h.d.mobileSessionChatQueueRemove(ctx, raw)
 	case "session.chat.queue.sendNow":
-		return h.d.mobileSessionChatQueueSendNow(ctx, raw)
+		res, err = h.d.mobileSessionChatQueueSendNow(ctx, raw)
 	case "session.chat.queue.resume":
-		return h.d.mobileSessionChatQueueResume(ctx, raw)
+		res, err = h.d.mobileSessionChatQueueResume(ctx, raw)
 	default:
 		return nil, rpc.Errorf("method_not_found", "unknown method %s", method)
 	}
+	return res, sanitizeMobileFSError(err, "chat queue attachment not found", "chat queue operation denied", "chat queue operation failed")
 }
 
 // SessionChatTasksWatch 返回指定终端的多级 BFS 任务树脱敏快照与任务变更唤醒通道。
@@ -77,25 +319,100 @@ func (h mobileHost) SessionChatTasksWatch(ctx context.Context, terminalID, agent
 	return sanitizeMobileChatTasksState(raw), ch, true
 }
 
-// SessionChatTodos 复用阶段 2A 的 s.taskScanMu + chatContextStamp 750ms 缓存返回实时 Todo 列表。
-func (h mobileHost) SessionChatTodos(ctx context.Context, terminalID, agentName, sessionID, transcriptPath string) ([]history.TodoItem, bool) {
-	s := h.d.liveSession(terminalID)
-	if s == nil || !s.Running() {
-		return nil, false
+func sameTranscriptPath(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
 	}
-	todos := h.d.sessionChatTodosWithHint(ctx, s, agentName, sessionID, transcriptPath)
-	if todos == nil {
-		todos = []history.TodoItem{}
+	if a == b || filepath.Clean(a) == filepath.Clean(b) {
+		return true
 	}
-	return todos, true
+	if filepath.IsAbs(a) && filepath.IsAbs(b) {
+		ra, e1 := filepath.EvalSymlinks(a)
+		rb, e2 := filepath.EvalSymlinks(b)
+		if e1 == nil && e2 == nil && ra == rb {
+			return true
+		}
+	}
+	return false
+}
+
+func (h mobileHost) authoritativeTranscriptPath(ctx context.Context, ag, sid string) string {
+	d := h.d
+	if live := h.SessionTerminal(ag, sid); live != nil {
+		if s := d.liveSession(live.Info().ID); s != nil {
+			_, _, tpath := d.terminalChatTarget(ctx, s, false)
+			if tpath != "" {
+				return tpath
+			}
+			if stPath := strings.TrimSpace(s.Agent().TranscriptPath); stPath != "" {
+				return stPath
+			}
+		}
+	}
+	if p := history.TranscriptPathIn(d.agentDataHome(), ag, sid, ""); p != "" {
+		return p
+	}
+	if idx, err := d.historyIndex(); err == nil && idx != nil {
+		qctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		hs, ferr := idx.FindAgentSession(qctx, ag, sid)
+		cancel()
+		if ferr == nil && hs.Path != "" {
+			return hs.Path
+		}
+	}
+	return ""
+}
+
+// ResolveChatTranscriptPath 校验并反查 (agent, sessionId) 对应的权威会话文件路径，
+// 防止客户端跨会话指定他人 transcriptPath 或利用非白名单 agent 冒签图片句柄。
+func (h mobileHost) ResolveChatTranscriptPath(ctx context.Context, agentName, sessionID, hintPath string) (string, bool) {
+	ag := agent.NormalizeName(agentName)
+	sid := strings.TrimSpace(sessionID)
+	hint := strings.TrimSpace(hintPath)
+	if ag == "" || !slices.Contains(history.Agents, ag) {
+		return "", false
+	}
+	if sid == "" {
+		if hint != "" {
+			return "", false
+		}
+		return "", true
+	}
+	authPath := h.authoritativeTranscriptPath(ctx, ag, sid)
+	if authPath != "" {
+		if hint != "" && !sameTranscriptPath(hint, authPath) {
+			return "", false
+		}
+		return authPath, true
+	}
+	if hint != "" {
+		return "", false
+	}
+	return "", true
 }
 
 // SignChatMessages 为手机端消息中的 image-ref 签发安全句柄，并剥离宿主机目录路径。
+// 强制归一化并校验 agent 白名单、非空 sessionId 以及 transcriptPath 归属，杜绝伪造与大小写别名失配。
 func (h mobileHost) SignChatMessages(agentName, sessionID, transcriptPath string, msgs []history.ChatMessage) {
 	if len(msgs) == 0 {
 		return
 	}
-	h.d.signChatMessages(agentName, sessionID, transcriptPath, msgs)
+	ag := agent.NormalizeName(agentName)
+	sid := strings.TrimSpace(sessionID)
+	tpath := strings.TrimSpace(transcriptPath)
+	canSign := ag != "" && sid != "" && slices.Contains(history.Agents, ag)
+	if canSign && tpath != "" {
+		resolved, ok := h.ResolveChatTranscriptPath(context.Background(), ag, sid, tpath)
+		if !ok {
+			canSign = false
+		} else {
+			tpath = resolved
+		}
+	}
+	if canSign {
+		h.d.signChatMessages(ag, sid, tpath, msgs)
+	}
 	for mi := range msgs {
 		for bi := range msgs[mi].Blocks {
 			b := &msgs[mi].Blocks[bi]
@@ -112,38 +429,31 @@ func (h mobileHost) SignChatMessages(agentName, sessionID, transcriptPath string
 
 // SessionChatImage 按已签发安全句柄读取会话或排队图片预览，严格校验会话/终端权限绑定。
 func (h mobileHost) SessionChatImage(ctx context.Context, raw json.RawMessage) (rpc.SessionChatImageResult, error) {
-	return h.d.mobileSessionChatImage(ctx, h, raw)
+	res, err := h.d.mobileSessionChatImage(ctx, h, raw)
+	return res, sanitizeMobileFSError(err, "chat image not found", "chat image access denied", "failed to load chat image")
 }
 
 // SessionChatContext 获取活跃终端 / (agent, sessionId) / 离线机器人成员的真实上下文明细并剥离宿主机路径。
 func (h mobileHost) SessionChatContext(ctx context.Context, raw json.RawMessage) (rpc.SessionChatContextResult, error) {
-	return h.d.mobileSessionChatContext(ctx, h, raw)
+	res, err := h.d.mobileSessionChatContext(ctx, h, raw)
+	return res, sanitizeMobileFSError(err, "session context not found", "session context access denied", "failed to load session context")
 }
 
 // TaskShow 按 k_[0-9a-f]{8} 安全查询任务跳转元数据（绝不暴露 transcriptPath 或 report 宿主机路径）。
 func (h mobileHost) TaskShow(ctx context.Context, taskID string) (mobile.TaskLookupResult, error) {
-	return h.d.mobileTaskShow(ctx, taskID)
+	res, err := h.d.mobileTaskShow(ctx, taskID)
+	return res, sanitizeMobileFSError(err, "task not found", "task access denied", "failed to load task")
 }
 
-// TaskReportRead 按 k_[0-9a-f]{8} 安全读取任务 UTF-8 报告内容（拒绝符号链接、越界路径与超大文件）。
+// TaskReportRead 按 k_[0-9a-f]{8} 安全读取任务 UTF-8 报告内容（拒绝符号链接、敏感凭据、越界路径与超大文件）。
 func (h mobileHost) TaskReportRead(ctx context.Context, taskID string) (mobile.TaskReportResult, error) {
-	return h.d.mobileTaskReportRead(ctx, taskID)
-}
-
-func (d *Daemon) signQueueImageRef(terminalID, sessionID, path string) string {
-	return d.signChatImageRef(chatImageRefPayload{
-		V: 1,
-		K: "disk",
-		S: "queue:" + terminalID + ":" + sessionID,
-		P: path,
-	})
+	res, err := h.d.mobileTaskReportRead(ctx, taskID)
+	return res, sanitizeMobileFSError(err, "task report not found", "task report access denied", "failed to read task report")
 }
 
 func (d *Daemon) sanitizeMobileChatQueueItem(terminalID, sessionID string, it rpc.SessionChatQueueItem) mobile.ChatQueueItem {
+	// 严禁回退 it.Text：it.Text 可能包含转义后的宿主机附件路径或 "> cite" 拼接串。
 	rawText := it.RawText
-	if rawText == "" && len(it.Attachments) == 0 {
-		rawText = it.Text
-	}
 	caption := strings.TrimSpace(it.Caption)
 	if caption == "" {
 		caption = strings.TrimSpace(rawText)
@@ -162,13 +472,17 @@ func (d *Daemon) sanitizeMobileChatQueueItem(terminalID, sessionID string, it rp
 			if name == "" && att.Path != "" {
 				name = filepath.Base(att.Path)
 			}
-			var imgRef string
-			if att.IsImage && filepath.IsAbs(att.Path) {
-				imgRef = d.signQueueImageRef(terminalID, sessionID, att.Path)
+			var handle, imgRef string
+			if filepath.IsAbs(att.Path) {
+				handle = d.signChatQueueHandle(terminalID, sessionID, att.Path)
+				if att.IsImage {
+					imgRef = handle
+				}
 			}
 			out.Attachments = append(out.Attachments, mobile.ChatQueueAttachment{
 				Name:     name,
 				IsImage:  att.IsImage,
+				Handle:   handle,
 				ImageRef: imgRef,
 			})
 		}
@@ -310,7 +624,7 @@ func (d *Daemon) mobileSessionChatQueueEnqueue(ctx context.Context, device strin
 		if !d.canDispatch() {
 			return nil, rpc.Errorf(rpc.CodeBusy, "workspace writes are blocked during handoff")
 		}
-		if _, err := decodeMobileStrictObject(raw, map[string]bool{
+		topFields, err := decodeMobileStrictObject(raw, map[string]bool{
 			"terminal":          true,
 			"text":              true,
 			"caption":           true,
@@ -319,9 +633,30 @@ func (d *Daemon) mobileSessionChatQueueEnqueue(ctx context.Context, device strin
 			"attachments":       true,
 			"expectedSessionId": true,
 			"requestId":         true,
-		}); err != nil {
+		})
+		if err != nil {
 			return nil, err
 		}
+		// 对 attachments[] 逐元素执行严格键校验，拦截 "path": null、未知字段与重复键。
+		if rawAtts, has := topFields["attachments"]; has && len(bytes.TrimSpace(rawAtts)) > 0 && string(bytes.TrimSpace(rawAtts)) != "null" {
+			var elems []json.RawMessage
+			if err := json.Unmarshal(rawAtts, &elems); err != nil {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid attachments parameter")
+			}
+			attAllowed := map[string]bool{
+				"staged":   true,
+				"imageRef": true,
+				"handle":   true,
+				"name":     true,
+				"isImage":  true,
+			}
+			for _, elem := range elems {
+				if _, aerr := decodeMobileStrictObject(elem, attAllowed); aerr != nil {
+					return nil, aerr
+				}
+			}
+		}
+
 		var in mobileChatQueueEnqueueIn
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid session.chat.queue.enqueue parameters")
@@ -343,9 +678,9 @@ func (d *Daemon) mobileSessionChatQueueEnqueue(ctx context.Context, device strin
 				return nil, rpc.Errorf(rpc.CodeBadRequest, "chat queue attachments cannot specify host path")
 			}
 			staged := strings.TrimSpace(att.Staged)
-			ref := cmp.Or(strings.TrimSpace(att.ImageRef), strings.TrimSpace(att.Handle))
+			ref := cmp.Or(strings.TrimSpace(att.Handle), strings.TrimSpace(att.ImageRef))
 			if (staged == "" && ref == "") || (staged != "" && ref != "") {
-				return nil, rpc.Errorf(rpc.CodeBadRequest, "chat queue attachment must specify staged upload or imageRef")
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "chat queue attachment must specify staged upload or handle")
 			}
 			if staged != "" {
 				stagedIDs = append(stagedIDs, staged)
@@ -405,36 +740,10 @@ func (d *Daemon) mobileSessionChatQueueEnqueue(ctx context.Context, device strin
 			defer mobileClaim.Abort()
 		}
 
-		resolveRefAtt := func(att mobileChatQueueAttachIn) (rpc.SessionChatQueueAttachment, error) {
-			refStr := cmp.Or(strings.TrimSpace(att.ImageRef), strings.TrimSpace(att.Handle))
-			ref, err := d.verifyChatImageRef(refStr)
-			if err != nil {
-				return rpc.SessionChatQueueAttachment{}, err
-			}
-			if ref.K != "disk" || !strings.HasPrefix(ref.S, "queue:") {
-				return rpc.SessionChatQueueAttachment{}, rpc.Errorf(rpc.CodePermissionDenied, "invalid queue image handle")
-			}
-			refTID, refSID, _ := strings.Cut(strings.TrimPrefix(ref.S, "queue:"), ":")
-			if refTID != s.ID || (refSID != "" && curSID != "" && refSID != curSID) {
-				return rpc.SessionChatQueueAttachment{}, rpc.Errorf(rpc.CodePermissionDenied, "image handle does not belong to this session")
-			}
-			if err := verifyRegularNonSymlinkAttachment(ref.P, d.cfg.Home); err != nil {
-				return rpc.SessionChatQueueAttachment{}, err
-			}
-			isImg := true
-			if att.IsImage != nil {
-				isImg = *att.IsImage
-			}
-			name := cmp.Or(safeFileName(att.Name), filepath.Base(ref.P))
-			return rpc.SessionChatQueueAttachment{
-				Path:    ref.P,
-				Name:    name,
-				IsImage: isImg,
-			}, nil
-		}
-
 		runEnqueue := func(stagedFiles []discAttachIn) (any, error) {
 			var createdDirs []string
+			var consumedLeases []string
+			usedPaths := map[string]bool{}
 			cleanupCreated := func() {
 				for _, dir := range createdDirs {
 					_ = os.RemoveAll(dir)
@@ -460,12 +769,60 @@ func (d *Daemon) mobileSessionChatQueueEnqueue(ctx context.Context, device strin
 					})
 					continue
 				}
-				resolved, err := resolveRefAtt(att)
+
+				refStr := cmp.Or(strings.TrimSpace(att.Handle), strings.TrimSpace(att.ImageRef))
+				ref, err := d.verifyChatQueueHandle(refStr)
 				if err != nil {
 					cleanupCreated()
 					return nil, err
 				}
-				atts = append(atts, resolved)
+				// 严格核对终端与会话绑定（任一方为空而另一方非空也视为失配），阻断跨 /clear 串用。
+				if ref.T != s.ID || ref.S != curSID {
+					cleanupCreated()
+					return nil, rpc.Errorf(rpc.CodePermissionDenied, "attachment handle does not belong to this session")
+				}
+				cleanP := filepath.Clean(ref.P)
+				inQueue := s.chatQueue.hasAttachmentPath(cleanP)
+				hasLease := d.hasValidMobileQueueRecallLease(s.ID, curSID, cleanP)
+				if !inQueue && !hasLease {
+					cleanupCreated()
+					return nil, rpc.Errorf(rpc.CodeNotFound, "chat queue attachment handle expired or removed")
+				}
+				if err := verifyRegularNonSymlinkAttachment(cleanP, d.cfg.Home); err != nil {
+					cleanupCreated()
+					return nil, err
+				}
+				displayName := cmp.Or(safeFileName(att.Name), filepath.Base(cleanP))
+				// 若该路径已在队列中被其他条目占用，或同批请求重复传入同一句柄，则安全拷贝到新专有目录以实现隔离删除。
+				if inQueue || usedPaths[cleanP] {
+					dstPath, subDir, isImg, merr := d.materializeMobileChatAttachment(cleanP, displayName, att.IsImage)
+					if merr != nil {
+						cleanupCreated()
+						return nil, merr
+					}
+					createdDirs = append(createdDirs, subDir)
+					atts = append(atts, rpc.SessionChatQueueAttachment{
+						Path:    dstPath,
+						Name:    cmp.Or(displayName, filepath.Base(dstPath)),
+						IsImage: isImg,
+					})
+					continue
+				}
+				usedPaths[cleanP] = true
+				if hasLease {
+					consumedLeases = append(consumedLeases, cleanP)
+				}
+				isImg := false
+				if att.IsImage != nil {
+					isImg = *att.IsImage
+				} else if head, rerr := readFileHead(cleanP, 16); rerr == nil {
+					_, isImg = sniffMobileImageExt(head)
+				}
+				atts = append(atts, rpc.SessionChatQueueAttachment{
+					Path:    cleanP,
+					Name:    displayName,
+					IsImage: isImg,
+				})
 			}
 
 			params := rpc.SessionChatQueueEnqueueParams{
@@ -491,6 +848,8 @@ func (d *Daemon) mobileSessionChatQueueEnqueue(ctx context.Context, device strin
 			res := resAny.(rpc.SessionChatQueueResult)
 			if res.Deduplicated {
 				cleanupCreated()
+			} else {
+				d.consumeMobileQueueRecallLeases(consumedLeases)
 			}
 			if mobileClaim != nil {
 				mobileClaim.Commit(res.ItemID)
@@ -503,6 +862,24 @@ func (d *Daemon) mobileSessionChatQueueEnqueue(ctx context.Context, device strin
 		}
 		return runEnqueue(nil)
 	})
+}
+
+func readFileHead(path string, n int) ([]byte, error) {
+	lst, err := os.Lstat(path)
+	if err != nil || lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	f, _, err := openVerifiedRegularFile(path, lst)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	got, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	return buf[:got], nil
 }
 
 func verifyRegularNonSymlinkAttachment(path, posseHome string) error {
@@ -535,14 +912,14 @@ func verifyRegularNonSymlinkAttachment(path, posseHome string) error {
 	return nil
 }
 
-func (d *Daemon) mobileChatUploadRoot() (string, error) {
+func (d *Daemon) mobileChatQueueUploadRoot() (string, error) {
 	if strings.TrimSpace(d.cfg.Home) == "" {
-		return os.TempDir(), nil
+		return "", rpc.Errorf(rpc.CodeInternal, "daemon home is not configured")
 	}
-	root := filepath.Join(d.cfg.Home, mobileChatUploadSubdir)
+	root := filepath.Join(d.cfg.Home, mobileChatQueueUploadDir)
 	if fi, err := os.Lstat(root); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-			return "", rpc.Errorf(rpc.CodeInternal, "mobile upload directory is not a regular directory")
+			return "", rpc.Errorf(rpc.CodeInternal, "chat queue upload directory is not a regular directory")
 		}
 		return root, nil
 	} else if !os.IsNotExist(err) {
@@ -552,6 +929,41 @@ func (d *Daemon) mobileChatUploadRoot() (string, error) {
 		return "", err
 	}
 	return root, nil
+}
+
+func (d *Daemon) checkMobileChatQueueUploadQuota(root string, incomingBytes int64) error {
+	measure := func() (int, int64) {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return 0, 0
+		}
+		var dirs int
+		var total int64
+		for _, ent := range entries {
+			if !ent.IsDir() || ent.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			dirs++
+			sub := filepath.Join(root, ent.Name())
+			subEnts, _ := os.ReadDir(sub)
+			for _, f := range subEnts {
+				if info, ierr := f.Info(); ierr == nil && info.Mode().IsRegular() {
+					total += info.Size()
+				}
+			}
+		}
+		return dirs, total
+	}
+	dirs, total := measure()
+	if dirs >= mobileChatQueueMaxDirs || total+incomingBytes > mobileChatQueueMaxTotalBytes {
+		// 触及配额前先做一次过期孤儿回收再复核。
+		d.cleanMobileChatQueueUploads()
+		dirs, total = measure()
+		if dirs >= mobileChatQueueMaxDirs || total+incomingBytes > mobileChatQueueMaxTotalBytes {
+			return rpc.Errorf(rpc.CodeConflict, "too many queued attachments; remove unused items first")
+		}
+	}
+	return nil
 }
 
 func randomShortHex(n int) string {
@@ -575,7 +987,8 @@ func sniffMobileImageExt(head []byte) (ext string, isImage bool) {
 	}
 }
 
-// materializeMobileChatAttachment 校验暂存文件非符号链接且未超限，安全拷贝至 $POSSE_HOME/t/<short>/ 供排队发送。
+// materializeMobileChatAttachment 校验暂存或复用文件非符号链接且未超限，
+// 安全拷贝至独立的 $POSSE_HOME/chat-queue-uploads/q_<16hex>/ 目录供排队发送，与 $POSSE_HOME/t 24h 清理物理隔离。
 func (d *Daemon) materializeMobileChatAttachment(srcPath, displayName string, isImageHint *bool) (dstPath, subDir string, isImage bool, err error) {
 	lst, err := os.Lstat(srcPath)
 	if err != nil {
@@ -611,12 +1024,15 @@ func (d *Daemon) materializeMobileChatAttachment(srcPath, displayName string, is
 		isImage = sniffImg
 	}
 
-	root, err := d.mobileChatUploadRoot()
+	root, err := d.mobileChatQueueUploadRoot()
 	if err != nil {
 		return "", "", false, err
 	}
+	if err := d.checkMobileChatQueueUploadQuota(root, int64(len(data))); err != nil {
+		return "", "", false, err
+	}
 	for range 8 {
-		cand := filepath.Join(root, "q_"+randomShortHex(4))
+		cand := filepath.Join(root, "q_"+randomShortHex(8))
 		if mkErr := os.Mkdir(cand, 0o700); mkErr == nil {
 			subDir = cand
 			break
@@ -765,10 +1181,6 @@ func (d *Daemon) mobileSessionChatImage(ctx context.Context, h mobileHost, raw j
 	if refStr == "" {
 		return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeBadRequest, "image handle is required")
 	}
-	ref, err := d.verifyChatImageRef(refStr)
-	if err != nil {
-		return rpc.SessionChatImageResult{}, err
-	}
 
 	tid := strings.TrimSpace(p.Terminal)
 	ag := agent.NormalizeName(p.Agent)
@@ -777,35 +1189,44 @@ func (d *Daemon) mobileSessionChatImage(ctx context.Context, h mobileHost, raw j
 		return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeBadRequest, "terminal or agent and sessionId are required")
 	}
 
-	if strings.HasPrefix(ref.S, "queue:") {
-		refTID, refSID, _ := strings.Cut(strings.TrimPrefix(ref.S, "queue:"), ":")
-		if refTID == "" {
-			return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "invalid queue image scope")
-		}
+	// 1. 优先尝试按独立密码学域校验排队附件句柄。
+	if qref, qerr := d.verifyChatQueueHandle(refStr); qerr == nil {
+		var s *session
+		var curSID string
 		if tid != "" {
-			if tid != refTID {
+			if tid != qref.T {
 				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "image handle does not belong to terminal %s", tid)
 			}
-			s := d.liveSession(tid)
+			s = d.liveSession(tid)
 			if s == nil || !s.Running() {
 				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", tid)
 			}
-			if refSID != "" {
-				if curSID := d.terminalQueueSessionID(s); curSID != "" && curSID != refSID {
-					return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeConflict, "terminal session changed; reload chat")
-				}
-				if sid != "" && sid != refSID {
-					return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "image handle does not belong to session %s", sid)
-				}
+			curSID = d.terminalQueueSessionID(s)
+			if curSID != qref.S {
+				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeConflict, "terminal session changed; reload chat")
+			}
+			if sid != "" && sid != qref.S {
+				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "image handle does not belong to session %s", sid)
 			}
 		} else {
 			t := h.SessionTerminal(ag, sid)
-			if t == nil || t.Info().ID != refTID || (refSID != "" && sid != refSID) {
+			if t == nil || t.Info().ID != qref.T || sid != qref.S {
 				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "image handle does not match active session")
 			}
+			s = d.liveSession(t.Info().ID)
+			if s == nil || !s.Running() {
+				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeNotFound, "terminal not found")
+			}
+			curSID = d.terminalQueueSessionID(s)
+			if curSID != qref.S {
+				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeConflict, "terminal session changed; reload chat")
+			}
 		}
-		// 排队图片额外对叶子路径做 Lstat，拒绝符号链接替换。
-		lst, lerr := os.Lstat(ref.P)
+		// 仅允许读取仍在队列内或仍在有效召回租约内的附件，彻底阻断已显式删除句柄的重放。
+		if !s.chatQueue.hasAttachmentPath(qref.P) && !d.hasValidMobileQueueRecallLease(s.ID, curSID, qref.P) {
+			return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeNotFound, "chat image handle expired or removed")
+		}
+		lst, lerr := os.Lstat(qref.P)
 		if lerr != nil {
 			if os.IsNotExist(lerr) {
 				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeNotFound, "chat image not found")
@@ -815,30 +1236,36 @@ func (d *Daemon) mobileSessionChatImage(ctx context.Context, h mobileHost, raw j
 		if lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
 			return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "chat image target must be a regular file")
 		}
-	} else {
-		refAg, refSID, ok := strings.Cut(ref.S, ":")
-		if !ok || refAg == "" || refSID == "" {
-			return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "invalid image handle scope")
-		}
-		if tid != "" {
-			s := d.liveSession(tid)
-			if s == nil || !s.Running() {
-				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", tid)
-			}
-			curAg, curSID, _ := d.terminalChatTarget(ctx, s, true)
-			if curAg != refAg || curSID != refSID {
-				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "image handle does not belong to terminal %s", tid)
-			}
-			if (ag != "" && ag != refAg) || (sid != "" && sid != refSID) {
-				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "image handle does not match session")
-			}
-		} else {
-			if ag != refAg || sid != refSID {
-				return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "image handle does not belong to session %s", sid)
-			}
-		}
+		return d.readChatImageByRef(ctx, chatImageRefPayload{V: 1, K: "disk", S: qref.T + ":" + qref.S, P: qref.P}, p.MaxPx)
 	}
 
+	// 2. 否则按会话消息图片句柄（posse.chat-image.v1）验签并核对会话绑定。
+	ref, err := d.verifyChatImageRef(refStr)
+	if err != nil {
+		return rpc.SessionChatImageResult{}, err
+	}
+	refAg, refSID, ok := strings.Cut(ref.S, ":")
+	refAg = agent.NormalizeName(refAg)
+	if !ok || refAg == "" || refSID == "" || !slices.Contains(history.Agents, refAg) {
+		return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "invalid image handle scope")
+	}
+	if tid != "" {
+		s := d.liveSession(tid)
+		if s == nil || !s.Running() {
+			return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", tid)
+		}
+		curAg, curSID, _ := d.terminalChatTarget(ctx, s, true)
+		if curAg != refAg || curSID != refSID {
+			return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "image handle does not belong to terminal %s", tid)
+		}
+		if (ag != "" && ag != refAg) || (sid != "" && sid != refSID) {
+			return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "image handle does not match session")
+		}
+	} else {
+		if ag != refAg || sid != refSID {
+			return rpc.SessionChatImageResult{}, rpc.Errorf(rpc.CodePermissionDenied, "image handle does not belong to session %s", sid)
+		}
+	}
 	return d.readChatImageByRef(ctx, ref, p.MaxPx)
 }
 
@@ -896,7 +1323,7 @@ func (d *Daemon) mobileSessionChatContext(ctx context.Context, h mobileHost, raw
 			}
 			res = v.(rpc.SessionChatContextResult)
 		} else {
-			// 离线会话严格走 live=false 纯磁盘只读路径，绝不拉起 Claude CLI 子进程。
+			// 离线会话严格走 live=false 纯磁盘只读路径，并复用 d.chatCtx 缓存与 singleflight 合并。
 			resolvedPath := history.TranscriptPathIn(d.agentDataHome(), ag, sid, "")
 			if resolvedPath == "" {
 				if idx, ierr := d.historyIndex(); ierr == nil && idx != nil {
@@ -911,11 +1338,25 @@ func (d *Daemon) mobileSessionChatContext(ctx context.Context, h mobileHost, raw
 			if resolvedPath == "" {
 				res = rpc.SessionChatContextResult{Agent: ag, SessionID: sid}
 			} else {
-				model := ""
-				if liveMeta := history.ReadSessionLiveMeta(ag, resolvedPath); liveMeta.Model != "" {
-					model = liveMeta.Model
+				stamp := chatContextStamp(resolvedPath)
+				if ag == "grok" {
+					if gStamp := history.GrokSessionDBStamp(d.agentDataHome(), sid, resolvedPath); gStamp != "" {
+						stamp = stamp + "|grok:" + gStamp
+					}
 				}
-				res = d.computeSessionChatContext(ctx, "", false, ag, sid, "", resolvedPath, model, "", nil, history.ContextBreakdown{}, false)
+				cacheSlot := "session:" + ag + ":" + sid
+				cacheKey := fmt.Sprintf("%s|false|%s|%s|%s", cacheSlot, ag, sid, stamp)
+				var err error
+				res, err = d.getOrComputeChatContext(ctx, cacheSlot, cacheKey, p.Refresh, func(fetchCtx context.Context) rpc.SessionChatContextResult {
+					model := ""
+					if liveMeta := history.ReadSessionLiveMeta(ag, resolvedPath); liveMeta.Model != "" {
+						model = liveMeta.Model
+					}
+					return d.computeSessionChatContext(fetchCtx, "", false, ag, sid, "", resolvedPath, model, "", nil, history.ContextBreakdown{}, false)
+				})
+				if err != nil {
+					return rpc.SessionChatContextResult{}, err
+				}
 			}
 		}
 	default:
@@ -1068,6 +1509,72 @@ func (d *Daemon) mobileTaskShow(ctx context.Context, taskID string) (mobile.Task
 	}, nil
 }
 
+// isMobileTaskReportSensitivePath 严格拦截工作区、用户家目录与 $POSSE_HOME 中的文本凭据与守护进程配置，
+// 对齐 isSensitiveDeliveryPath，仅在 $POSSE_HOME 下放行合法草稿工作区 .posse/tasks/ 目录。
+func isMobileTaskReportSensitivePath(candidate, posseHome string) bool {
+	clean := filepath.Clean(candidate)
+	if chatImageSensitivePath(clean, posseHome) {
+		return true
+	}
+	slash := strings.ToLower(filepath.ToSlash(clean))
+	for _, seg := range strings.Split(slash, "/") {
+		switch seg {
+		case ".git", ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure":
+			return true
+		}
+	}
+	base := strings.ToLower(filepath.Base(clean))
+	if base == ".env" || strings.HasPrefix(base, ".env.") ||
+		strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") ||
+		strings.HasSuffix(base, ".p12") || strings.HasSuffix(base, ".pfx") ||
+		strings.HasSuffix(base, ".jks") || strings.HasSuffix(base, ".keystore") ||
+		strings.HasPrefix(base, "id_rsa") || strings.HasPrefix(base, "id_ed25519") ||
+		strings.HasPrefix(base, "id_ecdsa") || strings.HasPrefix(base, "id_dsa") {
+		return true
+	}
+	switch base {
+	case "credentials.json", "lark-bots.json", "mobile.json", "tailscale.json",
+		"desk.json", "desktop-peers.json", "relay.json", "settings.json",
+		".git-credentials", ".netrc", ".npmrc", ".pypirc":
+		return true
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		homes := []string{filepath.Clean(home)}
+		if realHome, rerr := filepath.EvalSymlinks(home); rerr == nil && realHome != "" && realHome != homes[0] {
+			homes = append(homes, filepath.Clean(realHome))
+		}
+		for _, hdir := range homes {
+			for _, sub := range []string{
+				".claude", ".codex", ".gemini", ".grok", ".config",
+				filepath.Join("Library", "Keychains"),
+			} {
+				if pathWithinDir(clean, filepath.Join(hdir, sub)) {
+					return true
+				}
+			}
+		}
+	}
+	if posseHome != "" {
+		pHomes := []string{filepath.Clean(posseHome)}
+		if realPH, rerr := filepath.EvalSymlinks(posseHome); rerr == nil && realPH != "" && realPH != pHomes[0] {
+			pHomes = append(pHomes, filepath.Clean(realPH))
+		}
+		for _, ph := range pHomes {
+			if !pathWithinDir(clean, ph) {
+				continue
+			}
+			allowedDraftTasks := ""
+			if chatDir := agent.ChatDir(ph); chatDir != "" {
+				allowedDraftTasks = filepath.Join(chatDir, notesDirName, "tasks")
+			}
+			if allowedDraftTasks == "" || !pathWithinDir(clean, allowedDraftTasks) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (d *Daemon) mobileTaskReportRead(_ context.Context, taskID string) (mobile.TaskReportResult, error) {
 	taskID = strings.TrimSpace(taskID)
 	if !isValidDaemonTaskID(taskID) {
@@ -1129,28 +1636,11 @@ func (d *Daemon) mobileTaskReportRead(_ context.Context, taskID string) (mobile.
 		return mobile.TaskReportResult{}, rpc.Errorf(rpc.CodeNotFound, "task report not found")
 	}
 
-	if chatImageSensitivePath(reportPath, d.cfg.Home) {
+	if isMobileTaskReportSensitivePath(reportPath, d.cfg.Home) {
 		return mobile.TaskReportResult{}, rpc.Errorf(rpc.CodePermissionDenied, "task report path is not allowed")
 	}
-	lst, err := os.Lstat(reportPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return mobile.TaskReportResult{}, rpc.Errorf(rpc.CodeNotFound, "task report not found")
-		}
-		return mobile.TaskReportResult{}, err
-	}
-	if lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
-		return mobile.TaskReportResult{}, rpc.Errorf(rpc.CodePermissionDenied, "task report must be a regular file")
-	}
-	if lst.Size() > mobileTaskReportMaxBytes {
-		return mobile.TaskReportResult{}, rpc.Errorf(rpc.CodeBadRequest, "task report exceeds size limit")
-	}
 
-	realReport, err := validateReportWithinRoots(reportPath, allowedRoots, d.cfg.Home)
-	if err != nil {
-		return mobile.TaskReportResult{}, err
-	}
-	f, openedFI, err := openVerifiedRegularFile(realReport, lst)
+	f, openedFI, err := openTaskReportWithinRoots(reportPath, allowedRoots, d.cfg.Home)
 	if err != nil {
 		return mobile.TaskReportResult{}, err
 	}
@@ -1176,18 +1666,9 @@ func (d *Daemon) mobileTaskReportRead(_ context.Context, taskID string) (mobile.
 	}, nil
 }
 
-// validateReportWithinRoots 验证报告路径位于合法根目录内，且根下逐级目录与叶节点均无符号链接。
-func validateReportWithinRoots(reportPath string, roots []string, posseHome string) (string, error) {
-	realReport, err := filepath.EvalSymlinks(reportPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", rpc.Errorf(rpc.CodeNotFound, "task report not found")
-		}
-		return "", err
-	}
-	if chatImageSensitivePath(realReport, posseHome) {
-		return "", rpc.Errorf(rpc.CodePermissionDenied, "task report path is not allowed")
-	}
+// openTaskReportWithinRoots 使用 os.OpenRoot 限域句柄逐段校验无符号链接并直接 root.OpenFile 打开报告，
+// 从内核句柄层彻底封闭中间目录软链 ABA TOCTOU 与越界逃逸窗口。
+func openTaskReportWithinRoots(reportPath string, roots []string, posseHome string) (*os.File, os.FileInfo, error) {
 	isStrictlyInside := func(base, target string) (string, bool) {
 		rel, rerr := filepath.Rel(base, target)
 		if rerr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -1195,39 +1676,88 @@ func validateReportWithinRoots(reportPath string, roots []string, posseHome stri
 		}
 		return rel, true
 	}
-	noSymlinkSegments := func(base, rel string) bool {
-		cur := base
-		for _, seg := range strings.Split(rel, string(filepath.Separator)) {
-			if seg == "" || seg == "." {
-				continue
-			}
-			cur = filepath.Join(cur, seg)
-			fi, lerr := os.Lstat(cur)
-			if lerr != nil || fi.Mode()&os.ModeSymlink != 0 {
-				return false
-			}
-		}
-		return true
-	}
-	for _, root := range roots {
-		cleanRoot := filepath.Clean(root)
+	var sawNotFound bool
+rootLoop:
+	for _, rootDir := range roots {
+		cleanRoot := filepath.Clean(rootDir)
 		realRoot, rerr := filepath.EvalSymlinks(cleanRoot)
 		if rerr != nil {
 			continue
 		}
-		relReal, ok := isStrictlyInside(realRoot, realReport)
+		rel, ok := isStrictlyInside(cleanRoot, reportPath)
 		if !ok {
-			continue
-		}
-		if !noSymlinkSegments(realRoot, relReal) {
-			return "", rpc.Errorf(rpc.CodePermissionDenied, "task report path contains symlink")
-		}
-		if relLex, okLex := isStrictlyInside(cleanRoot, reportPath); okLex {
-			if !noSymlinkSegments(cleanRoot, relLex) {
-				return "", rpc.Errorf(rpc.CodePermissionDenied, "task report path contains symlink")
+			rel, ok = isStrictlyInside(realRoot, reportPath)
+			if !ok {
+				continue
 			}
 		}
-		return realReport, nil
+		// 复核规范化后的实际落盘路径同样不命中敏感凭据黑名单。
+		if isMobileTaskReportSensitivePath(filepath.Join(realRoot, rel), posseHome) {
+			return nil, nil, rpc.Errorf(rpc.CodePermissionDenied, "task report path is not allowed")
+		}
+		root, err := os.OpenRoot(realRoot)
+		if err != nil {
+			continue
+		}
+		segs := strings.Split(filepath.ToSlash(rel), "/")
+		var cur string
+		for i, seg := range segs {
+			if seg == "" || seg == "." {
+				continue
+			}
+			if cur == "" {
+				cur = seg
+			} else {
+				cur = cur + "/" + seg
+			}
+			fi, lerr := root.Lstat(cur)
+			if lerr != nil {
+				root.Close()
+				if errors.Is(lerr, fs.ErrNotExist) {
+					sawNotFound = true
+					continue rootLoop
+				}
+				return nil, nil, rpc.Errorf(rpc.CodePermissionDenied, "task report access denied")
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				root.Close()
+				return nil, nil, rpc.Errorf(rpc.CodePermissionDenied, "task report path contains symlink")
+			}
+			isLast := i == len(segs)-1
+			if !isLast {
+				if !fi.IsDir() {
+					root.Close()
+					return nil, nil, rpc.Errorf(rpc.CodePermissionDenied, "task report path is invalid")
+				}
+				continue
+			}
+			if !fi.Mode().IsRegular() {
+				root.Close()
+				return nil, nil, rpc.Errorf(rpc.CodePermissionDenied, "task report must be a regular file")
+			}
+			if fi.Size() > mobileTaskReportMaxBytes {
+				root.Close()
+				return nil, nil, rpc.Errorf(rpc.CodeBadRequest, "task report exceeds size limit")
+			}
+		}
+		f, oerr := root.OpenFile(filepath.ToSlash(rel), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		root.Close()
+		if oerr != nil {
+			if errors.Is(oerr, fs.ErrNotExist) {
+				sawNotFound = true
+				continue
+			}
+			return nil, nil, rpc.Errorf(rpc.CodePermissionDenied, "task report access denied")
+		}
+		st, serr := f.Stat()
+		if serr != nil || !st.Mode().IsRegular() {
+			f.Close()
+			return nil, nil, rpc.Errorf(rpc.CodePermissionDenied, "task report must be a regular file")
+		}
+		return f, st, nil
 	}
-	return "", rpc.Errorf(rpc.CodePermissionDenied, "task report is outside allowed workspace")
+	if sawNotFound {
+		return nil, nil, rpc.Errorf(rpc.CodeNotFound, "task report not found")
+	}
+	return nil, nil, rpc.Errorf(rpc.CodePermissionDenied, "task report is outside allowed workspace")
 }

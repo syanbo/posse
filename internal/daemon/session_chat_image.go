@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ import (
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
+	"posse/internal/agent"
 	"posse/internal/files"
 	"posse/internal/history"
 	"posse/internal/media"
@@ -177,11 +179,69 @@ type chatImageRefPayload struct {
 	LH  string `json:"lh,omitempty"`
 }
 
+// chatQueueHandlePayload 使用独立 HMAC 域前缀签发手机端排队附件句柄，
+// 与会话历史图片句柄（posse.chat-image.v1）密码学隔离，杜绝历史消息冒充排队句柄。
+type chatQueueHandlePayload struct {
+	V int    `json:"v"`
+	K string `json:"k"` // 固定为 "queue"
+	T string `json:"t"` // 绑定的活跃终端 ID
+	S string `json:"s"` // 绑定的会话 ID（允许为空，验权时严格相等比对）
+	P string `json:"p"` // 宿主机附件绝对路径
+}
+
 func chatImageHMAC(key [32]byte, payload []byte) []byte {
 	mac := hmac.New(sha256.New, key[:])
 	mac.Write([]byte("posse.chat-image.v1\x00"))
 	mac.Write(payload)
 	return mac.Sum(nil)
+}
+
+func chatQueueHandleHMAC(key [32]byte, payload []byte) []byte {
+	mac := hmac.New(sha256.New, key[:])
+	mac.Write([]byte("posse.chat-queue-att.v1\x00"))
+	mac.Write(payload)
+	return mac.Sum(nil)
+}
+
+func (d *Daemon) signChatQueueHandle(terminalID, sessionID, path string) string {
+	raw, err := json.Marshal(chatQueueHandlePayload{
+		V: 1,
+		K: "queue",
+		T: strings.TrimSpace(terminalID),
+		S: strings.TrimSpace(sessionID),
+		P: path,
+	})
+	if err != nil {
+		return ""
+	}
+	sig := chatQueueHandleHMAC(d.chatImages.key(d.cfg.Home), raw)
+	return base64.RawURLEncoding.EncodeToString(raw) + "." + hex.EncodeToString(sig)
+}
+
+func (d *Daemon) verifyChatQueueHandle(handle string) (chatQueueHandlePayload, error) {
+	if len(handle) == 0 || len(handle) > chatImageMaxRefLen {
+		return chatQueueHandlePayload{}, rpc.Errorf(rpc.CodeBadRequest, "invalid chat queue handle")
+	}
+	bodyB64, sigHex, ok := strings.Cut(handle, ".")
+	if !ok || bodyB64 == "" || len(sigHex) != sha256.Size*2 {
+		return chatQueueHandlePayload{}, rpc.Errorf(rpc.CodeBadRequest, "invalid chat queue handle")
+	}
+	sig, err := hex.DecodeString(sigHex)
+	if err != nil {
+		return chatQueueHandlePayload{}, rpc.Errorf(rpc.CodeBadRequest, "invalid chat queue handle")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(bodyB64)
+	if err != nil {
+		return chatQueueHandlePayload{}, rpc.Errorf(rpc.CodeBadRequest, "invalid chat queue handle")
+	}
+	if !hmac.Equal(sig, chatQueueHandleHMAC(d.chatImages.key(d.cfg.Home), raw)) {
+		return chatQueueHandlePayload{}, rpc.Errorf(rpc.CodeConflict, "chat queue handle expired; reload session")
+	}
+	var p chatQueueHandlePayload
+	if err := json.Unmarshal(raw, &p); err != nil || p.V != 1 || p.K != "queue" || p.T == "" || p.P == "" {
+		return chatQueueHandlePayload{}, rpc.Errorf(rpc.CodeBadRequest, "invalid chat queue handle")
+	}
+	return p, nil
 }
 
 func (d *Daemon) signChatImageRef(p chatImageRefPayload) string {
@@ -235,11 +295,17 @@ func (d *Daemon) resolveChatEmbedSourcePath(agent, sessionID, transcriptPath str
 }
 
 // signChatMessages 为会话消息中的 image-ref 签发确定性 HMAC 句柄，保持前端列表行键稳定。
-func (d *Daemon) signChatMessages(agent, sessionID, transcriptPath string, msgs []history.ChatMessage) {
+// 强制归一化 agent 并校验在受支持 Agent 白名单且 sessionID 非空，阻断命名空间伪造与大小写别名失配。
+func (d *Daemon) signChatMessages(agentName, sessionID, transcriptPath string, msgs []history.ChatMessage) {
 	if d == nil || len(msgs) == 0 {
 		return
 	}
-	sessKey := agent + ":" + sessionID
+	ag := agent.NormalizeName(agentName)
+	sid := strings.TrimSpace(sessionID)
+	if ag == "" || sid == "" || !slices.Contains(history.Agents, ag) {
+		return
+	}
+	sessKey := ag + ":" + sid
 	embedSrc, resolved := "", false
 	for mi := range msgs {
 		for bi := range msgs[mi].Blocks {
@@ -249,7 +315,7 @@ func (d *Daemon) signChatMessages(agent, sessionID, transcriptPath string, msgs 
 			}
 			if b.Embedded != nil {
 				if !resolved {
-					embedSrc, resolved = d.resolveChatEmbedSourcePath(agent, sessionID, transcriptPath), true
+					embedSrc, resolved = d.resolveChatEmbedSourcePath(ag, sid, transcriptPath), true
 				}
 				if filepath.IsAbs(embedSrc) {
 					b.ImageRef = d.signChatImageRef(chatImageRefPayload{

@@ -404,7 +404,17 @@ type mobileTerminal struct {
 	s *session
 }
 
+func (m mobileTerminal) pauseQueueBeforeInterrupt(data []byte) {
+	if isTerminalQueryReply(data) || m.s == nil {
+		return
+	}
+	if intr, _ := classifyTerminalUserInput(data); intr && !m.s.chatQueue.isInFlight() {
+		m.s.chatQueue.pauseIfNonEmpty("stopped", "")
+	}
+}
+
 func (m mobileTerminal) Send(data []byte) error {
+	m.pauseQueueBeforeInterrupt(data)
 	before := m.Terminal.LastInput()
 	err := m.Terminal.Send(data)
 	if err == nil && !m.Terminal.LastInput().Equal(before) && !isTerminalQueryReply(data) {
@@ -415,6 +425,7 @@ func (m mobileTerminal) Send(data []byte) error {
 }
 
 func (m mobileTerminal) SendContext(ctx context.Context, data []byte) error {
+	m.pauseQueueBeforeInterrupt(data)
 	before := m.Terminal.LastInput()
 	err := m.Terminal.SendContext(ctx, data)
 	if err == nil && !m.Terminal.LastInput().Equal(before) && !isTerminalQueryReply(data) {

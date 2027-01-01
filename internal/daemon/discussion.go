@@ -242,7 +242,7 @@ func (d *Daemon) dispatchMember(m store.Member) *pendingAutoTitle {
 			}
 			// 仅当队列项仍在库中处于 queued 态时记为 send_failed 并暂停队列，保留草稿不丢数据。
 			if cur, gerr := d.store.DiscQueuedMessage(headDraft.ID); gerr == nil && cur.State == store.DiscQueueStateQueued {
-				_ = d.store.SetDiscQueuePaused(headDisc.Key, true, store.DiscQueuePauseSendFailed, perr.Error())
+				_ = d.store.SetDiscQueuePaused(headDisc.Key, true, store.DiscQueuePauseSendFailed, rpcErrorMessage(perr))
 				d.taskNotify()
 			}
 			return nil
