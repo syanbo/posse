@@ -1831,6 +1831,7 @@ func scheduleWorkerPromptWithBot(sc store.Schedule, run store.ScheduleRun, t sto
 	}
 	if mapSchedulePermission(sc.Permission) == agent.PermissionReadOnly {
 		fmt.Fprintf(&b, "\nIf you need to write a detailed report file in read-only mode, write it under $POSSE_NOTES/schedules/%s/%s.md.\n", sc.ID, run.ID)
+		b.WriteString("For read-only shell or git inspection, run commands via: posse sandbox exec -- <command>\n")
 	}
 	b.WriteString("\nWhen finished, report back by running:\n")
 	fmt.Fprintf(&b, "  posse task done %s --summary \"<concise summary>\" [--report <path-to-report-file>] [--failed] [--silent]\n", t.ID)
@@ -1860,6 +1861,7 @@ func scheduleReusePromptWithBot(sc store.Schedule, run store.ScheduleRun, t stor
 	}
 	if mapSchedulePermission(sc.Permission) == agent.PermissionReadOnly {
 		fmt.Fprintf(&b, "\nIf you need to write a detailed report file in read-only mode, write it under $POSSE_NOTES/schedules/%s/%s.md (do not use $POSSE_TASK_ID from earlier rounds).\n", sc.ID, run.ID)
+		b.WriteString("For read-only shell or git inspection, run commands via: posse sandbox exec -- <command>\n")
 	}
 	b.WriteString("\nWhen finished, report back for THIS run using the new Task ID explicitly (do not rely on $POSSE_TASK_ID):\n")
 	fmt.Fprintf(&b, "  posse task done %s --summary \"<concise summary>\" [--report <path-to-report-file>] [--failed] [--silent]\n", t.ID)

@@ -1511,3 +1511,88 @@ func TestIsSafeReadOnlyLarkCLIBoundChatAndNoProxyWarn(t *testing.T) {
 		t.Error("expected --as user im blocked for task: binding")
 	}
 }
+
+func TestReadOnlyScheduleMemoryReadAndScheduleQueryCommands(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := filepath.Join(home, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	memDir := filepath.Join(home, ".posse", "schedules", "sc_abc123")
+	if err := os.MkdirAll(memDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	memFile := filepath.Join(memDir, "memory.md")
+	if err := os.WriteFile(memFile, []byte("# notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	otherMem := filepath.Join(home, ".posse", "schedules", "sc_other", "memory.md")
+	posseDB := filepath.Join(home, ".posse", "posse.db")
+
+	roots := ScratchRoots{
+		TmpDir:             "/tmp",
+		NotesDir:           filepath.Join(ws, ".posse"),
+		ScheduleID:         "sc_abc123",
+		ScheduleMemoryFile: memFile,
+	}
+
+	// 允许读取自身受控 schedules/<id>/memory.md
+	if IsSensitiveReadPathInDir(memFile, ws, roots) {
+		t.Fatalf("expected own schedule memory file readable: %s", memFile)
+	}
+	// 不得放行其他定时任务记忆或 ~/.posse 下其他文件
+	for _, blocked := range []string{otherMem, posseDB, memDir} {
+		if !IsSensitiveReadPathInDir(blocked, ws, roots) {
+			t.Fatalf("expected non-self posse path blocked: %s", blocked)
+		}
+	}
+	// 伪造 POSSE_SCHEDULE_MEMORY 指向敏感文件必须拒绝
+	forged := roots
+	forged.ScheduleMemoryFile = posseDB
+	if !IsSensitiveReadPathInDir(posseDB, ws, forged) {
+		t.Fatal("forged ScheduleMemoryFile pointing to posse.db must be blocked")
+	}
+	// 软链逃逸到敏感文件必须拒绝
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshKey := filepath.Join(sshDir, "id_rsa")
+	if err := os.WriteFile(sshKey, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symDir := filepath.Join(home, ".posse", "schedules", "sc_sym")
+	if err := os.MkdirAll(symDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symMem := filepath.Join(symDir, "memory.md")
+	if err := os.Symlink(sshKey, symMem); err != nil {
+		t.Fatal(err)
+	}
+	symRoots := ScratchRoots{TmpDir: "/tmp", ScheduleID: "sc_sym", ScheduleMemoryFile: symMem}
+	if !IsSensitiveReadPathInDir(symMem, ws, symRoots) {
+		t.Fatal("symlinked schedule memory escaping to ~/.ssh/id_rsa must be blocked")
+	}
+
+	// 只读 posse schedule 查询命令放行，写操作仍拒绝
+	for _, okCmd := range []string{
+		"posse schedule list",
+		"posse schedule show sc_abc123",
+		"posse schedule runs sc_abc123 --json",
+	} {
+		if !IsSafeReadOnlyCommandLineWithBaseDir(okCmd, ws, roots) {
+			t.Errorf("expected read-only schedule command allowed: %s", okCmd)
+		}
+	}
+	for _, badCmd := range []string{
+		"posse schedule update sc_abc123 --permission skip",
+		"posse schedule run sc_abc123",
+		"posse schedule rm sc_abc123",
+		"posse schedule show sc_abc123 --host remote1",
+	} {
+		if IsSafeReadOnlyCommandLineWithBaseDir(badCmd, ws, roots) {
+			t.Errorf("expected mutating or remote schedule command blocked: %s", badCmd)
+		}
+	}
+}

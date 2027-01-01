@@ -13,27 +13,29 @@ import (
 
 // ScratchRoots 定义自动放行允许写入的临时目录、讨论目录根及机器人级只读策略（测试与 daemon 可直接注入）。
 type ScratchRoots struct {
-	TmpDir            string   // 默认 "/tmp"
-	NotesDir          string   // 默认 os.Getenv("POSSE_NOTES")
-	DiscussionsDir    string   // 可选直接覆盖；为空时取 filepath.Join(NotesDir, "discussions")
-	TaskID            string   // 可选任务 ID（默认 os.Getenv("POSSE_TASK_ID")），用于放行 $POSSE_NOTES/tasks/<TaskID>/ 报告写入
-	ScheduleID        string   // 可选定时任务 ID（默认 os.Getenv("POSSE_SCHEDULE_ID")），用于放行 $POSSE_NOTES/schedules/<ScheduleID>/ 报告写入（含复用会话）
-	ReadOnlyHosts     []string // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
-	TrustedScripts    []string // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
-	AllowedMCPServers []string // 允许在 ask/readonly 下免审批放行的 MCP server 名称白名单（默认空 = 全部拦）
-	BoundLarkChatID   string   // 当前终端绑定的飞书群/单聊 chat_id（由常驻进程权威解析，仅放行读取本群消息）
+	TmpDir             string   // 默认 "/tmp"
+	NotesDir           string   // 默认 os.Getenv("POSSE_NOTES")
+	DiscussionsDir     string   // 可选直接覆盖；为空时取 filepath.Join(NotesDir, "discussions")
+	TaskID             string   // 可选任务 ID（默认 os.Getenv("POSSE_TASK_ID")），用于放行 $POSSE_NOTES/tasks/<TaskID>/ 报告写入
+	ScheduleID         string   // 可选定时任务 ID（默认 os.Getenv("POSSE_SCHEDULE_ID")），用于放行 $POSSE_NOTES/schedules/<ScheduleID>/ 报告写入（含复用会话）
+	ScheduleMemoryFile string   // 可选定时任务跨运行记忆文件（默认 os.Getenv("POSSE_SCHEDULE_MEMORY")），仅放行读取自身 schedules/<ScheduleID>/memory.md
+	ReadOnlyHosts      []string // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
+	TrustedScripts     []string // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
+	AllowedMCPServers  []string // 允许在 ask/readonly 下免审批放行的 MCP server 名称白名单（默认空 = 全部拦）
+	BoundLarkChatID    string   // 当前终端绑定的飞书群/单聊 chat_id（由常驻进程权威解析，仅放行读取本群消息）
 }
 
 // DefaultScratchRoots 返回当前进程环境下的默认临时目录、讨论/任务笔记目录根及飞书 worker 注入的只读白名单策略。
 func DefaultScratchRoots() ScratchRoots {
 	return ScratchRoots{
-		TmpDir:            "/tmp",
-		NotesDir:          strings.TrimSpace(os.Getenv("POSSE_NOTES")),
-		TaskID:            strings.TrimSpace(os.Getenv("POSSE_TASK_ID")),
-		ScheduleID:        strings.TrimSpace(os.Getenv("POSSE_SCHEDULE_ID")),
-		ReadOnlyHosts:     splitEnvList(os.Getenv("POSSE_LARK_READONLY_HOSTS"), ","),
-		TrustedScripts:    splitEnvList(os.Getenv("POSSE_LARK_TRUSTED_SCRIPTS"), ":"),
-		AllowedMCPServers: splitEnvList(os.Getenv("POSSE_LARK_ALLOWED_MCP_SERVERS"), ","),
+		TmpDir:             "/tmp",
+		NotesDir:           strings.TrimSpace(os.Getenv("POSSE_NOTES")),
+		TaskID:             strings.TrimSpace(os.Getenv("POSSE_TASK_ID")),
+		ScheduleID:         strings.TrimSpace(os.Getenv("POSSE_SCHEDULE_ID")),
+		ScheduleMemoryFile: strings.TrimSpace(os.Getenv("POSSE_SCHEDULE_MEMORY")),
+		ReadOnlyHosts:      splitEnvList(os.Getenv("POSSE_LARK_READONLY_HOSTS"), ","),
+		TrustedScripts:     splitEnvList(os.Getenv("POSSE_LARK_TRUSTED_SCRIPTS"), ":"),
+		AllowedMCPServers:  splitEnvList(os.Getenv("POSSE_LARK_ALLOWED_MCP_SERVERS"), ","),
 	}
 }
 
@@ -1524,6 +1526,7 @@ func isSafeReadOnlyPosse(args []string) bool {
 		"workspace list", "workspace show", "workspace current", "workspace diff",
 		"project list",
 		"agent guide",
+		"schedule list", "schedule show", "schedule runs",
 		"lark list", "lark profiles", "lark status",
 		"daemon status":
 		return true
@@ -3053,7 +3056,41 @@ func isAllowedScratchReadPath(raw string, roots ScratchRoots) bool {
 			return true
 		}
 	}
-	return false
+	return isAllowedScheduleMemoryReadPath(cleanP, home, roots)
+}
+
+// isAllowedScheduleMemoryReadPath 仅放行当前定时任务自身受控跨运行记忆文件（$POSSE_HOME/schedules/<ScheduleID>/memory.md）的只读访问，
+// 严格校验路径形态与软链真实目标，防止伪造 POSSE_SCHEDULE_MEMORY 或借软链越界读取敏感文件。
+func isAllowedScheduleMemoryReadPath(cleanP, home string, roots ScratchRoots) bool {
+	schedID := strings.TrimSpace(roots.ScheduleID)
+	memRaw := strings.TrimSpace(roots.ScheduleMemoryFile)
+	if !validScratchTaskID(schedID) || memRaw == "" {
+		return false
+	}
+	mem := expandHomePrefix(memRaw, home)
+	if !filepath.IsAbs(mem) {
+		return false
+	}
+	cleanMem := filepath.Clean(mem)
+	wantSuffix := string(filepath.Separator) + filepath.Join("schedules", schedID, "memory.md")
+	if !strings.HasSuffix(cleanMem, wantSuffix) {
+		return false
+	}
+	// 同时核对调用路径与软链解析后的真实路径，避免软链指向 ~/.ssh 等敏感目标。
+	resolvedMem := cleanMem
+	if r, ok := resolveExistingSymlinkPath(cleanMem); ok {
+		resolvedMem = r
+	}
+	if !strings.HasSuffix(resolvedMem, wantSuffix) {
+		return false
+	}
+	if cleanP != cleanMem && cleanP != resolvedMem {
+		return false
+	}
+	if r, ok := resolveExistingSymlinkPath(cleanP); ok && r != resolvedMem {
+		return false
+	}
+	return true
 }
 
 func expandHomePrefix(p, home string) string {
