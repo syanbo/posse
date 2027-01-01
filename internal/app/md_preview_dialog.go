@@ -282,7 +282,7 @@ func (a *app) mdPreviewDialog() {
 								a.closeMDPreview()
 							})
 						})
-						// 无内层套框，表格直铺到底
+						// 无内层套框，表格直铺到底；点击文件/代码路径/任务芯片跳转前先收起放大浮层，避免遮挡跳转目标。
 						ui.ScrollView().Style(
 							style.Width(style.Fill),
 							style.Shrink(1),
@@ -290,14 +290,56 @@ func (a *app) mdPreviewDialog() {
 							style.Overflow(style.Scroll),
 						).Selectable().Children(func() {
 							availW := w
+							var wrappedFileLink func(string) func()
+							if st.tableHooks.fileLink != nil {
+								orig := st.tableHooks.fileLink
+								wrappedFileLink = func(target string) func() {
+									open := orig(target)
+									if open == nil {
+										return nil
+									}
+									return func() {
+										a.closeMDPreview()
+										open()
+									}
+								}
+							}
+							var wrappedCodeFileLink func(string) (string, func())
+							if st.tableHooks.codeFileLink != nil {
+								orig := st.tableHooks.codeFileLink
+								wrappedCodeFileLink = func(raw string) (string, func()) {
+									path, open := orig(raw)
+									if open == nil {
+										return path, nil
+									}
+									return path, func() {
+										a.closeMDPreview()
+										open()
+									}
+								}
+							}
+							var wrappedTaskLink func(string) func()
+							if st.tableHooks.taskLink != nil {
+								orig := st.tableHooks.taskLink
+								wrappedTaskLink = func(taskID string) func() {
+									open := orig(taskID)
+									if open == nil {
+										return nil
+									}
+									return func() {
+										a.closeMDPreview()
+										open()
+									}
+								}
+							}
 							mdView{
 								size:         a.mdSize(),
 								thinRule:     true,
 								theme:        t,
 								msg:          &m,
-								fileLink:     st.tableHooks.fileLink,
-								codeFileLink: st.tableHooks.codeFileLink,
-								taskLink:     st.tableHooks.taskLink,
+								fileLink:     wrappedFileLink,
+								codeFileLink: wrappedCodeFileLink,
+								taskLink:     wrappedTaskLink,
 								pathIsDir:    st.tableHooks.pathIsDir,
 								webLink:      st.tableHooks.webLink,
 								availWidth:   func() float32 { return availW },

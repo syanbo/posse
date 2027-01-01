@@ -1404,8 +1404,26 @@ func discLarkSourceLabel(m locales.Messages, chatType string) string {
 	return m.DiscLarkSource()
 }
 
-// discTurnDividerRowLive 渲染无框极简 1px 回合分隔线（含 #N、时间、飞书来源、关键星标与紧凑状态微标）。
+// discTurnShouldShowDivider 判断该回合是否需要在消息上方渲染紧凑状态分隔条：
+// 普通已完成、进行中或无执行状态的正常轮次与活跃会话/方案 A 原型保持一致，省略顶部冗余「#N 时间 [已完成 · Xs]」条；
+// 仅在待处理（wait）、失败（fail）、关键星标（Starred）或手动展开的静默跳过（silent）轮次保留紧凑状态条。
+func discTurnShouldShowDivider(t discTurnSummary) bool {
+	if t.Starred {
+		return true
+	}
+	switch t.StatusKind {
+	case "wait", "fail", "silent":
+		return true
+	default:
+		return false
+	}
+}
+
+// discTurnDividerRowLive 渲染异常/关键/展开静默回合顶部的紧凑 1px 状态分隔条。
 func (a *app) discTurnDividerRowLive(d *discDetail, t discTurnSummary, turnIndexOf func(string) int) {
+	if !discTurnShouldShowDivider(t) {
+		return
+	}
 	th, p := curPalette()
 	m := L()
 	lineColor := p.line

@@ -67,11 +67,12 @@ func (a *app) loadProfile() {
 	if a.profile.loading || a.c == nil {
 		return
 	}
+	cli := a.c
 	a.profile.loading = true
 	go func() {
 		var r profileData
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := a.c.Call(ctx, "profile.get", nil, &r)
+		ctx, cancel := context.WithTimeout(a.windowContext(), 5*time.Second)
+		err := cli.Call(ctx, "profile.get", nil, &r)
 		cancel()
 		a.update(func() {
 			p := &a.profile
@@ -87,26 +88,49 @@ func (a *app) loadProfile() {
 	}()
 }
 
+// ensureProfileLoaded 在本机宿主尚未加载或超过刷新间隔时懒加载个人资料，绝不向远端主机发起 profile.get。
+func (a *app) ensureProfileLoaded() {
+	owner := a.windowOwner()
+	if owner == nil {
+		owner = a
+	}
+	if owner.c != nil && !owner.c.Remote && owner.profile.due(30*time.Second) {
+		owner.loadProfile()
+	}
+}
+
 // selfAvatar 是自己的头像摘要，没读过或读得久了先去读。
 func (a *app) selfAvatar() string {
-	if a.profile.due(30 * time.Second) {
-		a.loadProfile()
+	a.ensureProfileLoaded()
+	owner := a.windowOwner()
+	if owner == nil {
+		owner = a
 	}
-	return a.profile.info.Avatar
+	return owner.profile.info.Avatar
 }
 
 // selfID 是自己的安装指纹（用于默认头像确定性分配）。
 func (a *app) selfID(d *discDetail) string {
-	if a.profile.loaded && a.profile.info.ID != "" {
-		return a.profile.info.ID
+	a.ensureProfileLoaded()
+	owner := a.windowOwner()
+	if owner == nil {
+		owner = a
 	}
-	return a.disc.self
+	if owner.profile.loaded && owner.profile.info.ID != "" {
+		return owner.profile.info.ID
+	}
+	return owner.disc.self
 }
 
 // selfName 是自己的名字（没有 ID 时作为默认头像兜底种子）。
 func (a *app) selfName(d *discDetail) string {
-	if a.profile.loaded {
-		return a.profile.info.Name
+	a.ensureProfileLoaded()
+	owner := a.windowOwner()
+	if owner == nil {
+		owner = a
+	}
+	if owner.profile.loaded {
+		return owner.profile.info.Name
 	}
 	return ""
 }

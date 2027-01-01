@@ -1307,11 +1307,16 @@ func discTag(text string, bg, fg style.Color, extra ...style.Attr) ui.Element {
 
 func discQuoteAuthor(m locales.Messages, d *discDetail, q *discMessage) string {
 	switch {
-	case q.Kind == "reply" || q.Kind == "question":
+	case q.Kind == "reply" || q.Kind == "question" || q.Kind == "delegate":
 		return q.AuthorName
 	case q.AuthorName != "" && q.AuthorID != "":
 		return q.AuthorName
 	default:
+		if q.Card != nil {
+			if src := cmp.Or(strings.TrimSpace(q.AuthorName), strings.TrimSpace(q.Card.Source)); src != "" {
+				return src
+			}
+		}
 		if sender := parseFeishuDisplayBody(q.Body).Sender; sender != "" {
 			return sender
 		}
@@ -2451,29 +2456,70 @@ func countAfter(msgs []discMessage, seq int64) int {
 	return n
 }
 
+// discMatchesConfirmedOwnerLarkName 判断空 AuthorName 的旧飞书消息 sender 是否与同讨论内已确认的主人飞书实名一致。
+func discMatchesConfirmedOwnerLarkName(d *discDetail, selfID, sender string) bool {
+	if d == nil || sender == "" {
+		return false
+	}
+	for i := range d.msgs {
+		m := d.msgs[i]
+		if m.Kind != "user" || m.Card != nil {
+			continue
+		}
+		name := strings.TrimSpace(m.AuthorName)
+		if name == "" || !strings.EqualFold(name, sender) {
+			continue
+		}
+		if isDiscLarkPeerMessage(m) || (m.AuthorID != "" && selfID != "" && m.AuthorID != selfID) {
+			continue
+		}
+		pf := parseFeishuDisplayBody(m.Body)
+		if pf.FromFeishu && !pf.HasPersona {
+			return true
+		}
+	}
+	return false
+}
+
 // isDiscPeerHumanMessage 判断一条人类消息是否来自外部同事（区别于本机房主自己）。
 func (a *app) isDiscPeerHumanMessage(d *discDetail, msg discMessage) bool {
 	parsedMeta := parseFeishuDisplayBody(msg.Body)
-	resolvedName := strings.TrimSpace(msg.AuthorName)
-	if resolvedName == "" {
-		resolvedName = parsedMeta.Sender
-	}
+	authorName := strings.TrimSpace(msg.AuthorName)
+	resolvedName := cmp.Or(authorName, parsedMeta.Sender)
 	selfID := cmp.Or(a.selfID(d), d.info.Host)
 	otherID := isDiscLarkPeerMessage(msg) || (msg.AuthorID != "" && selfID != "" && msg.AuthorID != selfID)
+	if otherID {
+		return resolvedName != "" || isDiscLarkPeerMessage(msg)
+	}
+	if !parsedMeta.FromFeishu || parsedMeta.IsGateRetry || parsedMeta.IsOwnerPersona {
+		return false
+	}
+	// 带同事 Persona 头的个人分身入站 100% 来自外部同事。
+	if parsedMeta.HasPersona {
+		return true
+	}
+	// 现行飞书链路中非主人入站恒写 AuthorID="lark:..."（otherID==true），主人入站恒写 AuthorID=selfID 且带飞书实名 AuthorName；
+	// 绝不能拿本机 profile.Name（默认 macOS 主机名）直接与飞书实名判等，避免把主人单聊/群聊发言误判为外部同事。
+	if authorName != "" {
+		return false
+	}
+	// 仅对早期未落库 AuthorName 列的旧飞书消息兜底识别：优先比对本机用户名与同讨论已确认的主人飞书实名。
+	if parsedMeta.Sender == "" {
+		return false
+	}
 	selfName := strings.TrimSpace(a.selfName(d))
-	// 历史飞书消息入库时未写 ExternalAuthorID（AuthorID==self）：
-	// 带同事 Persona 头的个人分身入站 100% 来自外部同事；主人显式 @自己 唤醒分身时保持主人样式；
-	// 无 AuthorName 但飞书元信息头带了 sender 姓名且非本机主人时也视为外部同事。
-	legacyPeer := !otherID && parsedMeta.FromFeishu && !parsedMeta.IsGateRetry && !parsedMeta.IsOwnerPersona &&
-		(parsedMeta.HasPersona ||
-			(parsedMeta.Sender != "" && selfName != "" && !strings.EqualFold(parsedMeta.Sender, selfName)) ||
-			(parsedMeta.Sender != "" && strings.TrimSpace(msg.AuthorName) == "" && selfName == ""))
-	return (otherID && (resolvedName != "" || isDiscLarkPeerMessage(msg))) || legacyPeer
+	if selfName != "" && strings.EqualFold(parsedMeta.Sender, selfName) {
+		return false
+	}
+	if discMatchesConfirmedOwnerLarkName(d, selfID, parsedMeta.Sender) {
+		return false
+	}
+	return true
 }
 
 // discIsDirect1on1 报告当前会话是否为模式一「1:1 机器人直聊」：
 // 单成员非飞书群会话（!d.info.Lark 或无外部同事的纯房主 1:1 飞书单聊）与最新活跃会话 100% 同构；
-// 飞书群聊、含外部同事的飞书单聊与多成员讨论走模式二（方案 A 群容器语言）。
+// 飞书群聊、个人飞书分身、绑定机器人的外部同事单聊与多成员讨论走模式二（方案 A 群容器语言）。
 func (a *app) discIsDirect1on1(d *discDetail) bool {
 	if d == nil {
 		return false
@@ -2481,12 +2527,42 @@ func (a *app) discIsDirect1on1(d *discDetail) bool {
 	if len(activeMembers(d)) > 1 {
 		return false
 	}
-	if d.info.Lark && d.info.LarkChatType != "" && d.info.LarkChatType != "p2p" {
-		return false
+	if d.info.Lark {
+		if d.info.LarkChatType != "" && d.info.LarkChatType != "p2p" {
+			return false
+		}
+		owner := a.windowOwner()
+		if owner == nil {
+			owner = a
+		}
+		owner.ensureLarkLoaded()
+		if d.info.LarkBotID != "" {
+			for i := range owner.lark.bots {
+				lb := &owner.lark.bots[i]
+				if lb.ID != d.info.LarkBotID {
+					continue
+				}
+				// 个人飞书分身始终面向外部联系人，即使空态或 p2p 也走方案 A；
+				// 绑定了全局机器人的应用机器人仅在主人单聊写 d.info.BotID，外部白名单单聊 d.info.BotID 为空，同样走方案 A。
+				if lb.IsUserMode() {
+					return false
+				}
+				if lb.TargetBotID != "" && d.info.LarkChatType == "p2p" && d.info.BotID == "" {
+					return false
+				}
+				break
+			}
+		}
 	}
 	for i := range d.msgs {
 		msg := d.msgs[i]
-		if msg.Kind != "user" || msg.Card != nil {
+		if msg.Kind != "user" {
+			continue
+		}
+		if msg.Card != nil {
+			if d.info.LarkChatType == "p2p" && isDiscLarkPeerMessage(msg) {
+				return false
+			}
 			continue
 		}
 		if _, isSub := isManagedSubtaskMessage(msg); isSub {
@@ -2508,7 +2584,7 @@ func (a *app) discMessageRowItemLive(d *discDetail, it discListItem, feed *discF
 	if feed != nil {
 		turnIndexOf = feed.turnIndexOf
 	}
-	if it.turnHeader != nil {
+	if it.turnHeader != nil && discTurnShouldShowDivider(*it.turnHeader) {
 		ui.Column().Key("turnrow-"+it.msg.ID).Style(style.Width(style.Fill), style.Gap(6), style.MinWidth(0)).Children(func() {
 			a.transcriptColumn(func() {
 				a.discTurnDividerRowLive(d, *it.turnHeader, turnIndexOf)
@@ -2798,9 +2874,6 @@ func (a *app) discMessageRowChunkLive(d *discDetail, msg discMessage, syntheticQ
 					a.discReplyTraceSection(d, msg)
 				}
 				a.discMessageBodyChunkLiveWithWidth(d, msg, false, syntheticQuote, supersededDrafts, turnIndexOf, splitFirstBlocks, availW)
-				if !splitFirst {
-					a.discReplyDeliverables(d, msg)
-				}
 			})
 
 			if msg.Kind == "question" {
@@ -3123,7 +3196,7 @@ func (a *app) discHumanMessage(rowEl ui.Element, d *discDetail, msg discMessage,
 			})
 			ui.Column().Key("peer-col-"+msg.ID).Style(
 				style.AlignSelf(style.Start),
-				style.MaxWidth(a.transcriptWidth()*0.86),
+				style.MaxWidth(style.Percent(86)),
 				style.Gap(6),
 				style.Padding(8, 12),
 				style.Radius(rCard),
@@ -3164,7 +3237,7 @@ func (a *app) discHumanMessage(rowEl ui.Element, d *discDetail, msg discMessage,
 		}
 		bubble := ui.Column().Key("own-col-"+msg.ID).Style(
 			style.AlignSelf(style.End),
-			style.MaxWidth(a.transcriptWidth()*0.82),
+			style.MaxWidth(style.Percent(82)),
 			style.Gap(6),
 			style.Padding(8, 12),
 			style.Radius(rCard),
@@ -3769,6 +3842,8 @@ func (a *app) discMessageBodyChunkLiveWithWidth(d *discDetail, msg discMessage, 
 		a.discMessageContextMenu(bodyEl, d, msg, archived)
 	}
 	if len(splitFirstBlocks) == 0 {
+		// 统一单块与分块末块的尾部元素顺序：正文 → 交付物条 → 报告/附件芯片。
+		a.discReplyDeliverables(d, msg)
 		a.discMessageTailChips(d, msg)
 	}
 }
@@ -3935,14 +4010,14 @@ func firstNonEmptyLine(s string) string {
 	return ""
 }
 
-// discQuoteSummary 提取被引用消息的干净首行摘要：第三方飞书卡片优先取结构化标题，其余走首行文本清洗。
+// discQuoteSummary 提取被引用消息的干净首行摘要：第三方飞书卡片依次取标题、副标题与正文首行，其余走首行文本清洗。
 func discQuoteSummary(q *discMessage) string {
 	if q == nil {
 		return ""
 	}
 	if q.Card != nil {
-		if title := strings.TrimSpace(q.Card.Title); title != "" {
-			return title
+		if summary := cmp.Or(strings.TrimSpace(q.Card.Title), strings.TrimSpace(q.Card.Subtitle), firstLineText(q.Card.Body)); summary != "" {
+			return summary
 		}
 	}
 	return firstLineText(q.Body)

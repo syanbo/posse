@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
+	"posse/internal/lark"
 	"posse/internal/rpc"
 	"posse/internal/skills"
 	"posse/internal/store"
@@ -110,11 +111,15 @@ func TestDiscPhase4Direct1on1VsFeishuGroupSchemeA(t *testing.T) {
 		if !tt.HasText(L().ChatWorkedFor("42s")) {
 			t.Fatalf("expected worked divider %q outside 1:1 reply; texts=%v", L().ChatWorkedFor("42s"), tt.Texts())
 		}
+		// 普通已完成与普通进行中轮次顶部不再渲染冗余「#N 时间 [已完成 · Xs]」分隔条
+		if tt.HasText("#1") || tt.HasText("#2") || tt.HasText("已完成 · 42s") {
+			t.Fatalf("normal completed/running turns should omit redundant #N turn divider; texts=%v", tt.Texts())
+		}
 		// 纯运行态无步骤/trace：显示共享原语 chatInlineWorkingStrip
 		if !tt.HasText(L().ChatStatusProcessing()) {
 			t.Fatalf("expected chatInlineWorkingStrip while running without steps; texts=%v", tt.Texts())
 		}
-		// 挂起权限审批卡时 chatInlineWorkingStrip 自动隐藏
+		// 挂起权限审批卡时 chatInlineWorkingStrip 自动隐藏，同时 wait 状态保留紧凑顶部状态条
 		a.disc.d.perms = []discPerm{{
 			ID: "p1", ExecID: "x2", Member: "mb_keke", Agent: "claude", Tool: "Bash", Summary: "go build ./...", CreatedAt: now,
 		}}
@@ -122,6 +127,9 @@ func TestDiscPhase4Direct1on1VsFeishuGroupSchemeA(t *testing.T) {
 		settle(tt)
 		if tt.HasText(L().ChatStatusProcessing()) {
 			t.Fatalf("chatInlineWorkingStrip must hide when permission card is pending; texts=%v", tt.Texts())
+		}
+		if !tt.HasText("#2") || !tt.HasText(L().DiscPermRequired()) {
+			t.Fatalf("expected compact turn status strip preserved for wait/permission turn; texts=%v", tt.Texts())
 		}
 		// 首个步骤出现后平稳交棒给 execCard
 		a.disc.d.progress = map[string]discProgress{"x2": {Tool: "Bash"}}
@@ -684,14 +692,14 @@ func TestDiscPhase4FiveMDPreviewHooksAndBotTimelineRail(t *testing.T) {
 			t.Fatalf("expected timeline hover preview card to display reply preview line; texts=%v", tt.Texts())
 		}
 
-		// 点击第 1 轮刻度：平滑滚动至顶部第 1 轮并点亮 flash 高亮
+		// 点击第 1 轮刻度：平滑滚动至顶部第 1 轮并使用房间局部高亮，不污染全局 a.disc.flash
 		if err := tt.Click(turn1Label); err != nil {
 			t.Fatalf("click timeline rail turn 1: %v", err)
 		}
 		tt.Advance(250 * time.Millisecond)
 		settle(tt)
-		if a.disc.flash != "u_1" {
-			t.Fatalf("expected flash=u_1 after jumping via timeline rail, got %q", a.disc.flash)
+		if a.disc.flash != "" {
+			t.Fatalf("timeline rail jump must use room-local flash without polluting global a.disc.flash, got %q", a.disc.flash)
 		}
 		if a.disc.d.follow {
 			t.Fatal("expected follow=false after jumping up via timeline rail")
@@ -947,4 +955,541 @@ func TestDiscPhase4VisualSnapshots(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDiscPhase4ReviewP1IdentityAndDirect1on1 回归覆盖 P1-1 与 P1-2：
+//  1. 本机 profile.Name 为 macOS 主机名且与飞书实名不同时，纯主人飞书 p2p 单聊与群聊主人发言绝不误判为同事；
+//  2. 空 AuthorName 的历史飞书消息可凭本机用户名或同讨论已确认主人飞书实名区分主人与同事；
+//  3. selfID/selfName 在本机触发 profile.get 懒加载，远端视图零泄漏；
+//  4. 个人飞书分身、应用机器人外部同事 p2p（空态或翻页窗口）与外部同事在 p2p 转发飞书卡片均稳定走方案 A。
+func TestDiscPhase4ReviewP1IdentityAndDirect1on1(t *testing.T) {
+	now := time.Now()
+
+	t.Run("p1_1_owner_lark_name_vs_hostname_and_lazy_profile_load", func(t *testing.T) {
+		var localProfileCalled atomic.Bool
+		v, localApp, remoteApp, _, remoteDaemon := localDiscussionFixture(t, map[string]rpc.Handler{
+			"profile.get": func(_ context.Context, _ json.RawMessage) (any, error) {
+				localProfileCalled.Store(true)
+				return profileData{ID: "host_self", Name: "DengBos-MacBook-Pro"}, nil
+			},
+		})
+		setupPhase4BotRoles(localApp)
+		localApp.lark.loaded = true
+		localApp.lark.bots = []lark.BotConfig{{
+			ID: "lb_app", IdentityMode: lark.IdentityBot, TargetBotID: "bot_keke",
+		}}
+		room := "fp/p4_owner_p2p"
+		d := &discDetail{
+			key: room,
+			info: discSummary{
+				Key: room, Title: "Keke 助手", Status: "active", BotID: "bot_keke", Host: "host_self",
+				Lark: true, LarkBotID: "lb_app", LarkChatType: "p2p",
+			},
+			members: []discMember{{ID: "mb_keke", Discussion: room, Name: "Keke 助手", Agent: "claude", BotID: "bot_keke"}},
+			msgs: []discMessage{
+				{
+					ID: "m_own_cur", Seq: 1, Kind: "user",
+					AuthorID: "host_self", AuthorName: "邓博",
+					Body:      "[Feishu chat_id=oc_p2p chat_type=p2p message_id=om_1 sender=邓博]\n\n帮我查下今天构建状态",
+					CreatedAt: now,
+				},
+				{
+					ID: "m_own_legacy", Seq: 2, Kind: "user",
+					AuthorID: "host_self", AuthorName: "",
+					Body:      "[Feishu chat_id=oc_p2p chat_type=p2p message_id=om_2 sender=邓博]\n\n历史空名主人消息",
+					CreatedAt: now.Add(time.Second),
+				},
+			},
+			execs: map[string]discExec{},
+			md:    map[string][]mdBlock{},
+		}
+
+		// 远端视图读取 selfName 必须代理到本机 owner，严禁向 remoteDaemon 泄漏 profile.get
+		v.activate("remote")
+		_ = remoteApp.selfName(d)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			localApp.runPending()
+			remoteApp.runPending()
+			if localProfileCalled.Load() && localApp.profile.loaded {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !localProfileCalled.Load() || !localApp.profile.loaded || localApp.profile.info.Name != "DengBos-MacBook-Pro" {
+			t.Fatalf("expected lazy local profile load with hostname, called=%v loaded=%v name=%q",
+				localProfileCalled.Load(), localApp.profile.loaded, localApp.profile.info.Name)
+		}
+		remoteDaemon.mu.Lock()
+		for _, call := range remoteDaemon.calls {
+			method := call.method
+			if call.method == "desktop.call" {
+				method, _ = call.params["method"].(string)
+			}
+			if method == "profile.get" {
+				remoteDaemon.mu.Unlock()
+				t.Fatalf("profile.get leaked to remote daemon: %+v", call)
+			}
+		}
+		remoteDaemon.mu.Unlock()
+
+		// 本机 profile.Name="DengBos-MacBook-Pro" != 飞书实名 "邓博"：
+		// 现行主人消息与同讨论内匹配的旧空名主人消息均不得误判为外部同事，且纯主人 p2p 维持模式一 1:1 直聊。
+		if localApp.isDiscPeerHumanMessage(d, d.msgs[0]) {
+			t.Fatal("owner Feishu message with AuthorName must not be treated as colleague when profile.Name is hostname")
+		}
+		if localApp.isDiscPeerHumanMessage(d, d.msgs[1]) {
+			t.Fatal("legacy empty-AuthorName owner message matching confirmed owner Feishu name must not be treated as colleague")
+		}
+		if !localApp.discIsDirect1on1(d) {
+			t.Fatal("pure owner Feishu p2p DM must remain Mode 1 direct 1:1")
+		}
+
+		// 旧空名消息中非主人姓名（如李四）仍识别为外部同事
+		legacyColleague := discMessage{
+			ID: "m_peer_legacy", Seq: 3, Kind: "user",
+			AuthorID: "host_self", AuthorName: "",
+			Body:      "[Feishu chat_id=oc_p2p chat_type=p2p message_id=om_3 sender=李四]\n\n同事历史消息",
+			CreatedAt: now.Add(2 * time.Second),
+		}
+		if !localApp.isDiscPeerHumanMessage(d, legacyColleague) {
+			t.Fatal("legacy empty-AuthorName message from another sender should still be detected as colleague")
+		}
+	})
+
+	t.Run("p1_2_personal_clone_external_dm_and_p2p_card_mode2", func(t *testing.T) {
+		a := previewApp(t)
+		setupPhase4BotRoles(a)
+		a.lark.loaded = true
+		a.lark.bots = []lark.BotConfig{
+			{ID: "lb_user", IdentityMode: lark.IdentityUser, TargetBotID: "bot_keke"},
+			{ID: "lb_app", IdentityMode: lark.IdentityBot, TargetBotID: "bot_keke"},
+			{ID: "lb_bare", IdentityMode: lark.IdentityBot, TargetBotID: ""},
+		}
+
+		// 1. 个人飞书分身（IsUserMode）：即使空态 p2p 也必须走方案 A
+		dUserClone := &discDetail{
+			key: "fp/user_clone_p2p",
+			info: discSummary{
+				Key: "fp/user_clone_p2p", Status: "active", Host: "host_self",
+				Lark: true, LarkBotID: "lb_user", LarkChatType: "p2p",
+			},
+			members: []discMember{{ID: "mb1", Name: "Keke 助手", Agent: "claude", BotID: "bot_keke"}},
+		}
+		if a.discIsDirect1on1(dUserClone) {
+			t.Fatal("personal Feishu clone (IsUserMode) p2p must use Scheme A, not direct 1:1")
+		}
+
+		// 2. 绑定了全局机器人的应用机器人，外部同事 p2p（d.info.BotID == ""）在空态/around 翻页窗口下也走方案 A
+		dExtDM := &discDetail{
+			key: "fp/ext_dm_empty",
+			info: discSummary{
+				Key: "fp/ext_dm_empty", Status: "active", BotID: "", Host: "host_self",
+				Lark: true, LarkBotID: "lb_app", LarkChatType: "p2p",
+			},
+			members: []discMember{{ID: "mb1", Name: "Keke 助手", Agent: "claude", BotID: "bot_keke"}},
+		}
+		if a.discIsDirect1on1(dExtDM) {
+			t.Fatal("external colleague p2p DM (bound bot with empty d.info.BotID) must use Scheme A even when empty")
+		}
+
+		// 3. 同一应用机器人的纯主人 p2p（d.info.BotID == lb.TargetBotID）：维持 1:1 直聊
+		dOwnerDM := &discDetail{
+			key: "fp/owner_dm_empty",
+			info: discSummary{
+				Key: "fp/owner_dm_empty", Status: "active", BotID: "bot_keke", Host: "host_self",
+				Lark: true, LarkBotID: "lb_app", LarkChatType: "p2p",
+			},
+			members: []discMember{{ID: "mb1", Name: "Keke 助手", Agent: "claude", BotID: "bot_keke"}},
+		}
+		if !a.discIsDirect1on1(dOwnerDM) {
+			t.Fatal("owner p2p DM with bound BotID should remain Mode 1 direct 1:1")
+		}
+
+		// 4. 裸应用机器人外部同事在 p2p 仅转发飞书卡片提问（msg.Card != nil && AuthorID == "lark:ou_peer"）：不可跳过卡片，必须走方案 A
+		dCardDM := &discDetail{
+			key: "fp/ext_dm_card",
+			info: discSummary{
+				Key: "fp/ext_dm_card", Status: "active", Host: "host_self",
+				Lark: true, LarkBotID: "lb_bare", LarkChatType: "p2p",
+			},
+			members: []discMember{{ID: "mb1", Name: "Keke 助手", Agent: "claude"}},
+			msgs: []discMessage{{
+				ID: "m_ext_card", Seq: 1, Kind: "user", AuthorID: "lark:ou_peer", AuthorName: "外部同事",
+				Card:      &store.ExternalCard{Title: "请帮忙看这个工单"},
+				CreatedAt: now,
+			}},
+		}
+		if a.discIsDirect1on1(dCardDM) {
+			t.Fatal("p2p DM containing external colleague Card 2.0 must use Scheme A, not direct 1:1")
+		}
+	})
+}
+
+// TestDiscPhase4ReviewP2HoverQuoteNarrowOverlayOrderAndRail 回归覆盖 P2-1 ~ P2-6 与 Nit-1 ~ Nit-2。
+func TestDiscPhase4ReviewP2HoverQuoteNarrowOverlayOrderAndRail(t *testing.T) {
+	now := time.Now()
+
+	// P2-1: 同帧批量卸载两条曾处于悬停态的行时，hoverMsgSig 必须归零不卡死在过期消息 ID 上，且零 WriteInOwnedScope
+	t.Run("p2_1_bindHover_same_frame_dual_unmount", func(t *testing.T) {
+		hoverSig := ui.NewSignal("")
+		fs := &discFeedState{
+			hoverMsgSig: hoverSig,
+			hoverMsgSel: ui.NewSelector(hoverSig),
+			hoverCounts: map[string]int{},
+		}
+		showRows := ui.NewSignal(true)
+		tt := newTester(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Show(showRows.Get, func() {
+					r1 := ui.Box().Key("h-m1").Style(style.Width(style.Fill), style.Height(40))
+					r1.Children(func() { bodyText("row-m1") })
+					fs.bindHover(r1, "m1")
+
+					r2 := ui.Box().Key("h-m2").Style(style.Width(style.Fill), style.Height(40))
+					r2.Children(func() { bodyText("row-m2") })
+					fs.bindHover(r2, "m2")
+				})
+			})
+		}, 320, 160)
+		settle(tt)
+
+		rect1, ok1 := tt.Find("row-m1")
+		rect2, ok2 := tt.Find("row-m2")
+		if !ok1 || !ok2 {
+			t.Fatalf("missing hover test rows: ok1=%v ok2=%v", ok1, ok2)
+		}
+		// 模拟指针先后触达两行且同帧卸载前 hoverCounts 同时含 m1/m2（如滚轮跨行回收场景）
+		tt.MoveTo(rect2.Center())
+		tt.Frame()
+		tt.MoveTo(rect1.Center())
+		tt.Frame()
+		fs.hoverCounts["m2"] = 1
+		if hoverSig.Peek() != "m1" {
+			t.Fatalf("expected hoverMsgSig=m1 before unmount, got %q", hoverSig.Peek())
+		}
+		ownedBefore := len(tt.OwnedWrites())
+		// 同一帧卸载两行：m1 清理先排入 c.Post，m2 紧随卸载清空 hoverCounts；帧尾 c.Post 实时重算必须归零
+		showRows.Set(false)
+		delete(fs.hoverCounts, "m2")
+		settle(tt)
+		if got := hoverSig.Peek(); got != "" {
+			t.Fatalf("hoverMsgSig stuck on stale ID %q after same-frame dual unmount", got)
+		}
+		if ow := tt.OwnedWrites()[ownedBefore:]; len(ow) != 0 {
+			t.Fatalf("bindHover unmount triggered WriteInOwnedScope: %v", ow)
+		}
+	})
+
+	// P2-2: 飞书卡片 2.0 输入卡引用摘要 + delegate/无 AuthorID 卡片作者识别
+	t.Run("p2_2_quote_summary_author_and_composer_strip", func(t *testing.T) {
+		m := appL()
+		d := &discDetail{key: "fp/q"}
+		if got := discQuoteSummary(&discMessage{Card: &store.ExternalCard{Title: "告警标题"}}); got != "告警标题" {
+			t.Fatalf("discQuoteSummary(title) = %q", got)
+		}
+		if got := discQuoteSummary(&discMessage{Card: &store.ExternalCard{Subtitle: "副标题摘要"}}); got != "副标题摘要" {
+			t.Fatalf("discQuoteSummary(subtitle) = %q", got)
+		}
+		if got := discQuoteSummary(&discMessage{Card: &store.ExternalCard{Body: "## 卡片正文首行\n第二行"}}); got != "卡片正文首行" {
+			t.Fatalf("discQuoteSummary(body) = %q", got)
+		}
+		if got := discQuoteAuthor(m, d, &discMessage{Kind: "delegate", AuthorName: "架构师助手"}); got != "架构师助手" {
+			t.Fatalf("discQuoteAuthor(delegate) = %q, want 架构师助手", got)
+		}
+		if got := discQuoteAuthor(m, d, &discMessage{Kind: "user", Card: &store.ExternalCard{Source: "监控机器人"}}); got != "监控机器人" {
+			t.Fatalf("discQuoteAuthor(card without AuthorID) = %q, want 监控机器人", got)
+		}
+
+		// 输入卡引用纯结构化飞书卡片 2.0（msg.Body == ""）时必须显示卡片标题而非空白
+		a := buildPhase4VisualScene(t, true, false)
+		a.disc.d.msgs[0].Body = ""
+		a.disc.quote = "m_card"
+		a.markDiscDirty()
+		tt := newPreviewTesterSize(a, true, 1280, 900)
+		settle(tt)
+		if !tt.HasText("P0 核心支付网关延迟飙升") {
+			t.Fatalf("composer quote strip missing Card 2.0 title; texts=%v", tt.Texts())
+		}
+		// 卡片无 Title 时回退 Subtitle
+		a.disc.d.msgs[0].Card.Title = ""
+		a.disc.uiRev++
+		a.markDiscDirty()
+		settle(tt)
+		if !tt.HasText("prod-east-paygw · 连续 3 分钟 P99 > 1200ms") {
+			t.Fatalf("composer quote strip did not fall back to Card 2.0 subtitle; texts=%v", tt.Texts())
+		}
+	})
+
+	// P2-3: 窄分屏隐藏波浪导轨且人类气泡保持 86%/82% 比例留白；中宽视口导轨不遮挡内容右缘
+	t.Run("p2_3_narrow_bubble_ratio_and_rail_no_overlap", func(t *testing.T) {
+		a := previewApp(t)
+		setupPhase4BotRoles(a)
+		room := "fp/p4_narrow"
+		a.disc.list = []discSummary{{
+			Key: room, Title: "报障排查群", Status: "active", BotID: "bot_ops", Host: "host_self",
+			Lark: true, LarkChatType: "group", LarkChatName: "报障排查群",
+		}}
+		longPeer := strings.Repeat("同事长文本用于校验窄分屏比例留白。", 6)
+		longOwn := strings.Repeat("房主长文本用于校验窄分屏比例留白。", 6)
+		a.disc.d = &discDetail{
+			key:     room,
+			info:    a.disc.list[0],
+			members: []discMember{{ID: "mb_ops", Discussion: room, Name: "值班排障官", Agent: "codex", BotID: "bot_ops"}},
+			msgs: []discMessage{
+				{ID: "u1", Seq: 1, Kind: "user", AuthorID: "lark:ou_lin", AuthorName: "林远", Body: "[Feishu chat_id=oc_1 chat_type=group sender=林远]\n\n" + longPeer, CreatedAt: now},
+				{ID: "u2", Seq: 2, Kind: "user", AuthorID: "host_self", AuthorName: "邓博", Body: longOwn, CreatedAt: now.Add(time.Second)},
+			},
+			execs:  map[string]discExec{},
+			md:     map[string][]mdBlock{},
+			follow: true,
+		}
+		a.disc.details = map[string]*discDetail{room: a.disc.d}
+		a.disc.sel = room
+		a.selected = discTabKey(room)
+		a.disc.panel = false
+		a.state.SidebarHidden = true
+
+		// 1. 窄栏（420px < discCardNarrowBreak）：隐藏波浪导轨，且同事/房主气泡均保留比例留白不双双撑满
+		tt := newPreviewTesterSize(a, true, 420, 760)
+		settle(tt)
+		turn1Label := L().ChatTimelineTurnLabel(1, longPeer)
+		if tt.HasText("第 1 轮：") {
+			t.Fatalf("wave timeline rail should hide on narrow pane (<460pt); texts=%v", tt.Texts())
+		}
+		peerRect, okP := tt.Find(longPeer)
+		ownRect, okO := tt.Find(longOwn)
+		if !okP || !okO {
+			t.Fatalf("missing narrow bubbles: peer=%v own=%v", okP, okO)
+		}
+		if ownRect.X <= peerRect.X+20 {
+			t.Fatalf("expected narrow owner bubble right-aligned with directional margin: peer=%+v own=%+v", peerRect, ownRect)
+		}
+
+		// 2. 中等宽度（680px，显示导轨但 < 760+76）：导轨出现，且消息右缘严格位于导轨热区左侧零重叠
+		tt.Resize(680, 760)
+		settle(tt)
+		_ = turn1Label
+		var railRect ui.Rect
+		foundRail := false
+		for _, tx := range tt.Texts() {
+			if strings.HasPrefix(tx, "第 1 轮：") {
+				if r, ok := tt.Find(tx); ok {
+					railRect = r
+					foundRail = true
+					break
+				}
+			}
+		}
+		if !foundRail {
+			t.Fatalf("expected timeline rail visible at 680px width; texts=%v", tt.Texts())
+		}
+		ownMed, okOM := tt.Find(longOwn)
+		if !okOM {
+			t.Fatal("owner bubble missing at 680px width")
+		}
+		if ownMed.X+ownMed.W > railRect.X+1 {
+			t.Fatalf("message content right edge (%.1f) overlaps timeline rail hit zone (X=%.1f)", ownMed.X+ownMed.W, railRect.X)
+		}
+	})
+
+	// P2-4: 宽表格放大浮层内点击本机文件芯片或 k_xxx 任务芯片后必须自动关闭浮层
+	t.Run("p2_4_table_preview_closes_on_link_click", func(t *testing.T) {
+		a := previewApp(t)
+		var openedFile, openedTask bool
+		tbl := parseMarkdown("| 文档 | 任务 |\n| --- | --- |\n| [notes.md](notes.md) | k_11223344 |\n")[0]
+		a.openMDTablePreviewWith(tbl, mdTablePreviewHooks{
+			fileLink: func(target string) func() {
+				if target == "notes.md" {
+					return func() { openedFile = true }
+				}
+				return nil
+			},
+			taskLink: func(id string) func() {
+				if id == "k_11223344" {
+					return func() { openedTask = true }
+				}
+				return nil
+			},
+		})
+		tt := newTester(func() {
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				a.mdPreviewDialog()
+			})
+		}, 960, 640)
+		settle(tt)
+		if !a.mdPreview.open {
+			t.Fatal("expected mdPreviewTable open")
+		}
+		if err := tt.Click("notes.md"); err != nil {
+			t.Fatalf("click file chip inside table preview: %v", err)
+		}
+		settle(tt)
+		if !openedFile || a.mdPreview.open {
+			t.Fatalf("file link inside table preview should invoke callback and close overlay: opened=%v stillOpen=%v", openedFile, a.mdPreview.open)
+		}
+
+		// 重开后点任务芯片同样关闭浮层并触发回调
+		a.openMDTablePreviewWith(tbl, mdTablePreviewHooks{
+			taskLink: func(id string) func() {
+				if id == "k_11223344" {
+					return func() { openedTask = true }
+				}
+				return nil
+			},
+		})
+		settle(tt)
+		if err := tt.Click("k_11223344"); err != nil {
+			t.Fatalf("click task chip inside table preview: %v", err)
+		}
+		settle(tt)
+		if !openedTask || a.mdPreview.open {
+			t.Fatalf("task link inside table preview should invoke callback and close overlay: opened=%v stillOpen=%v", openedTask, a.mdPreview.open)
+		}
+	})
+
+	// P2-5: 单行回复（chunkSingle）与虚拟分块末行（chunkLast）的交付物条与报告/附件芯片上下顺序完全一致
+	t.Run("p2_5_single_vs_chunk_tail_order_parity", func(t *testing.T) {
+		longBody := make8KLongMarkdownReport("ORDER")
+		checkOrder := func(disableChunk bool) {
+			t.Helper()
+			a := previewApp(t)
+			setupPhase4BotRoles(a)
+			room := "fp/p4_order"
+			a.disc.list = []discSummary{{Key: room, Title: "顺序校验", Status: "active", BotID: "bot_keke"}}
+			d := &discDetail{
+				key:            room,
+				info:           a.disc.list[0],
+				disableMDChunk: disableChunk,
+				members:        []discMember{{ID: "mb_keke", Discussion: room, Name: "Keke 助手", Agent: "claude", BotID: "bot_keke"}},
+				execs: map[string]discExec{
+					"x_ord": {
+						ID: "x_ord", Member: "mb_keke", Message: "u_ord", Reply: "r_ord", State: "done",
+						Deliverable: &store.ExecTraceDeliverable{
+							Files: []store.ExecTraceFile{{Path: "internal/app/disc_feed.go"}},
+						},
+						CreatedAt: now,
+					},
+				},
+				msgs: []discMessage{
+					{ID: "u_ord", Seq: 1, Kind: "user", Target: "mb_keke", Execution: "x_ord", Body: "输出顺序校验", CreatedAt: now},
+					{ID: "r_ord", Seq: 2, Kind: "reply", AuthorMember: "mb_keke", AuthorName: "Keke 助手", AuthorAgent: "claude", Execution: "x_ord", Body: longBody, Report: "/tmp/p4-order-report.md", CreatedAt: now},
+				},
+				md:     map[string][]mdBlock{},
+				follow: true,
+			}
+			a.disc.d = d
+			a.disc.details = map[string]*discDetail{room: d}
+			a.disc.sel = room
+			a.selected = discTabKey(room)
+			a.disc.panel = false
+			a.state.SidebarHidden = true
+
+			tt := newPreviewTesterSize(a, true, 1280, 900)
+			settle(tt)
+			delivRect, okD := tt.Find(L().DiscDeliverableFiles(1))
+			repRect, okR := tt.Find("/tmp/p4-order-report.md")
+			if !okD || !okR {
+				t.Fatalf("disableChunk=%v missing deliverable (%v) or report chip (%v); texts=%v", disableChunk, okD, okR, tt.Texts())
+			}
+			if delivRect.Y >= repRect.Y {
+				t.Fatalf("disableChunk=%v expected deliverable above report chip: deliv=%+v report=%+v", disableChunk, delivRect, repRect)
+			}
+		}
+		checkOrder(true)
+		checkOrder(false)
+	})
+
+	// P2-6: 交错卡片不抢占回合回复摘要 + 非焦点分屏导轨跳转使用局部高亮且跨轮询不丢失、不污染全局 b.flash
+	t.Run("p2_6_interleaved_card_turn_attribution_and_local_flash", func(t *testing.T) {
+		th := posseTheme(true)
+		pal := colors(th)
+		t1 := discTurnSummary{Index: 1, Key: "u1", PromptID: "u1", Title: "排查支付延迟"}
+		items := []discListItem{
+			{kind: "msg", turnIdx: 0, hasTurnHeader: true, turnHeader: &t1, msg: discMessage{ID: "u1", Kind: "user", Body: "排查支付延迟", CreatedAt: now}},
+			{kind: "msg", turnIdx: -1, msg: discMessage{ID: "c1", Kind: "user", Card: &store.ExternalCard{Title: "中途插入告警卡", Subtitle: "卡片自身副标题", HeaderColor: "red"}, CreatedAt: now.Add(time.Second)}},
+			{kind: "msg", turnIdx: 0, msg: discMessage{ID: "r1", Kind: "reply", Body: "这是第一轮的专属根因结论", CreatedAt: now.Add(2 * time.Second)}},
+		}
+		markers, _ := extractDiscTurnMarkers(items, th, pal)
+		if len(markers) != 2 {
+			t.Fatalf("expected 2 markers (turn 1 + interleaved card), got %d", len(markers))
+		}
+		if !strings.Contains(markers[0].ReplyPreview, "这是第一轮的专属根因结论") {
+			t.Fatalf("turn 1 marker missing its reply preview: %+v", markers[0])
+		}
+		if strings.Contains(markers[1].ReplyPreview, "这是第一轮的专属根因结论") {
+			t.Fatalf("interleaved card marker mistakenly stole turn 1 reply preview: %+v", markers[1])
+		}
+
+		// 非焦点分屏导轨跳转：保留局部高亮跨轮询且全局 b.flash 零污染
+		a := buildPhase4VisualScene(t, false, false)
+		otherRoom := "fp/p4_other_focused"
+		a.disc.details[otherRoom] = &discDetail{key: otherRoom, info: discSummary{Key: otherRoom, Status: "active"}, execs: map[string]discExec{}, md: map[string][]mdBlock{}}
+		a.disc.d = a.disc.details[otherRoom] // 让原房间 d 处于非焦点状态（isCurrent == false）
+		dPane := a.disc.details["fp/p4_vis_direct"]
+		a.disc.flash = ""
+		tt := newTester(func() {
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				a.discMessagesPersistent(dPane, func() bool { return true }, nil, nil)
+			})
+		}, 1100, 760)
+		settle(tt)
+		turn1Label := L().ChatTimelineTurnLabel(1, "帮我检查一下桌面端机器人消息流对齐情况，顺便看下任务 k_7f3a91c2 的结果。")
+		if err := tt.Click(turn1Label); err != nil {
+			t.Fatalf("click non-focused pane timeline rail: %v (texts=%v)", err, tt.Texts())
+		}
+		settle(tt)
+		if a.disc.flash != "" {
+			t.Fatalf("non-focused pane timeline jump polluted global a.disc.flash=%q", a.disc.flash)
+		}
+		// 模拟后台轮询触发 syncFeed(false)：非焦点分屏仍稳定不报错且不污染全局 flash
+		a.markDiscDirty()
+		settle(tt)
+		if a.disc.flash != "" {
+			t.Fatalf("poll after non-focused timeline jump unexpectedly mutated global flash=%q", a.disc.flash)
+		}
+	})
+
+	// Nit-1 & Nit-2: 卡片表格单元格 k_xxx 入指纹 + 纯结构化卡片无选区右键复制回退 Fallback/Body/Title
+	t.Run("nit_1_2_card_table_task_sig_and_card_copy_fallback", func(t *testing.T) {
+		a := buildPhase4VisualScene(t, true, false)
+		d := a.disc.d
+		d.msgs[0].Body = ""
+		d.msgs[0].Card.Body = "无任务号正文"
+		d.msgs[0].Card.Fallback = "降级纯文本告警摘要"
+		d.msgs[0].Card.Tables[0].Rows[0][1] = "k_99887766"
+
+		// Nit-1: 任务列表补入 k_99887766 前后，discFeedHash 与 discListRowSig 均必须发生变化
+		hBefore := a.discFeedHash(d)
+		rowBefore := a.discListRowSig(d, discListItem{kind: "msg", msg: d.msgs[0]})
+		a.tasks = append(a.tasks, taskInfo{ID: "k_99887766", Title: "卡片表格内任务", Status: "done"})
+		hAfter := a.discFeedHash(d)
+		rowAfter := a.discListRowSig(d, discListItem{kind: "msg", msg: d.msgs[0]})
+		if hBefore == hAfter || rowBefore == rowAfter {
+			t.Fatalf("Card.Tables k_xxx task resolution did not invalidate feed/row hash: feed %d->%d row %d->%d",
+				hBefore, hAfter, rowBefore, rowAfter)
+		}
+
+		// Nit-2: 纯结构化卡片（msg.Body == ""）无选区右键「复制」回退复制 Fallback
+		origWrite := writeTextClipboard
+		var copied string
+		writeTextClipboard = func(s string) { copied = s }
+		t.Cleanup(func() { writeTextClipboard = origWrite })
+
+		tt := newPreviewTesterSize(a, true, 1280, 1080)
+		settle(tt)
+		titleRect, ok := tt.Find("P0 核心支付网关延迟飙升")
+		if !ok {
+			t.Fatal("Card 2.0 title not found for context menu copy test")
+		}
+		tt.RightClickAt(titleRect.Center())
+		settle(tt)
+		if err := tt.Click(L().CommonCopy()); err != nil {
+			t.Fatalf("click context menu Copy on structured card: %v (texts=%v)", err, tt.Texts())
+		}
+		settle(tt)
+		if copied != "降级纯文本告警摘要" {
+			t.Fatalf("clipboard after copying empty-Body Card 2.0 = %q, want %q", copied, "降级纯文本告警摘要")
+		}
+	})
 }

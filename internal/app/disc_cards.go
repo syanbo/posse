@@ -908,6 +908,9 @@ func (a *app) populateDiscMessageMenu(pm *popMenu, target ui.Element, d *discDet
 				text = strings.Join(parts, "\n")
 			}
 		}
+		if strings.TrimSpace(text) == "" && msg.Card != nil {
+			text = cmp.Or(strings.TrimSpace(msg.Card.Fallback), strings.TrimSpace(msg.Card.Body), strings.TrimSpace(msg.Card.Title))
+		}
 		writeTextClipboard(text)
 	}
 	if pm.Item(m.DiscCopyID()).Chosen() {
@@ -1288,6 +1291,7 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 	t, p := curPalette()
 	m := L()
 	b := &a.disc
+	archived := !d.writable()
 	showFallback := b.extCardFallback[msg.ID]
 	tone := discExternalCardTone(t, p, card.HeaderColor)
 	cardAvailW := max(a.transcriptWidth()-32, 0)
@@ -1348,22 +1352,27 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 							style.Background(tone.dot),
 							style.NoShrink(true),
 						)
-						bodyText(card.Title, style.FontWeight(style.Weight(fwBold)), style.TextColor(style.Palette.Text), style.LineHeight(1.45), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Selectable()
+						titleEl := bodyText(card.Title, style.FontWeight(style.Weight(fwBold)), style.TextColor(style.Palette.Text), style.LineHeight(1.45), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Selectable()
+						a.discMessageContextMenu(titleEl, d, msg, archived)
 					})
 				} else {
-					bodyText(card.Title, style.FontWeight(style.Weight(fwBold)), style.TextColor(style.Palette.Text), style.LineHeight(1.45)).Selectable()
+					titleEl := bodyText(card.Title, style.FontWeight(style.Weight(fwBold)), style.TextColor(style.Palette.Text), style.LineHeight(1.45)).Selectable()
+					a.discMessageContextMenu(titleEl, d, msg, archived)
 				}
 			}
 			if card.Subtitle != "" {
-				mutedText(card.Subtitle, style.LineHeight(1.45)).Selectable()
+				subEl := mutedText(card.Subtitle, style.LineHeight(1.45)).Selectable()
+				a.discMessageContextMenu(subEl, d, msg, archived)
 			}
 		})
 
 		ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(12, 16), style.MinWidth(0)).Children(func() {
 			if blocks := d.cachedMarkdown(msg.ID, card.Body); len(blocks) > 0 {
-				ui.Column().Key("extcard-body-"+msg.ID).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable().Children(func() {
+				bodyEl := ui.Column().Key("extcard-body-"+msg.ID).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable()
+				bodyEl.Children(func() {
 					cardMV.page(blocks)
 				})
+				a.discMessageContextMenu(bodyEl, d, msg, archived)
 			}
 			if len(card.Persons) > 0 {
 				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {

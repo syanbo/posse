@@ -98,11 +98,10 @@ func (fs *discFeedState) bindHover(el ui.Element, msgID string) {
 		if fs.hoverMsgSig.Peek() != msgID {
 			return
 		}
-		next := pickOther()
 		if c != nil {
 			c.Post(func() {
 				if fs.hoverCounts[msgID] <= 0 && fs.hoverMsgSig.Peek() == msgID {
-					fs.hoverMsgSig.Set(next)
+					fs.hoverMsgSig.Set(pickOther())
 				}
 			})
 		}
@@ -223,6 +222,7 @@ func extractDiscTurnMarkers(items []discListItem, th *ui.Theme, p palette) ([]ch
 	var lengths []int
 	var rawReplies []string
 	order := map[string]int{}
+	turnIdxToMarker := map[int]int{}
 	idx := 0
 
 	for _, it := range items {
@@ -257,6 +257,9 @@ func extractDiscTurnMarkers(items []discListItem, th *ui.Theme, p palette) ([]ch
 				AtUnixNano:     msg.CreatedAt.UnixNano(),
 				HighlightColor: hiCol,
 			})
+			if it.turnIdx >= 0 && (it.hasTurnHeader || it.turnHeader != nil) {
+				turnIdxToMarker[it.turnIdx] = len(turns) - 1
+			}
 			lengths = append(lengths, len(txt))
 			rawCard := ""
 			if msg.Card != nil {
@@ -274,18 +277,23 @@ func extractDiscTurnMarkers(items []discListItem, th *ui.Theme, p palette) ([]ch
 				continue
 			}
 			reply := oneLine(raw)
-			last := len(turns) - 1
-			lengths[last] += len(reply)
-			if rawReplies[last] == "" {
-				rawReplies[last] = raw
-			} else if len(rawReplies[last]) < 480 {
-				rawReplies[last] += "\n" + raw
+			target := len(turns) - 1
+			if it.turnIdx >= 0 {
+				if mi, ok := turnIdxToMarker[it.turnIdx]; ok {
+					target = mi
+				}
 			}
-			if turns[last].ReplyPreview == "" {
+			lengths[target] += len(reply)
+			if rawReplies[target] == "" {
+				rawReplies[target] = raw
+			} else if len(rawReplies[target]) < 480 {
+				rawReplies[target] += "\n" + raw
+			}
+			if turns[target].ReplyPreview == "" {
 				if r := []rune(reply); len(r) > 84 {
 					reply = string(r[:84]) + "…"
 				}
-				turns[last].ReplyPreview = reply
+				turns[target].ReplyPreview = reply
 			}
 		}
 	}
@@ -424,6 +432,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 	visibleTurnsSig := ui.NewSignal(chatVisibleTurnRange{})
 	activeTurnSig := ui.NewSignal("")
 	railRevSig := ui.NewSignal(uint64(0))
+	railCountSig := ui.NewSignal(0)
 
 	feed := &discFeedState{
 		flashSel:        flashSel,
@@ -455,11 +464,18 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 	scrollCmdSig := ui.NewSignal(discScrollCmd{revealRow: -1})
 	var nextCmdSeq uint64
 	var appliedCmdSeq uint64
+	var localFlash string
+	var localFlashAt time.Time
 	var cancelFlashTimer func()
+	var cancelLocalFlashTimer func()
 	ui.OnCleanup(func() {
 		if cancelFlashTimer != nil {
 			cancelFlashTimer()
 			cancelFlashTimer = nil
+		}
+		if cancelLocalFlashTimer != nil {
+			cancelLocalFlashTimer()
+			cancelLocalFlashTimer = nil
 		}
 	})
 
@@ -524,15 +540,24 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 			b.view = box.Bounds()
 		}
 
-		// 1. 跳转高亮状态（O(1) 选择器局部变色，不重建列表与行）
-		activeFlash := ""
+		// 1. 跳转高亮状态（O(1) 选择器局部变色，不重建列表与行；房间内波浪导轨跳转独立使用 localFlash，不污染跨房间 b.flash）
+		activeGlobal := ""
 		if isCurrent && b.flash != "" {
 			if time.Since(b.flashAt) > 2*time.Second {
 				b.flash = ""
 			} else {
-				activeFlash = b.flash
+				activeGlobal = b.flash
 			}
 		}
+		activeLocal := ""
+		if localFlash != "" {
+			if time.Since(localFlashAt) > 2*time.Second {
+				localFlash = ""
+			} else {
+				activeLocal = localFlash
+			}
+		}
+		activeFlash := cmp.Or(activeGlobal, activeLocal)
 		if initial {
 			flashSig = ui.NewSignal(activeFlash)
 			flashSel = ui.NewSelector(flashSig)
@@ -540,7 +565,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 		} else {
 			flashSig.Set(activeFlash)
 		}
-		if activeFlash != "" {
+		if activeGlobal != "" {
 			if cancelFlashTimer == nil {
 				cancelFlashTimer = afterUI(time.Second, func() {
 					cancelFlashTimer = nil
@@ -704,6 +729,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				emptyStateSig = ui.NewSignal(emptySt)
 				rowsSig = ui.NewSignalFunc(rows, nil)
 				listSlotSig = ui.NewSignal(discListSlotKey{hasRows: len(rows) > 0, resetGen: listResetGen})
+				railCountSig = ui.NewSignal(len(curTurnOrder))
 				initRange := computeDiscVisibleTurnRange(curItems, curTurnOrder, 0, 0, followEnd)
 				initActive := initRange.firstID
 				if followEnd && initRange.lastID != "" {
@@ -716,6 +742,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 			} else {
 				filterBarSig.Set(fb)
 				emptyStateSig.Set(emptySt)
+				railCountSig.Set(len(curTurnOrder))
 				if rowsChanged {
 					rowsSig.Set(rows)
 					railRevSig.Update(func(n uint64) uint64 { return n + 1 })
@@ -954,7 +981,26 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 					}
 				})
 				topPad := max(float32(discStreamTopPad), 6+sz(24)+4) - discFeedRowGap
-				listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(topPad, 0, 24, 0))
+				// 当右侧波浪导轨显示且视口宽度不足以同时容纳 760pt 版心与 30pt 导轨热区（< transcriptWidth+76）时，
+				// 为消息流补充 16pt 右内边距，确保导轨绝不遮挡房主悬停菜单或表格右上按钮。
+				railRightInset := func() float32 {
+					if railCountSig.Get() < chatTimelineMinTurns {
+						return 0
+					}
+					w := boxSize.Get().Width
+					if w <= 0 || w < discCardNarrowBreak() || w >= a.transcriptWidth()+76 {
+						return 0
+					}
+					return 16
+				}
+				listEl.Style(
+					style.Width(style.Fill),
+					style.Height(style.Fill),
+					style.PaddingTop(topPad),
+					style.PaddingBottom(24),
+					style.PaddingLeft(0),
+					style.PaddingRight(railRightInset),
+				)
 
 				// 仅消费尚未执行的新命令；listSlotSig 重建列表时不重放历史 revealRow / holdPlace。
 				initCmd := discScrollCmd{revealRow: -1}
@@ -1167,22 +1213,25 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				})
 			})
 
-			// 右侧无边框波浪时间线导轨（与活跃会话 / 历史会话共用 chatTimelineRailView，零未追踪读取）。
+			// 右侧无边框波浪时间线导轨（窄分屏自动隐藏；与活跃会话 / 历史会话共用 chatTimelineRailView，零未追踪读取）。
 			type discRailKey struct {
-				count  int
-				sig    uint64
-				theme  *ui.Theme
-				locale string
+				count     int
+				sig       uint64
+				tooNarrow bool
+				theme     *ui.Theme
+				locale    string
 			}
 			ui.DynamicOn(func() discRailKey {
 				railRevSig.Get()
 				slot := listSlotSig.Get()
+				w := boxSize.Get().Width
 				th := currentTheme(c)
 				k := discRailKey{
-					theme:  th,
-					locale: clockLocale(c.Locale(), c.Region().Get().HourCycle),
+					tooNarrow: w > 0 && w < discCardNarrowBreak(),
+					theme:     th,
+					locale:    clockLocale(c.Locale(), c.Region().Get().HourCycle),
 				}
-				if !slot.hasRows || len(curItems) == 0 {
+				if k.tooNarrow || !slot.hasRows || len(curItems) == 0 {
 					return k
 				}
 				turns, _ := extractDiscTurnMarkers(curItems, th, colors(th))
@@ -1192,7 +1241,7 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 				}
 				return k
 			}, func(k discRailKey) {
-				if k.count < chatTimelineMinTurns || len(curItems) == 0 {
+				if k.tooNarrow || k.count < chatTimelineMinTurns || len(curItems) == 0 {
 					return
 				}
 				turns, turnOrder := extractDiscTurnMarkers(curItems, k.theme, colors(k.theme))
@@ -1216,15 +1265,22 @@ func (a *app) discMessagesPersistent(d *discDetail, isVisible func() bool, discH
 							return
 						}
 						d.follow = false
-						b.flash = msgID
-						b.flashAt = time.Now()
+						localFlash = msgID
+						localFlashAt = time.Now()
 						flashSig.Set(msgID)
-						if cancelFlashTimer != nil {
-							cancelFlashTimer()
+						if cancelLocalFlashTimer != nil {
+							cancelLocalFlashTimer()
 						}
-						cancelFlashTimer = afterUI(time.Second, func() {
-							cancelFlashTimer = nil
-							a.markDiscDirty()
+						cancelLocalFlashTimer = afterUI(2*time.Second, func() {
+							cancelLocalFlashTimer = nil
+							if localFlash == msgID && time.Since(localFlashAt) >= 2*time.Second {
+								localFlash = ""
+								next := ""
+								if b.d != nil && b.d.key == d.key && b.flash != "" && time.Since(b.flashAt) <= 2*time.Second {
+									next = b.flash
+								}
+								flashSig.Set(next)
+							}
 						})
 						nextCmdSeq++
 						scrollCmdSig.Set(discScrollCmd{
@@ -1395,11 +1451,39 @@ func (a *app) discAttachmentRoot(d *discDetail) string {
 	return root
 }
 
+func mixDiscCardTaskLinks(h *uint64, owner *app, card *store.ExternalCard) {
+	if card == nil || owner == nil {
+		return
+	}
+	if strings.Contains(card.Body, "k_") {
+		discHashU64(h, owner.chatTextTaskLinkSig(card.Body))
+	}
+	for ti := range card.Tables {
+		tbl := &card.Tables[ti]
+		for _, col := range tbl.Columns {
+			if strings.Contains(col, "k_") {
+				discHashU64(h, owner.chatTextTaskLinkSig(col))
+			}
+		}
+		for _, row := range tbl.Rows {
+			for _, cell := range row {
+				if strings.Contains(cell, "k_") {
+					discHashU64(h, owner.chatTextTaskLinkSig(cell))
+				}
+			}
+		}
+	}
+}
+
 // discFeedHash 计算消息区行投影所需的最小结构指纹（零堆分配），
 // 显式排除 b.older、b.flash、b.quote、d.follow 与纯流式正文内容，供持久化列表快速跳过无意义重投影。
 func (a *app) discFeedHash(d *discDetail) uint64 {
 	h := discHashOffset64
 	b := &a.disc
+	owner := a.windowOwner()
+	if owner == nil {
+		owner = a
+	}
 	discHashStr(&h, d.key)
 	discHashStr(&h, d.info.Status)
 	discHashStr(&h, d.info.BotID)
@@ -1407,14 +1491,17 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 	discHashStr(&h, a.selfName(d))
 	discHashStr(&h, d.info.WorkspaceID)
 	a.mixDiscWorkspaceSig(&h, d.info.WorkspaceID)
-	if owner := a.rolesOwner(); owner != nil {
-		discHashBool(&h, owner.roles.loaded)
+	if rOwner := a.rolesOwner(); rOwner != nil {
+		discHashBool(&h, rOwner.roles.loaded)
 	} else {
 		discHashBool(&h, false)
 	}
 	discHashBool(&h, d.info.Lark)
+	discHashStr(&h, d.info.LarkBotID)
 	discHashStr(&h, d.info.LarkChatType)
 	discHashStr(&h, d.info.LarkChatName)
+	discHashBool(&h, owner.lark.loaded)
+	discHashU64(&h, uint64(len(owner.lark.bots)))
 	discHashBool(&h, a.discIsDirect1on1(d))
 	discHashBool(&h, d.more)
 	discHashBool(&h, d.moreAfter)
@@ -1466,10 +1553,6 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 	}
 	discHashU64(&h, traceXor)
 
-	owner := a.windowOwner()
-	if owner == nil {
-		owner = a
-	}
 	attRoot := a.discAttachmentRoot(d)
 	discHashU64(&h, uint64(len(d.msgs)))
 	for i := range d.msgs {
@@ -1502,9 +1585,7 @@ func (a *app) discFeedHash(d *discDetail) uint64 {
 		discHashBool(&h, m.KeyAt != nil)
 		discHashBool(&h, m.Multi)
 		discHashU64(&h, uint64(uintptr(unsafe.Pointer(m.Card))))
-		if m.Card != nil && strings.Contains(m.Card.Body, "k_") {
-			discHashU64(&h, owner.chatTextTaskLinkSig(m.Card.Body))
-		}
+		mixDiscCardTaskLinks(&h, owner, m.Card)
 		discHashU64(&h, uint64(len(m.Targets)))
 		discHashU64(&h, uint64(len(m.Attachments)))
 		for j := range m.Attachments {
@@ -1702,9 +1783,7 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 		discHashU64(&h, uint64(uintptr(unsafe.Pointer(msg.Card))))
 		discHashStr(&h, msg.Card.Title)
 		discHashStr(&h, msg.Card.Body)
-		if strings.Contains(msg.Card.Body, "k_") {
-			discHashU64(&h, owner.chatTextTaskLinkSig(msg.Card.Body))
-		}
+		mixDiscCardTaskLinks(&h, owner, msg.Card)
 		discHashBool(&h, b.extCardFallback[msg.ID])
 		for pi := range msg.Card.Panels {
 			discHashBool(&h, b.cardPanelOpen[fmt.Sprint(msg.ID, ":", pi)])
@@ -1747,6 +1826,7 @@ func (a *app) discListRowSig(d *discDetail, it discListItem) uint64 {
 		t := it.turnHeader
 		// t.Index 由 turnIndexSig 响应式渲染；运行中耗时由 execDurationView 局部定时刷新，均不入行指纹。
 		discHashBool(&h, true)
+		discHashBool(&h, discTurnShouldShowDivider(*t))
 		discHashStr(&h, t.Key)
 		discHashStr(&h, t.StatusKind)
 		discHashStr(&h, t.StatusText)

@@ -3574,9 +3574,10 @@ func (a *app) discComposerQuoteAndAnswerSlot(c *ui.Context, roomKey string, fall
 			k.quoteID = a.disc.quote
 			h := fnv.New64a()
 			if qm := d.msg(a.disc.quote); qm != nil {
-				_, _ = h.Write([]byte(qm.AuthorName))
+				qmMsg := locales.In(k.locale)
+				_, _ = h.Write([]byte(discQuoteAuthor(qmMsg, d, qm)))
 				_, _ = h.Write([]byte{0})
-				_, _ = h.Write([]byte(qm.Body))
+				_, _ = h.Write([]byte(discQuoteSummary(qm)))
 			}
 			k.quoteSig = h.Sum64()
 		}
@@ -3627,7 +3628,7 @@ func (a *app) discComposerQuoteAndAnswerSlot(c *ui.Context, roomKey string, fall
 				smallText(m.DiscQuotedEarlier(), style.Palette.TextMuted, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			} else {
 				smallText(discQuoteAuthor(m, d, qm), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
-				summary := oneLine(firstLineText(qm.Body))
+				summary := oneLine(cmp.Or(discQuoteSummary(qm), m.DiscQuotedEarlier()))
 				smallText(summary, style.Palette.TextMuted, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(summary)
 			}
 			pressable(iconButtonSized(iconClose, m.CommonCancel(), miniBox(), fsSmall)).Key("disc-quote-clear").KeepFocus().OnClick(func() {
