@@ -3718,6 +3718,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discQueuePreempt => '插队';
 
   @override
+  String get discInterruptPrev => '中止前序并执行';
+
+  @override
   String discQueueManage(int count) {
     return '$count 排队';
   }

@@ -5287,6 +5287,10 @@
   "@discQueuePreempt": {
     "description": "Button to interrupt the current run and immediately start the first queued execution."
   },
+  "discInterruptPrev": "Interrupt previous & run",
+  "@discInterruptPrev": {
+    "description": "Button on the first queued execution in the message feed to stop the active previous turn and start this one immediately."
+  },
   "discQueueManage": "{count} queued",
   "@discQueueManage": {
     "description": "Compact pill showing queued execution count above the composer.",

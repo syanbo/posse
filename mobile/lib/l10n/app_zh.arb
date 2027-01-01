@@ -1094,6 +1094,7 @@
   "discLarkSyncChatterHint": "未 @ 机器人的同事讨论自动折叠同步，不触发执行",
   "discLarkSyncOutboundHint": "默认仅本机追问不刷屏；需要时可在输入框上方单条开启「同步发飞书群」",
   "discQueuePreempt": "插队",
+  "discInterruptPrev": "中止前序并执行",
   "discQueueManage": "{count} 排队",
   "discTestPassed": "测试通过",
   "discTestFailed": "测试失败",

@@ -6662,6 +6662,12 @@ abstract class AppLocalizations {
   /// **'Run now'**
   String get discQueuePreempt;
 
+  /// Button on the first queued execution in the message feed to stop the active previous turn and start this one immediately.
+  ///
+  /// In en, this message translates to:
+  /// **'Interrupt previous & run'**
+  String get discInterruptPrev;
+
   /// Compact pill showing queued execution count above the composer.
   ///
   /// In en, this message translates to:

@@ -122,7 +122,7 @@ func setupPhase3BotFixture(t *testing.T, handlers map[string]rpc.Handler) (*app,
 // 3. → 立即发送调 sendNow、🗑 整条/单图移除调 remove（单图传 attachmentId）；
 // 4. 暂停态「继续发送」胶囊调 resume，send_failed 展示失败原因；
 // 5. 点击 ■ 无确认弹窗直接调 discussion.stop；
-// 6. 外部飞书 ExecQueued 带来源轻标、无 ✎ 召回钮，保留插队与取消能力。
+// 6. 已落库的外部飞书 ExecQueued 不进入底部排队托盘，仅保留在正文消息流中（保留「排队中 / 中止前序并执行 / 取消」）。
 func TestDiscussionPreSendQueueFullFlow(t *testing.T) {
 	var mu sync.Mutex
 	var calls []fakeCall
@@ -391,7 +391,8 @@ func TestDiscussionPreSendQueueFullFlow(t *testing.T) {
 		return a.disc.text == "" && len(a.disc.recalledAtts) == 0
 	})
 
-	// 6. 暂停态（send_failed 展示失败原因）+「继续发送」胶囊调 resume + → 调 sendNow + 🗑 调 remove + 外部飞书 ExecQueued 兼容
+	// 6. 暂停态（send_failed 展示失败原因）+「继续发送」胶囊调 resume + → 调 sendNow + 🗑 调 remove；
+	// 已落库的外部飞书 ExecQueued 仅留正文消息流，不重复混入底部排队托盘，且草稿清空后托盘隐藏。
 	mu.Lock()
 	queueState = []store.DiscQueuedMessage{
 		{ID: "dq_a", Discussion: room, Body: "待发甲", State: store.DiscQueueStateQueued},
@@ -406,7 +407,7 @@ func TestDiscussionPreSendQueueFullFlow(t *testing.T) {
 	a.disc.d.queuePauseReason = store.DiscQueuePauseSendFailed
 	a.disc.d.queuePauseError = "disk full"
 	a.disc.d.msgs = append(a.disc.d.msgs, discMessage{
-		ID: "m_lark_q", Seq: 2, Kind: "user", AuthorName: "飞书同事", AuthorID: "ou_peer", Body: "飞书外部排队项",
+		ID: "m_lark_q", Seq: 2, Kind: "user", AuthorName: "飞书同事", AuthorID: "lark:ou_peer", Body: "飞书外部排队项",
 		Target: "mb_dev", Execution: "x_lark_q", CreatedAt: time.Now(),
 	})
 	a.disc.d.execs = map[string]discExec{
@@ -419,12 +420,15 @@ func TestDiscussionPreSendQueueFullFlow(t *testing.T) {
 	if !tt.HasText("disk full") || !tt.HasText(m.ChatQueueResume()) {
 		t.Fatalf("paused send_failed tray missing error or resume pill; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("飞书外部排队项") || !tt.HasText(m.DiscLarkSource()) {
-		t.Fatalf("external Feishu ExecQueued missing from queue tray or missing source badge; texts=%v", tt.Texts())
+	// 飞书外部排队项仅在正文消息流出现一次，不重复出现在底部托盘；托盘内仅有 2 条本地草稿（各带 → 与 ✎）
+	if n := countText(tt, "飞书外部排队项"); n != 1 {
+		t.Fatalf("external Feishu ExecQueued should appear once (in feed only, not duplicated in tray), got %d; texts=%v", n, tt.Texts())
 	}
-	// 2 条预发送草稿有 ✎，1 条外部飞书 ExecQueued 不显示 ✎ -> ✎ 计数恰为 2
 	if editCount := countText(tt, m.ChatQueueEditRecall()); editCount != 2 {
-		t.Fatalf("expected 2 edit buttons (none for external ExecQueued), got %d", editCount)
+		t.Fatalf("expected 2 edit buttons for 2 queued drafts, got %d", editCount)
+	}
+	if snCount := countText(tt, m.ChatQueueSendNow()); snCount != 2 {
+		t.Fatalf("expected 2 sendNow buttons for 2 queued drafts, got %d", snCount)
 	}
 
 	// 点击「继续发送」-> discussion.queue.resume
@@ -463,31 +467,32 @@ func TestDiscussionPreSendQueueFullFlow(t *testing.T) {
 	if rmDraft["id"] != "dq_b" || rmDraft["attachmentId"] != nil {
 		t.Fatalf("unexpected whole-item remove params: %+v", rmDraft)
 	}
-	until(t, tt, "dq_b removed", func() bool {
+	until(t, tt, "dq_b removed and tray hidden", func() bool {
 		a.runPending()
 		tt.Frame()
-		return len(a.disc.d.queuedDrafts) == 0
+		return len(a.disc.d.queuedDrafts) == 0 && !tt.HasText(m.ChatQueueTitle())
 	})
 
-	// 外部飞书 ExecQueued 的 → 调 discussion.interrupt_prev，完成后 🗑 调 discussion.cancel
-	if err := tt.Click(m.ChatQueueSendNow()); err != nil {
-		t.Fatalf("click external queued preempt: %v", err)
+	// 即使仍存在 ExecQueued，底部排队托盘也保持隐藏；正文消息流中的「中止前序并执行」与「取消」完好可用
+	if tt.HasText(m.ChatQueueSendNow()) || tt.HasText(m.ChatQueueRemove()) {
+		t.Fatalf("queue tray action buttons leaked when queuedDrafts is empty; texts=%v", tt.Texts())
+	}
+	if !tt.HasText(m.DiscExecQueued()) || !tt.HasText(m.DiscInterruptPrev()) {
+		t.Fatalf("feed ExecQueued card missing queued state or interrupt_prev button; texts=%v", tt.Texts())
+	}
+	if err := tt.Click(m.DiscInterruptPrev()); err != nil {
+		t.Fatalf("click feed interrupt_prev: %v", err)
 	}
 	ipParams := waitCall(t, tt, f, "discussion.interrupt_prev")
 	if ipParams["execution"] != "x_lark_q" || ipParams["prevExec"] != "x_run" {
-		t.Fatalf("unexpected external interrupt_prev params: %+v", ipParams)
+		t.Fatalf("unexpected feed interrupt_prev params: %+v", ipParams)
 	}
-	until(t, tt, "external preempt settled", func() bool {
-		a.runPending()
-		tt.Frame()
-		return !a.discDockFor(room).isQueueBusy(discQueueExecIDPrefix + "x_lark_q")
-	})
-	if err := tt.Click(m.ChatQueueRemove()); err != nil {
-		t.Fatalf("click external queued cancel: %v", err)
+	if err := tt.Click(m.CommonCancel()); err != nil {
+		t.Fatalf("click feed cancel: %v", err)
 	}
 	cancelParams := waitCall(t, tt, f, "discussion.cancel")
 	if cancelParams["execution"] != "x_lark_q" {
-		t.Fatalf("unexpected external cancel params: %+v", cancelParams)
+		t.Fatalf("unexpected feed cancel params: %+v", cancelParams)
 	}
 }
 
@@ -1333,110 +1338,123 @@ func TestDiscussionSplitPaneUnfocusedRecallAndInactiveComposer(t *testing.T) {
 	}
 }
 
-// TestDiscussionMergedQueueOrderAndPreemptGating 回归覆盖 P1-4 与 Nit-2：
-//  1. Nit-2：isFirstPendingForMember 优先按 QueueOrder 判定队首；
-//  2. P1-4 未暂停态：本地 queuedDrafts 与外部飞书 ExecQueued 按同一时间轴交错排序，
-//     且排在未暂停本地草稿之后的 ExecQueued 收紧 canPreempt（不显示插队按钮）；
-//  3. P1-4 暂停态：外部飞书 ExecQueued 排在已暂停的本地草稿之前且允许队首插队，
-//     Lightbox queuePos 与归并后的真实序号严格一致。
-func TestDiscussionMergedQueueOrderAndPreemptGating(t *testing.T) {
+// TestDiscussionQueueTrayDraftsOnlyAndNoExecDuplication 回归覆盖 P2-4 与 Nit-2：
+//  1. Nit-2：isFirstPendingForMember 与 discSortedPendingExecs 优先按 QueueOrder 判定队首（供正文与检查器回合页签使用）；
+//  2. 底部「排队消息」托盘仅展示未落库的 d.queuedDrafts，绝不混入已落库的 ExecQueued（也不受 queuePaused 影响）；
+//  3. Lightbox queuePos 仅按 d.queuedDrafts 顺序编号；
+//  4. sendNow 推进后若新消息仍处于 ExecQueued 等待前序收敛，仅出现在正文消息流与检查器排队区而不滞留托盘首行，
+//     剩余暂停草稿仍保留在托盘；当 d.queuedDrafts 清空后即使存在 ExecQueued 托盘也完全隐藏。
+func TestDiscussionQueueTrayDraftsOnlyAndNoExecDuplication(t *testing.T) {
 	base := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
-	d := &discDetail{
-		key:  "room_q",
-		info: discSummary{Key: "room_q", Status: "active", Lark: true, LarkChatType: "group"},
-		msgs: []discMessage{
-			{ID: "m_mid", Seq: 2, Kind: "user", Body: "飞书消息B", CreatedAt: base.Add(15 * time.Second)},
-			{ID: "m_top", Seq: 3, Kind: "user", Body: "飞书置顶A", CreatedAt: base.Add(30 * time.Second)},
-		},
-		execs: map[string]discExec{
-			"x_run": {ID: "x_run", Member: "mb_dev", State: "running", CreatedAt: base},
-			"x_mid": {ID: "x_mid", Member: "mb_dev", Message: "m_mid", State: "queued", CreatedAt: base.Add(15 * time.Second)},
-			"x_top": {ID: "x_top", Member: "mb_dev", Message: "m_top", State: "queued", CreatedAt: base.Add(30 * time.Second), QueueOrder: base.Add(10 * time.Second).UnixMilli()},
-		},
-		queuedDrafts: []store.DiscQueuedMessage{
-			{ID: "dq_early", Discussion: "room_q", Body: "本地早草稿", State: store.DiscQueueStateQueued, CreatedAt: base.Add(5 * time.Second),
-				Attachments: []store.Attachment{{ID: "a_e", Name: "e.png", Path: "e.png", Type: "image/png"}}},
-			{ID: "dq_late", Discussion: "room_q", Body: "本地晚草稿", State: store.DiscQueueStateQueued, CreatedAt: base.Add(25 * time.Second),
-				Attachments: []store.Attachment{{ID: "a_l", Name: "l.png", Path: "l.png", Type: "image/png"}}},
-		},
+	a, tt, _, room, _ := setupPhase3BotFixture(t, nil)
+	d := a.disc.d
+	d.msgs = []discMessage{
+		{ID: "m1", Seq: 1, Kind: "user", Body: "运行中任务", Target: "mb_dev", TargetName: "研发搭档", Execution: "x_run", CreatedAt: base},
+		{ID: "m_mid", Seq: 2, Kind: "user", AuthorID: "lark:ou_peer", AuthorName: "同事", Body: "飞书消息B", Target: "mb_dev", Execution: "x_mid", CreatedAt: base.Add(15 * time.Second)},
+		{ID: "m_top", Seq: 3, Kind: "user", AuthorID: "lark:ou_peer", AuthorName: "同事", Body: "飞书置顶A", Target: "mb_dev", Execution: "x_top", CreatedAt: base.Add(30 * time.Second)},
 	}
+	d.execs = map[string]discExec{
+		"x_run": {ID: "x_run", Member: "mb_dev", Message: "m1", State: "running", Worker: "t_bot_1", CreatedAt: base},
+		"x_mid": {ID: "x_mid", Member: "mb_dev", Message: "m_mid", State: "queued", CreatedAt: base.Add(15 * time.Second)},
+		"x_top": {ID: "x_top", Member: "mb_dev", Message: "m_top", State: "queued", CreatedAt: base.Add(30 * time.Second), QueueOrder: base.Add(10 * time.Second).UnixMilli()},
+	}
+	d.queuedDrafts = []store.DiscQueuedMessage{
+		{ID: "dq_first", Discussion: room, Body: "待推首条草稿", State: store.DiscQueueStateQueued, CreatedAt: base.Add(5 * time.Second),
+			Attachments: []store.Attachment{{ID: "a_1", Name: "e.png", Path: "e.png", Type: "image/png"}}},
+		{ID: "dq_second", Discussion: room, Body: "剩余暂停草稿", State: store.DiscQueueStateQueued, CreatedAt: base.Add(25 * time.Second),
+			Attachments: []store.Attachment{{ID: "a_2", Name: "l.png", Path: "l.png", Type: "image/png"}}},
+	}
+	d.queuePaused = true
+	d.queuePauseReason = store.DiscQueuePauseUserStop
 
-	// Nit-2：x_top 的 QueueOrder (10s) 早于 x_mid 的 CreatedAt (15s)，应为成员首条待执行
+	// 1. Nit-2：x_top 的 QueueOrder (10s) 早于 x_mid 的 CreatedAt (15s)，应为成员首条待执行
 	if !d.isFirstPendingForMember("mb_dev", "x_top") || d.isFirstPendingForMember("mb_dev", "x_mid") {
 		t.Fatalf("Nit-2 regression: isFirstPendingForMember did not prioritize QueueOrder")
 	}
-
-	entryIDs := func(es []discMergedQueueEntry) []string {
-		out := make([]string, 0, len(es))
-		for _, e := range es {
-			if e.draft != nil {
-				out = append(out, e.draft.ID)
-			} else if e.exec != nil {
-				out = append(out, "exec:"+e.exec.ID)
-			}
-		}
-		return out
+	_, _, sortedQueued := discSortedPendingExecs(d)
+	if len(sortedQueued) != 2 || sortedQueued[0].ID != "x_top" || sortedQueued[1].ID != "x_mid" {
+		t.Fatalf("discSortedPendingExecs order = %+v, want [x_top, x_mid]", sortedQueued)
 	}
 
-	// 1. 未暂停态：按时间轴交错为 [dq_early(5s), exec:x_top(10s), exec:x_mid(15s), dq_late(25s)]
-	unpaused := discMergedQueueEntries(d)
-	gotUnpaused := strings.Join(entryIDs(unpaused), ",")
-	wantUnpaused := "dq_early,exec:x_top,exec:x_mid,dq_late"
-	if gotUnpaused != wantUnpaused {
-		t.Fatalf("unpaused merged order = %q, want %q", gotUnpaused, wantUnpaused)
-	}
-	// x_top 位于未暂停本地草稿 dq_early 之后，必须收紧 canPreempt=false
-	if unpaused[1].canPreempt {
-		t.Fatalf("exec behind unpaused earlier draft must not be preemptable")
-	}
-
-	// 2. 暂停态：外部 ExecQueued 不受本地草稿暂停阻塞，排在前面 [exec:x_top, exec:x_mid, dq_early, dq_late]
-	d.queuePaused = true
-	paused := discMergedQueueEntries(d)
-	gotPaused := strings.Join(entryIDs(paused), ",")
-	wantPaused := "exec:x_top,exec:x_mid,dq_early,dq_late"
-	if gotPaused != wantPaused {
-		t.Fatalf("paused merged order = %q, want %q", gotPaused, wantPaused)
-	}
-	if !paused[0].canPreempt || paused[1].canPreempt {
-		t.Fatalf("paused exec preempt flags = (%v,%v), want (true,false)", paused[0].canPreempt, paused[1].canPreempt)
-	}
-
-	// 3. Lightbox queuePos 与独立渲染的排队托盘 UI 行顺序必须严格对齐归并结果
-	a := previewApp(t)
-	d.key = "room_q"
-	a.disc.sel = "room_q"
-	a.disc.d = d
-	a.disc.details = map[string]*discDetail{"room_q": d}
-	ds := a.discDockFor("room_q")
-	d.queuePaused = true
+	// 2. Lightbox queuePos 仅按 d.queuedDrafts 顺序编号（不受 ExecQueued 与 queuePaused 偏移）
+	ds := a.discDockFor(room)
 	ds.lightbox.source = discLightboxQueue
-	ds.lightbox.itemID = "dq_early"
-	_, posPaused := a.resolveDiscLightboxImages("room_q", d, ds)
-	if posPaused != 3 {
-		t.Fatalf("paused lightbox queuePos for dq_early = %d, want 3", posPaused)
+	ds.lightbox.itemID = "dq_first"
+	if _, pos := a.resolveDiscLightboxImages(room, d, ds); pos != 1 {
+		t.Fatalf("lightbox queuePos for dq_first = %d, want 1", pos)
+	}
+	ds.lightbox.itemID = "dq_second"
+	if _, pos := a.resolveDiscLightboxImages(room, d, ds); pos != 2 {
+		t.Fatalf("lightbox queuePos for dq_second = %d, want 2", pos)
+	}
+	ds.closeLightbox()
+
+	// 3. 独立排队托盘仅渲染 2 条本地草稿，绝不混入外部 ExecQueued（飞书置顶A / 飞书消息B）
+	trayTT := newTester(func() { a.discQueueTray(ui.Current(), room, ds) }, 900, 480)
+	settle(trayTT)
+	m := L()
+	if !trayTT.HasText("待推首条草稿") || !trayTT.HasText("剩余暂停草稿") {
+		t.Fatalf("tray missing local queued drafts; texts=%v", trayTT.Texts())
+	}
+	if trayTT.HasText("飞书置顶A") || trayTT.HasText("飞书消息B") {
+		t.Fatalf("tray must not duplicate ExecQueued items; texts=%v", trayTT.Texts())
+	}
+	if snCount := countText(trayTT, m.ChatQueueSendNow()); snCount != 2 {
+		t.Fatalf("expected 2 sendNow buttons in tray, got %d", snCount)
 	}
 
-	tt := newTester(func() { a.discQueueTray(ui.Current(), "room_q", ds) }, 900, 480)
+	// 4. 模拟点击 sendNow 推进 dq_first：它离开 d.queuedDrafts 并落库进入正文区处于 ExecQueued 等待前序收敛，
+	// 剩余暂停草稿 dq_second 留在已暂停托盘中。
+	d.queuedDrafts = d.queuedDrafts[1:]
+	d.msgs = append(d.msgs, discMessage{
+		ID: "m_promoted", Seq: 4, Kind: "user", Body: "待推首条草稿",
+		Target: "mb_dev", TargetName: "研发搭档", Execution: "x_promoted", CreatedAt: base.Add(35 * time.Second),
+	})
+	d.execs["x_promoted"] = discExec{
+		ID: "x_promoted", Member: "mb_dev", Message: "m_promoted", State: "queued",
+		CreatedAt: base.Add(35 * time.Second), QueueOrder: base.Add(1 * time.Second).UnixMilli(),
+	}
+	a.disc.panel = true
+	a.setDiscInspectorTab(room, "turns")
+	a.markDiscDirty()
+	settle(trayTT)
 	settle(tt)
-	rExec, okExec := tt.Find("飞书置顶A")
-	rDraft, okDraft := tt.Find("本地早草稿")
-	if !okExec || !okDraft || !(rExec.Y < rDraft.Y) {
-		t.Fatalf("paused tray UI order mismatch: exec=(%v,%.1f) draft=(%v,%.1f)", okExec, rExec.Y, okDraft, rDraft.Y)
-	}
 
-	// 取消暂停后 UI 恢复时间轴顺序：本地早草稿(5s) 在 飞书置顶A(10s) 上方
-	d.queuePaused = false
+	// 托盘内彻底移除「待推首条草稿」，仅保留「剩余暂停草稿」与暂停标题
+	if trayTT.HasText("待推首条草稿") {
+		t.Fatalf("sendNow-promoted ExecQueued must leave queue tray; tray texts=%v", trayTT.Texts())
+	}
+	if !trayTT.HasText("剩余暂停草稿") || !trayTT.HasText(m.ChatQueueSubtitlePaused()) {
+		t.Fatalf("remaining paused draft missing from queue tray; tray texts=%v", trayTT.Texts())
+	}
+	// 全窗口视图中：「待推首条草稿」仅在正文区保留排队态与「中止前序并执行 / 取消」，检查器「回合」页签排队区完好
+	if !tt.HasText("待推首条草稿") || !tt.HasText(m.DiscExecQueued()) || !tt.HasText(m.DiscInterruptPrev()) {
+		t.Fatalf("promoted ExecQueued missing in message feed; texts=%v", tt.Texts())
+	}
+	if !tt.HasText(m.DiscTaskBarQueued(3)) {
+		t.Fatalf("inspector turns tab missing queued section (3 queued); texts=%v", tt.Texts())
+	}
+	// 关闭右侧检查器后再校验正文 + 托盘整体：「待推首条草稿」全局仅出现一次（绝不在托盘重复）
+	a.disc.panel = false
 	a.markDiscDirty()
 	settle(tt)
-	rExec2, okExec2 := tt.Find("飞书置顶A")
-	rDraft2, okDraft2 := tt.Find("本地早草稿")
-	if !okExec2 || !okDraft2 || !(rDraft2.Y < rExec2.Y) {
-		t.Fatalf("unpaused tray UI order mismatch: draft=(%v,%.1f) exec=(%v,%.1f)", okDraft2, rDraft2.Y, okExec2, rExec2.Y)
+	if n := countText(tt, "待推首条草稿"); n != 1 {
+		t.Fatalf("sendNow-promoted message appeared %d times across feed+tray, want 1; texts=%v", n, tt.Texts())
 	}
-	// 此时 2 个本地草稿各 1 个 →，2 个外部 ExecQueued 均在未暂停草稿后 -> SendNow 总数应为 2（非 3）
-	if snCount := countText(tt, L().ChatQueueSendNow()); snCount != 2 {
-		t.Fatalf("expected 2 sendNow buttons (exec behind earlier draft tightened), got %d", snCount)
+	if !tt.HasText("剩余暂停草稿") {
+		t.Fatalf("remaining paused draft missing in full room view; texts=%v", tt.Texts())
+	}
+
+	// 5. 清空全部本地草稿后（即使仍有 ExecQueued 且 queuePaused 为真），底部排队托盘必须完全隐藏
+	d.queuedDrafts = nil
+	a.markDiscDirty()
+	settle(trayTT)
+	settle(tt)
+	if trayTT.HasText(m.ChatQueueTitle()) || tt.HasText(m.ChatQueueTitle()) {
+		t.Fatalf("queue tray must stay hidden when queuedDrafts is empty; tray=%v room=%v", trayTT.Texts(), tt.Texts())
+	}
+	if !tt.HasText("待推首条草稿") || !tt.HasText(m.DiscExecQueued()) {
+		t.Fatalf("ExecQueued in message feed disappeared after hiding empty tray; texts=%v", tt.Texts())
 	}
 }
 

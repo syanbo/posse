@@ -36,14 +36,8 @@ extension _ComposerViews on _DiscussionRoomState {
       for (final p in state.permissions)
         if (discText(p, 'id').isNotEmpty) p,
     ];
-    final mergedQueue = mergeDiscQueueEntries(
-      queuedDrafts: state.queuedDrafts,
-      executions: state.executions,
-      queuePaused: state.queuePaused,
-      self: widget.self,
-    );
     final queueEntries = <ChatQueueTrayEntry>[
-      for (final entry in mergedQueue) _discQueueTrayEntry(entry, l),
+      for (final draft in state.queuedDrafts) _discQueueTrayEntry(draft, l),
     ];
     return [
       if (showTodos)
@@ -108,7 +102,7 @@ extension _ComposerViews on _DiscussionRoomState {
               unawaited(decidePermission(permId, behavior)),
           onPeekTerminal: peekPermissionTerminal,
         ),
-      if (queueEntries.isNotEmpty || state.queuePaused)
+      if (queueEntries.isNotEmpty)
         ChatQueueTray(
           entries: queueEntries,
           paused: state.queuePaused,
@@ -123,139 +117,106 @@ extension _ComposerViews on _DiscussionRoomState {
           onSendNow: !writable
               ? null
               : (uiEntry) {
-                  final match = mergedQueue
-                      .where((e) => e.id == uiEntry.id)
+                  final match = state.queuedDrafts
+                      .where((d) => discText(d, 'id') == uiEntry.id)
                       .firstOrNull;
                   if (match != null) unawaited(discQueueSendNow(match));
                 },
           onRecall: !writable
               ? null
               : (uiEntry) {
-                  final match = mergedQueue
-                      .where((e) => e.id == uiEntry.id)
+                  final match = state.queuedDrafts
+                      .where((d) => discText(d, 'id') == uiEntry.id)
                       .firstOrNull;
-                  if (match?.draft != null) {
-                    unawaited(discQueueRecall(match!.draft!));
-                  }
+                  if (match != null) unawaited(discQueueRecall(match));
                 },
           onRemove: !writable
               ? null
               : (uiEntry) {
-                  final match = mergedQueue
-                      .where((e) => e.id == uiEntry.id)
+                  final match = state.queuedDrafts
+                      .where((d) => discText(d, 'id') == uiEntry.id)
                       .firstOrNull;
                   if (match != null) unawaited(discQueueRemove(match));
                 },
           onTapThumb: (uiEntry, idx) {
-            final match = mergedQueue
-                .where((e) => e.id == uiEntry.id)
+            final match = state.queuedDrafts
+                .where((d) => discText(d, 'id') == uiEntry.id)
                 .firstOrNull;
-            if (match?.draft != null) {
-              unawaited(openDiscQueueLightbox(match!.draft!, idx));
+            if (match != null) {
+              unawaited(openDiscQueueLightbox(match, idx));
             }
           },
         ),
     ];
   }
 
-  ChatQueueTrayEntry _discQueueTrayEntry(
-    DiscMergedQueueEntry entry,
-    AppLocalizations l,
-  ) {
-    if (entry.draft case final draft?) {
-      final draftId = discText(draft, 'id');
-      final body = plainSnippet(discText(draft, 'body'));
-      final atts = discList(draft['attachments']);
-      final imgAtts = [
-        for (final a in atts)
-          if (discText(a, 'type').startsWith('image/') ||
-              isImageFile(discText(a, 'name')))
-            a,
-      ];
-      final nonImgNames = [
-        for (final a in atts)
-          if (!(discText(a, 'type').startsWith('image/') ||
-                  isImageFile(discText(a, 'name'))) &&
-              discText(a, 'name').isNotEmpty)
-            discText(a, 'name'),
-      ];
-      var summary = body;
-      var muted = false;
-      if (summary.isEmpty) {
-        if (nonImgNames.isNotEmpty) {
-          summary = nonImgNames.join(', ');
-        } else if (imgAtts.isNotEmpty) {
-          summary = l.chatImageCount(imgAtts.length);
-        } else if (atts.isNotEmpty) {
-          summary = l.composerAttachmentCount(atts.length);
-        }
-        muted = true;
-      } else if (nonImgNames.isNotEmpty) {
-        summary = '$summary · ${nonImgNames.join(', ')}';
+  ChatQueueTrayEntry _discQueueTrayEntry(DiscJson draft, AppLocalizations l) {
+    final draftId = discText(draft, 'id');
+    final body = plainSnippet(discText(draft, 'body'));
+    final atts = discList(draft['attachments']);
+    final imgAtts = [
+      for (final a in atts)
+        if (discText(a, 'type').startsWith('image/') ||
+            isImageFile(discText(a, 'name')))
+          a,
+    ];
+    final nonImgNames = [
+      for (final a in atts)
+        if (!(discText(a, 'type').startsWith('image/') ||
+                isImageFile(discText(a, 'name'))) &&
+            discText(a, 'name').isNotEmpty)
+          discText(a, 'name'),
+    ];
+    var summary = body;
+    var muted = false;
+    if (summary.isEmpty) {
+      if (nonImgNames.isNotEmpty) {
+        summary = nonImgNames.join(', ');
+      } else if (imgAtts.isNotEmpty) {
+        summary = l.chatImageCount(imgAtts.length);
+      } else if (atts.isNotEmpty) {
+        summary = l.composerAttachmentCount(atts.length);
       }
-      return ChatQueueTrayEntry(
-        id: draftId,
-        summary: summary,
-        summaryMuted: muted,
-        thumbs: [
-          for (final a in imgAtts)
-            ChatQueueTrayThumb(
-              label: discText(a, 'name'),
-              thumbKey: '$draftId:${discText(a, 'id')}',
-              loadThumb: () async {
-                final t = await thumbs.get(
+      muted = true;
+    } else if (nonImgNames.isNotEmpty) {
+      summary = '$summary · ${nonImgNames.join(', ')}';
+    }
+    return ChatQueueTrayEntry(
+      id: draftId,
+      summary: summary,
+      summaryMuted: muted,
+      thumbs: [
+        for (final a in imgAtts)
+          ChatQueueTrayThumb(
+            label: discText(a, 'name'),
+            thumbKey: '$draftId:${discText(a, 'id')}',
+            loadThumb: () async {
+              final t = await thumbs.get(
+                widget.room,
+                '',
+                discText(a, 'id'),
+                queueId: draftId,
+              );
+              return t?.bytes;
+            },
+            loadFull: () async {
+              try {
+                return await widget.api.download(
                   widget.room,
                   '',
                   discText(a, 'id'),
                   queueId: draftId,
                 );
-                return t?.bytes;
-              },
-              loadFull: () async {
-                try {
-                  return await widget.api.download(
-                    widget.room,
-                    '',
-                    discText(a, 'id'),
-                    queueId: draftId,
-                  );
-                } catch (_) {
-                  return null;
-                }
-              },
-            ),
-        ],
-        syncToLark: draft['syncToLark'] == true,
-        canRecall: true,
-        canSendNow: true,
-        isExternal: false,
-        busy: queueBusyIds.contains(draftId),
-      );
-    }
-    final exec = entry.exec!;
-    final execId = discText(exec, 'id');
-    final msgId = discText(exec, 'message');
-    final msg = state.messages.where((m) => m['id'] == msgId).firstOrNull;
-    final parsed = msg == null
-        ? const FeishuDisplayMsg(fromFeishu: false, body: '')
-        : parseFeishuDisplayBody(discText(msg, 'body'));
-    final body = msg == null
-        ? l.discStateQueued
-        : plainSnippet(parsed.fromFeishu ? parsed.body : discText(msg, 'body'));
-    final sender = msg == null
-        ? ''
-        : (discAuthorName(msg).trim().isNotEmpty
-              ? discAuthorName(msg).trim()
-              : parsed.sender);
-    return ChatQueueTrayEntry(
-      id: execId,
-      summary: body.isNotEmpty ? body : l.discStateQueued,
-      summaryMuted: body.isEmpty,
-      sourceTag: sender.isNotEmpty ? sender : l.discLarkSource,
-      canRecall: false,
-      canSendNow: entry.canPreempt,
-      isExternal: true,
-      busy: queueBusyIds.contains(execId),
+              } catch (_) {
+                return null;
+              }
+            },
+          ),
+      ],
+      syncToLark: draft['syncToLark'] == true,
+      canRecall: true,
+      canSendNow: true,
+      busy: queueBusyIds.contains(draftId),
     );
   }
 

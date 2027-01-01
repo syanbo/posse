@@ -864,27 +864,22 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
   }
 
-  Future<void> discQueueSendNow(DiscMergedQueueEntry entry) async {
-    if (!writable || queueBusyIds.contains(entry.id)) return;
-    setState(() => queueBusyIds.add(entry.id));
+  Future<void> discQueueSendNow(DiscJson draft) async {
+    final id = discText(draft, 'id');
+    if (!writable || id.isEmpty || queueBusyIds.contains(id)) return;
+    setState(() => queueBusyIds.add(id));
     try {
-      if (entry.draft != null) {
-        final res = await widget.api.call('queue.sendNow', {
-          'discussion': widget.room,
-          'id': entry.id,
-        });
-        if (!mounted) return;
-        state.applyQueueSnapshot(res);
-        unawaited(latest());
-      } else if (entry.exec != null && entry.canPreempt) {
-        await widget.api.call('interrupt_prev', {'execution': entry.id});
-        if (!mounted) return;
-        unawaited(state.poll());
-      }
+      final res = await widget.api.call('queue.sendNow', {
+        'discussion': widget.room,
+        'id': id,
+      });
+      if (!mounted) return;
+      state.applyQueueSnapshot(res);
+      unawaited(latest());
     } catch (e) {
       if (mounted) setState(() => error = e);
     } finally {
-      if (mounted) setState(() => queueBusyIds.remove(entry.id));
+      if (mounted) setState(() => queueBusyIds.remove(id));
     }
   }
 
@@ -945,26 +940,21 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
   }
 
-  Future<void> discQueueRemove(DiscMergedQueueEntry entry) async {
-    if (!writable || queueBusyIds.contains(entry.id)) return;
-    setState(() => queueBusyIds.add(entry.id));
+  Future<void> discQueueRemove(DiscJson draft) async {
+    final id = discText(draft, 'id');
+    if (!writable || id.isEmpty || queueBusyIds.contains(id)) return;
+    setState(() => queueBusyIds.add(id));
     try {
-      if (entry.draft != null) {
-        final res = await widget.api.call('queue.remove', {
-          'discussion': widget.room,
-          'id': entry.id,
-        });
-        if (!mounted) return;
-        state.applyQueueSnapshot(res);
-      } else if (entry.exec != null) {
-        await widget.api.call('cancel', {'execution': entry.id});
-        if (!mounted) return;
-        unawaited(state.poll());
-      }
+      final res = await widget.api.call('queue.remove', {
+        'discussion': widget.room,
+        'id': id,
+      });
+      if (!mounted) return;
+      state.applyQueueSnapshot(res);
     } catch (e) {
       if (mounted) setState(() => error = e);
     } finally {
-      if (mounted) setState(() => queueBusyIds.remove(entry.id));
+      if (mounted) setState(() => queueBusyIds.remove(id));
     }
   }
 

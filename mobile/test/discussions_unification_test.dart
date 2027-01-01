@@ -162,59 +162,238 @@ void main() {
     },
   );
 
-  test(
-    'mergeDiscQueueEntries orders paused external-first and unpaused by timestamp/queueOrder stably',
-    () {
-      final drafts = <DiscJson>[
+  testWidgets(
+    'ChatQueueTray renders only queuedDrafts without duplicating ExecQueued, removes promoted draft on sendNow while keeping paused drafts, and hides when empty',
+    (t) async {
+      // 1. 校验 discIsFirstPendingForMember 优先按 queueOrder 判定队首
+      final orderExecs = <DiscJson>[
         {
-          'id': 'd1',
-          'target': 'mb1',
-          'body': 'local early',
-          'createdAt': '2026-12-25T10:00:01Z',
+          'id': 'x_mid',
+          'member': 'mb1',
+          'state': 'queued',
+          'createdAt': '2026-12-25T10:00:15Z',
         },
         {
-          'id': 'd2',
-          'target': 'mb1',
-          'body': 'local late',
+          'id': 'x_top',
+          'member': 'mb1',
+          'state': 'queued',
+          'createdAt': '2026-12-25T10:00:30Z',
+          'queueOrder': DateTime.utc(2026, 12, 25, 10, 0, 10)
+              .millisecondsSinceEpoch,
+        },
+      ];
+      expect(discIsFirstPendingForMember(orderExecs, 'mb1', 'x_top'), isTrue);
+      expect(discIsFirstPendingForMember(orderExecs, 'mb1', 'x_mid'), isFalse);
+
+      // 2. 端到端渲染：托盘仅渲染 queuedDrafts、不重复显示外部 ExecQueued；
+      // sendNow 推进首条后即使仍处于 ExecQueued 也只出现在正文区而不滞留托盘首行，剩余暂停草稿仍留托盘；
+      // 正文区 ExecQueued 保留「排队中 / 中止前序并执行 / 取消」，清空草稿后托盘完全隐藏。
+      final rpc = _FakeDiscRpc();
+      final model = _FakeDiscModel(rpc);
+      addTearDown(model.dispose);
+
+      var drafts = <DiscJson>[
+        {
+          'id': 'dq_1',
+          'body': '首条待推草稿',
           'createdAt': '2026-12-25T10:00:05Z',
+        },
+        {
+          'id': 'dq_2',
+          'body': '剩余暂停草稿',
+          'createdAt': '2026-12-25T10:00:10Z',
+        },
+      ];
+      var queuePaused = true;
+      final msgs = <DiscJson>[
+        {
+          'id': 'm1',
+          'seq': 1,
+          'kind': 'user',
+          'body': '运行中的任务',
+          'target': 'mb1',
+          'execution': 'x_run',
+          'createdAt': '2026-12-25T10:00:00Z',
+        },
+        {
+          'id': 'm_ext',
+          'seq': 2,
+          'kind': 'user',
+          'authorId': 'lark:ou_peer',
+          'authorName': '飞书同事',
+          'body': '外部飞书排队项',
+          'target': 'mb1',
+          'execution': 'x_ext',
+          'createdAt': '2026-12-25T10:00:03Z',
         },
       ];
       final execs = <DiscJson>[
         {
           'id': 'x_run',
+          'message': 'm1',
           'member': 'mb1',
+          'agent': 'claude',
           'state': 'running',
           'owner': 'self',
-          'createdAt': '2026-12-25T09:59:50Z',
+          'createdAt': '2026-12-25T10:00:00Z',
         },
         {
           'id': 'x_ext',
+          'message': 'm_ext',
           'member': 'mb1',
+          'agent': 'claude',
           'state': 'queued',
           'owner': 'self',
           'createdAt': '2026-12-25T10:00:03Z',
         },
       ];
+      var rev = 2;
 
-      // 暂停态：外部飞书 ExecQueued 排在前面（且可抢占），暂停中的本地草稿排在后面
-      final paused = mergeDiscQueueEntries(
-        queuedDrafts: drafts,
-        executions: execs,
-        queuePaused: true,
-        self: 'self',
-      );
-      expect(paused.map((e) => e.id), ['x_ext', 'd1', 'd2']);
-      expect(paused.first.canPreempt, isTrue);
+      rpc.handler = (method, params) async {
+        switch (method) {
+          case 'discussion.show':
+            return {
+              'discussion': {
+                'key': 'room_dedup',
+                'title': '研发群',
+                'status': 'active',
+                'botId': 'bot_1',
+                'lark': true,
+                'larkChatType': 'group',
+                'rev': rev,
+                'msgSeq': msgs.length,
+              },
+              'members': [
+                {
+                  'id': 'mb1',
+                  'name': 'Keke',
+                  'agent': 'claude',
+                  'botId': 'bot_1',
+                  'owner': 'self',
+                },
+              ],
+              'messages': List<DiscJson>.of(msgs),
+              'executions': List<DiscJson>.of(execs),
+              'queuedDrafts': List<DiscJson>.of(drafts),
+              'queuePaused': queuePaused,
+              'queuePauseReason': 'user_stop',
+              'more': false,
+              'moreAfter': false,
+            };
+          case 'discussion.queue.sendNow':
+            expect(params['id'], 'dq_1');
+            drafts = [drafts.last];
+            rev++;
+            msgs.add({
+              'id': 'm_promoted',
+              'seq': 3,
+              'kind': 'user',
+              'body': '首条待推草稿',
+              'target': 'mb1',
+              'execution': 'x_promoted',
+              'createdAt': '2026-12-25T10:00:12Z',
+            });
+            execs.add({
+              'id': 'x_promoted',
+              'message': 'm_promoted',
+              'member': 'mb1',
+              'agent': 'claude',
+              'state': 'queued',
+              'owner': 'self',
+              'createdAt': '2026-12-25T10:00:12Z',
+              'queueOrder': DateTime.utc(2026, 12, 25, 10, 0, 1)
+                  .millisecondsSinceEpoch,
+            });
+            return {
+              'discussion': 'room_dedup',
+              'queuedDrafts': List<DiscJson>.of(drafts),
+              'queuePaused': queuePaused,
+              'queuePauseReason': 'user_stop',
+            };
+          case 'discussion.queue.remove':
+            expect(params['id'], 'dq_2');
+            drafts = [];
+            // 故意保留 queuePaused=true 验证 queuedDrafts 清空后托盘仍隐藏
+            return {
+              'discussion': 'room_dedup',
+              'queuedDrafts': const <Object?>[],
+              'queuePaused': true,
+            };
+          case 'discussion.interrupt_prev':
+          case 'discussion.cancel':
+            return {'ok': true};
+          default:
+            return {};
+        }
+      };
 
-      // 非暂停态：按真实时间戳归并 d1(01s) -> x_ext(03s) -> d2(05s)，且排在 d1 后的外部项不可绕过抢占
-      final active = mergeDiscQueueEntries(
-        queuedDrafts: drafts,
-        executions: execs,
-        queuePaused: false,
-        self: 'self',
+      await t.pumpWidget(
+        _wrapZh(
+          DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room_dedup',
+            self: 'self',
+          ),
+        ),
       );
-      expect(active.map((e) => e.id), ['d1', 'x_ext', 'd2']);
-      expect(active[1].canPreempt, isFalse);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 200));
+
+      // 初始态：托盘仅含 2 条本地草稿，不重复显示外部飞书 ExecQueued（x_ext）
+      expect(find.byType(ChatQueueTray), findsOneWidget);
+      expect(find.byKey(const Key('chat-queue-item-dq_1')), findsOneWidget);
+      expect(find.byKey(const Key('chat-queue-item-dq_2')), findsOneWidget);
+      expect(find.byKey(const Key('chat-queue-item-x_ext')), findsNothing);
+      expect(find.text('外部飞书排队项'), findsOneWidget);
+      expect(find.text('中止前序并执行'), findsOneWidget);
+
+      // 点击 dq_1 的 → 立即发送：dq_1 移出托盘进入正文区处于 ExecQueued，托盘只剩暂停中的 dq_2
+      await t.tap(find.byKey(const Key('chat-queue-send-dq_1')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 200));
+
+      expect(find.byKey(const Key('chat-queue-item-dq_1')), findsNothing);
+      expect(
+        find.byKey(const Key('chat-queue-item-x_promoted')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('chat-queue-item-dq_2')), findsOneWidget);
+      // 「首条待推草稿」仅在正文区出现一次，不与托盘重复
+      expect(find.text('首条待推草稿'), findsOneWidget);
+      // x_promoted 的 queueOrder 更早，正文区仅它显示「中止前序并执行」
+      expect(find.text('中止前序并执行'), findsOneWidget);
+
+      // 点击正文区的「中止前序并执行」与「取消」分别调用 discussion.interrupt_prev / discussion.cancel
+      await t.tap(find.text('中止前序并执行'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      expect(
+        rpc.calls.any(
+          (c) =>
+              c.method == 'discussion.interrupt_prev' &&
+              c.params['execution'] == 'x_promoted' &&
+              c.params['prevExec'] == 'x_run',
+        ),
+        isTrue,
+      );
+
+      await t.tap(find.text('取消').first);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      expect(
+        rpc.calls.any((c) => c.method == 'discussion.cancel'),
+        isTrue,
+      );
+
+      // 移除最后一条草稿 dq_2 后：即使仍存在 ExecQueued（且 queuePaused 为真），底部托盘必须彻底隐藏
+      await t.tap(find.byKey(const Key('chat-queue-remove-dq_2')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 200));
+      expect(find.byType(ChatQueueTray), findsNothing);
+      expect(find.text('首条待推草稿'), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
     },
   );
 
@@ -977,7 +1156,7 @@ void main() {
   );
 
   testWidgets(
-    'DiscussionRoom 2s polling does not starve 4s completed Todo auto-dismiss, clears clientId on draft edit, and avoids overflow with long sourceTag + keyboard (P1-2, P1-3, P1-4, P1-5)',
+    'DiscussionRoom 2s polling does not starve 4s completed Todo auto-dismiss, clears clientId on draft edit, and avoids overflow on narrow keyboard viewport (P1-2, P1-3, P1-4, P1-5)',
     (t) async {
       var failQueue = true;
       final rpc = _FakeDiscRpc()
@@ -1073,7 +1252,7 @@ void main() {
       final model = _FakeDiscModel(rpc);
       addTearDown(model.dispose);
 
-      // 小屏 375×667 + 300px 软键盘 + 超长外部姓名 sourceTag，验证零 RenderFlex 溢出
+      // 小屏 375×667 + 300px 软键盘 + 超长同事姓名与正文排队状态，验证零 RenderFlex 溢出且无草稿时不显示托盘
       await t.pumpWidget(
         MaterialApp(
           theme: posseTheme(Brightness.light),

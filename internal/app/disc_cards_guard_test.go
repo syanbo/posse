@@ -186,6 +186,10 @@ func buildBotCardsFixture(t *testing.T) (*app, *ui.Tester, *fakeDaemon) {
 			ID: "perm_done_1", Worker: "t_dev", Agent: "claude", Tool: "Edit", Summary: "internal/lark/gateway.go",
 			Behavior: "allow", Source: "feishu", CreatedAt: t4.Add(10 * time.Second), ResolvedAt: t4.Add(15 * time.Second),
 		}},
+		queuedDrafts: []store.DiscQueuedMessage{{
+			ID: "dq_preview_1", Discussion: chatKey, Body: "核对完成后发一条飞书总结（预发送草稿）",
+			State: store.DiscQueueStateQueued, CreatedAt: now.Add(-15 * time.Second),
+		}},
 		follow: true,
 	}
 	a.disc.details = map[string]*discDetail{chatKey: a.disc.d}
@@ -215,9 +219,12 @@ func TestBotSessionCardsAndInteractionsGuard(t *testing.T) {
 		t.Fatalf("expected expanded writePaths list after click")
 	}
 
-	// 2. 目标 2：忙时独立排队托盘与底部克制「下轮生效」提示保留，旧冗余排队条与输入框顶部横幅均已移除
-	if !tt.HasText("排队消息") || !tt.HasText("下轮生效") {
+	// 2. 目标 2：忙时独立排队托盘仅展示本地预发送草稿（不与正文 ExecQueued 重复），底部克制「下轮生效」提示保留，旧冗余排队条与输入框顶部横幅均已移除
+	if !tt.HasText("排队消息") || !tt.HasText("核对完成后发一条飞书总结（预发送草稿）") || !tt.HasText("下轮生效") {
 		t.Fatalf("missing composer/pending-config indicators; texts=%v", tt.Texts())
+	}
+	if n := countText(tt, "顺便整理发布说明（排队第一条）"); n != 1 {
+		t.Fatalf("ExecQueued item should appear once (in feed only, not duplicated in tray), got %d; texts=%v", n, tt.Texts())
 	}
 	if tt.HasText("下轮待生效") {
 		t.Fatalf("verbose pending banner should be replaced by compact hint; texts=%v", tt.Texts())
@@ -278,6 +285,7 @@ func TestBotExternalCardDeliverablesAndRecoveryGuard(t *testing.T) {
 	}
 	d.perms = nil
 	d.progress = nil
+	d.queuedDrafts = nil
 	a.disc.panel = false
 	a.markDirty()
 	tt.Resize(1360, 1080)
@@ -317,9 +325,10 @@ func TestBotSessionTaskBarCollapsedWhenIdle(t *testing.T) {
 	a.disc.d.execs = map[string]discExec{"x_done": a.disc.d.execs["x_done"]}
 	a.disc.d.perms = nil
 	a.disc.d.progress = nil
+	a.disc.d.queuedDrafts = nil
 	a.markDirty()
 	settle(tt)
-	if tt.HasText("排队中") || tt.HasText("待审批") || tt.HasText("执行中") {
+	if tt.HasText("排队中") || tt.HasText("排队消息") || tt.HasText("待审批") || tt.HasText("执行中") {
 		t.Fatalf("task bar and queue strip must collapse when idle; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("发送") {
@@ -356,6 +365,7 @@ func TestDiscCardsReviewGuards(t *testing.T) {
 		d.execs = nil
 		d.perms = nil
 		d.progress = nil
+		d.queuedDrafts = nil
 		card := d.msgs[0].Card
 		card.Links = []store.CardLink{
 			{Label: "合法外链", URL: "https://ci.example.com/ok"},
@@ -462,6 +472,7 @@ func TestDiscCardsReviewGuards(t *testing.T) {
 		a.disc.d.info.Lark = true
 		a.disc.d.info.LarkChatType = "group"
 		a.disc.d.execs = nil
+		a.disc.d.queuedDrafts = nil
 		a.markDirty()
 		tt.Resize(1360, 1200)
 		settle(tt)
@@ -634,6 +645,7 @@ app版号：703
 	a.disc.d.execs = nil
 	a.disc.d.perms = nil
 	a.disc.d.progress = nil
+	a.disc.d.queuedDrafts = nil
 	a.disc.panel = false
 	a.markDirty()
 	tt.Resize(1100, 680)

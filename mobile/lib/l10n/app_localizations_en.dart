@@ -3888,6 +3888,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discQueuePreempt => 'Run now';
 
   @override
+  String get discInterruptPrev => 'Interrupt previous & run';
+
+  @override
   String discQueueManage(int count) {
     return '$count queued';
   }

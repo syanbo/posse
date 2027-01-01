@@ -2170,6 +2170,25 @@ extension _MessageViews on _DiscussionRoomState {
     ].join(' · ');
     final actions = <(String, VoidCallback)>[];
     if (discMine(x, widget.self) && writable) {
+      if (st == 'queued') {
+        final memberId = discText(x, 'member');
+        if (discIsFirstPendingForMember(state.executions, memberId, id)) {
+          final prev = discActiveExecForMember(
+            state.executions,
+            memberId,
+            excludeExecId: id,
+          );
+          if (prev != null && prev['state'] != 'starting') {
+            actions.add((
+              l.discInterruptPrev,
+              () => action('interrupt_prev', {
+                'execution': id,
+                'prevExec': prev['id'],
+              }),
+            ));
+          }
+        }
+      }
       if (['queued', 'held', 'blocked'].contains(st)) {
         actions.add((
           l.discCancel,

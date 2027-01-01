@@ -31,7 +31,6 @@ import (
 
 const (
 	discMaxDraftAttachments = 10
-	discQueueExecIDPrefix   = "exec:"
 )
 
 type discLightboxSource uint8
@@ -1526,7 +1525,7 @@ func (a *app) discTermPeekOverlay(c *ui.Context, roomKey string, ds *discDockSta
 	})
 }
 
-// --- 4. 独立圆角排队消息托盘（d.queuedDrafts + 兼容外部飞书 ExecQueued）
+// --- 4. 独立圆角排队消息托盘（仅展示未落库的本地预发送草稿 d.queuedDrafts）
 
 type discQueueSnapshotResp struct {
 	Discussion       string                    `json:"discussion"`
@@ -1667,98 +1666,7 @@ func (a *app) ensureDiscDraftThumb(roomKey string, ds *discDockState, absPath st
 	return nil
 }
 
-type discMergedQueueEntry struct {
-	draft      *store.DiscQueuedMessage
-	exec       *discExec
-	canPreempt bool
-}
-
-// discMergedQueueEntries 按服务端 dispatchMember 的真实调度顺序归并本地 queuedDrafts 与外部 ExecQueued：
-// 1) queuePaused == true 时，外部 ExecQueued 不受本地草稿暂停阻塞，排在已暂停的本地草稿之前；
-// 2) queuePaused == false 时，按同一时间轴稳定归并（dq.CreatedAt.UnixMilli() < discExecOrderKey(qx) 时草稿在前）；
-// 3) 仅位于全局未暂停队首（前方无更早未暂停本地草稿）且为成员首条待执行的 ExecQueued 才允许插队。
-func discMergedQueueEntries(d *discDetail) []discMergedQueueEntry {
-	if d == nil {
-		return nil
-	}
-	_, _, queuedExecs := discSortedPendingExecs(d)
-	if len(d.queuedDrafts) == 0 && len(queuedExecs) == 0 {
-		return nil
-	}
-	out := make([]discMergedQueueEntry, 0, len(d.queuedDrafts)+len(queuedExecs))
-	var earlierDraftAll bool
-	var earlierDraftByMember map[string]bool
-	recordDraft := func(dq store.DiscQueuedMessage) {
-		if d.queuePaused {
-			return
-		}
-		if dq.Target == "" {
-			earlierDraftAll = true
-			return
-		}
-		if earlierDraftByMember == nil {
-			earlierDraftByMember = map[string]bool{}
-		}
-		earlierDraftByMember[dq.Target] = true
-	}
-	execCanPreempt := func(qx discExec) bool {
-		if !d.queuePaused && (earlierDraftAll || earlierDraftByMember[qx.Member]) {
-			return false
-		}
-		if !d.isFirstPendingForMember(qx.Member, qx.ID) {
-			return false
-		}
-		prev := d.activeExecForMember(qx.Member, qx.ID)
-		return prev != nil && prev.State != "starting"
-	}
-
-	if d.queuePaused {
-		for i := range queuedExecs {
-			qx := queuedExecs[i]
-			out = append(out, discMergedQueueEntry{
-				exec:       &qx,
-				canPreempt: execCanPreempt(qx),
-			})
-		}
-		for i := range d.queuedDrafts {
-			dq := d.queuedDrafts[i]
-			out = append(out, discMergedQueueEntry{draft: &dq})
-		}
-		return out
-	}
-
-	di, ei := 0, 0
-	for di < len(d.queuedDrafts) && ei < len(queuedExecs) {
-		dq := d.queuedDrafts[di]
-		qx := queuedExecs[ei]
-		if dq.CreatedAt.UnixMilli() < discExecOrderKey(qx) {
-			recordDraft(dq)
-			out = append(out, discMergedQueueEntry{draft: &dq})
-			di++
-		} else {
-			out = append(out, discMergedQueueEntry{
-				exec:       &qx,
-				canPreempt: execCanPreempt(qx),
-			})
-			ei++
-		}
-	}
-	for ; di < len(d.queuedDrafts); di++ {
-		dq := d.queuedDrafts[di]
-		recordDraft(dq)
-		out = append(out, discMergedQueueEntry{draft: &dq})
-	}
-	for ; ei < len(queuedExecs); ei++ {
-		qx := queuedExecs[ei]
-		out = append(out, discMergedQueueEntry{
-			exec:       &qx,
-			canPreempt: execCanPreempt(qx),
-		})
-	}
-	return out
-}
-
-func discQueueTrayFingerprint(d *discDetail, entries []discMergedQueueEntry, busy map[string]bool) uint64 {
+func discQueueTrayFingerprint(d *discDetail, busy map[string]bool) uint64 {
 	h := fnv.New64a()
 	write := func(s string) {
 		_, _ = h.Write([]byte(s))
@@ -1772,33 +1680,16 @@ func discQueueTrayFingerprint(d *discDetail, entries []discMergedQueueEntry, bus
 	}
 	write(d.queuePauseReason)
 	write(d.queuePauseError)
-	for _, entry := range entries {
-		if entry.draft != nil {
-			dq := *entry.draft
-			write("D:" + dq.ID)
-			write(dq.Body)
-			if busy[dq.ID] {
-				write("B")
-			}
-			for _, att := range dq.Attachments {
-				write(att.ID)
-				write(att.Path)
-				write(att.Name)
-			}
-			continue
+	for _, dq := range d.queuedDrafts {
+		write("D:" + dq.ID)
+		write(dq.Body)
+		if busy[dq.ID] {
+			write("B")
 		}
-		if entry.exec != nil {
-			x := *entry.exec
-			write(discQueueExecIDPrefix + x.ID)
-			write(x.Message)
-			if entry.canPreempt {
-				if prev := d.activeExecForMember(x.Member, x.ID); prev != nil {
-					write("PRE:" + prev.ID)
-				}
-			}
-			if busy[discQueueExecIDPrefix+x.ID] {
-				write("B")
-			}
+		for _, att := range dq.Attachments {
+			write(att.ID)
+			write(att.Path)
+			write(att.Name)
 		}
 	}
 	if busy["resume"] {
@@ -1831,158 +1722,69 @@ func (a *app) discQueueTray(c *ui.Context, roomKey string, ds *discDockState) {
 			theme:     currentTheme(c),
 			locale:    clockLocale(c.Locale(), c.Region().Get().HourCycle),
 		}
-		if d == nil || !d.writable() {
-			return k
-		}
-		entries := discMergedQueueEntries(d)
-		if len(entries) == 0 {
+		if d == nil || !d.writable() || len(d.queuedDrafts) == 0 {
 			return k
 		}
 		k.show = true
-		k.count = len(entries)
+		k.count = len(d.queuedDrafts)
 		k.paused = d.queuePaused
 		k.waiting = len(d.perms) > 0 || d.hasLiveWaiting()
-		k.sig = discQueueTrayFingerprint(d, entries, ds.queueBusy)
+		k.sig = discQueueTrayFingerprint(d, ds.queueBusy)
 		return k
 	}, func(k queueTrayKey) {
 		d := a.discDetailFor(roomKey)
-		if !k.show || d == nil {
-			ds.pruneDiscQueueThumbs(nil)
-			return
-		}
-		entries := discMergedQueueEntries(d)
-		if len(entries) == 0 {
+		if !k.show || d == nil || len(d.queuedDrafts) == 0 {
 			ds.pruneDiscQueueThumbs(nil)
 			return
 		}
 		m := locales.In(k.locale)
 		keepThumbs := map[string]struct{}{}
-		items := make([]chatQueueTrayItem, 0, len(entries))
-		execMap := make(map[string]discExec)
+		items := make([]chatQueueTrayItem, 0, len(d.queuedDrafts))
 
-		for _, entry := range entries {
-			if entry.draft != nil {
-				dq := *entry.draft
-				var imgAtts []store.Attachment
-				for _, att := range dq.Attachments {
-					if isDiscAttachmentImage(att.Name, att.Type) {
-						imgAtts = append(imgAtts, att)
-					}
+		for _, dq := range d.queuedDrafts {
+			var imgAtts []store.Attachment
+			for _, att := range dq.Attachments {
+				if isDiscAttachmentImage(att.Name, att.Type) {
+					imgAtts = append(imgAtts, att)
 				}
-				thumbs := make([]chatQueueTrayThumb, len(imgAtts))
-				for ti, imgAtt := range imgAtts {
-					abs := a.resolveDiscAttachmentAbsPath(d, imgAtt.Path)
-					if abs != "" {
-						keepThumbs[abs] = struct{}{}
-					}
-					var bm *ui.Bitmap
-					if ti < chatQueueMaxVisibleThumbs && abs != "" {
-						bm = a.ensureDiscQueueThumb(roomKey, ds, abs)
-					}
-					thumbs[ti] = chatQueueTrayThumb{
-						Bitmap: bm,
-						Label:  cmp.Or(imgAtt.Name, m.ChatLightboxTitle()),
-					}
-				}
-				summary := oneLine(dq.Body)
-				muted := false
-				if summary == "" {
-					muted = true
-					if len(imgAtts) > 0 {
-						summary = m.ChatQueueImageOnlyLabel(len(imgAtts))
-					} else if len(dq.Attachments) > 0 {
-						summary = m.ChatQueueAttachmentsCount(len(dq.Attachments))
-					} else {
-						summary = dq.ID
-					}
-				}
-				items = append(items, chatQueueTrayItem{
-					ID:           dq.ID,
-					Summary:      summary,
-					SummaryMuted: muted,
-					Thumbs:       thumbs,
-					Busy:         ds.isQueueBusy(dq.ID),
-				})
-				continue
 			}
-			if entry.exec != nil {
-				qx := *entry.exec
-				itemID := discQueueExecIDPrefix + qx.ID
-				execMap[itemID] = qx
-				pm := d.msg(qx.Message)
-				var thumbs []chatQueueTrayThumb
-				var imgAtts []discAttachment
-				if pm != nil {
-					for _, att := range pm.Attachments {
-						if isDiscAttachmentImage(att.Name, att.Type) {
-							imgAtts = append(imgAtts, att)
-						}
-					}
-					thumbs = make([]chatQueueTrayThumb, len(imgAtts))
-					for ti, imgAtt := range imgAtts {
-						abs := a.resolveDiscAttachmentAbsPath(d, imgAtt.Path)
-						if abs != "" {
-							keepThumbs[abs] = struct{}{}
-						}
-						var bm *ui.Bitmap
-						if ti < chatQueueMaxVisibleThumbs && abs != "" {
-							bm = a.ensureDiscQueueThumb(roomKey, ds, abs)
-						}
-						thumbs[ti] = chatQueueTrayThumb{
-							Bitmap: bm,
-							Label:  cmp.Or(imgAtt.Name, m.ChatLightboxTitle()),
-						}
-					}
+			thumbs := make([]chatQueueTrayThumb, len(imgAtts))
+			for ti, imgAtt := range imgAtts {
+				abs := a.resolveDiscAttachmentAbsPath(d, imgAtt.Path)
+				if abs != "" {
+					keepThumbs[abs] = struct{}{}
 				}
-				summary := ""
-				if pm != nil {
-					summary = oneLine(pm.Body)
+				var bm *ui.Bitmap
+				if ti < chatQueueMaxVisibleThumbs && abs != "" {
+					bm = a.ensureDiscQueueThumb(roomKey, ds, abs)
 				}
-				muted := false
-				if summary == "" {
-					muted = true
-					if len(imgAtts) > 0 {
-						summary = m.ChatQueueImageOnlyLabel(len(imgAtts))
-					} else if pm != nil && len(pm.Attachments) > 0 {
-						summary = m.ChatQueueAttachmentsCount(len(pm.Attachments))
-					} else {
-						summary = qx.ID
-					}
+				thumbs[ti] = chatQueueTrayThumb{
+					Bitmap: bm,
+					Label:  cmp.Or(imgAtt.Name, m.ChatLightboxTitle()),
 				}
-				sourceTag := ""
-				if d.info.Lark {
-					switch d.info.LarkChatType {
-					case "task":
-						sourceTag = m.BotsLarkTaskBadge()
-					case "group":
-						sourceTag = m.DiscLarkSource()
-					default:
-						sourceTag = m.DiscPermSourceFeishu()
-					}
-				} else if pm != nil && pm.AuthorName != "" && pm.AuthorID != a.selfID(d) {
-					sourceTag = pm.AuthorName
-				}
-				items = append(items, chatQueueTrayItem{
-					ID:           itemID,
-					Summary:      summary,
-					SummaryMuted: muted,
-					SourceTag:    sourceTag,
-					Thumbs:       thumbs,
-					Busy:         ds.isQueueBusy(itemID),
-					HideSendNow:  !entry.canPreempt,
-					HideEdit:     true,
-				})
 			}
+			summary := oneLine(dq.Body)
+			muted := false
+			if summary == "" {
+				muted = true
+				if len(imgAtts) > 0 {
+					summary = m.ChatQueueImageOnlyLabel(len(imgAtts))
+				} else if len(dq.Attachments) > 0 {
+					summary = m.ChatQueueAttachmentsCount(len(dq.Attachments))
+				} else {
+					summary = dq.ID
+				}
+			}
+			items = append(items, chatQueueTrayItem{
+				ID:           dq.ID,
+				Summary:      summary,
+				SummaryMuted: muted,
+				Thumbs:       thumbs,
+				Busy:         ds.isQueueBusy(dq.ID),
+			})
 		}
 
 		ds.pruneDiscQueueThumbs(keepThumbs)
-
-		var onResume func()
-		if len(d.queuedDrafts) > 0 {
-			onResume = func() {
-				a.resumeDiscQueue(roomKey, ds)
-			}
-		}
 
 		chatQueueTrayView(chatQueueTrayConfig{
 			Items:       items,
@@ -2000,101 +1802,23 @@ func (a *app) discQueueTray(c *ui.Context, roomKey string, ds *discDockState) {
 				ds.queueCollapsed = !ds.queueCollapsed
 				ds.bumpQueue()
 			},
-			OnResume: onResume,
+			OnResume: func() {
+				a.resumeDiscQueue(roomKey, ds)
+			},
 			OnOpenThumb: func(itemID string, pos, imgIdx int) {
 				det := a.discDetailFor(roomKey)
 				if det == nil {
 					return
 				}
-				if strings.HasPrefix(itemID, discQueueExecIDPrefix) {
-					if qx, ok := execMap[itemID]; ok {
-						if pm := det.msg(qx.Message); pm != nil {
-							idx := 0
-							for _, att := range pm.Attachments {
-								if !isDiscAttachmentImage(att.Name, att.Type) {
-									continue
-								}
-								if idx == imgIdx {
-									if abs := a.resolveDiscAttachmentAbsPath(det, att.Path); abs != "" {
-										a.openDiscImage(abs)
-										a.markDirty()
-									}
-									return
-								}
-								idx++
-							}
-						}
-					}
-					return
-				}
 				a.openDiscQueueLightbox(roomKey, det, ds, itemID, pos, imgIdx)
 			},
 			OnSendNow: func(itemID string) {
-				if strings.HasPrefix(itemID, discQueueExecIDPrefix) {
-					if ds.isQueueBusy(itemID) {
-						return
-					}
-					det := a.discDetailFor(roomKey)
-					if qx, ok := execMap[itemID]; ok && det != nil {
-						if prev := det.activeExecForMember(qx.Member, qx.ID); prev != nil && prev.State != "starting" {
-							ds.dismissEndedBGTasks(a)
-							ds.setQueueBusy(itemID, true)
-							owner := a.windowOwner()
-							if owner == nil {
-								owner = a
-							}
-							q := owner.discussionRequest()
-							execID, prevID := qx.ID, prev.ID
-							go func() {
-								err := q.call("discussion.interrupt_prev", map[string]any{"execution": execID, "prevExec": prevID}, nil, 15*time.Second)
-								owner.update(func() {
-									ds.setQueueBusy(itemID, false)
-									if err != nil {
-										ds.composerErr = errtext.Text(err)
-										ds.bumpComp()
-									}
-								})
-								q.refresh()
-							}()
-						}
-					}
-					return
-				}
 				a.sendNowDiscQueueItem(roomKey, ds, itemID)
 			},
 			OnEdit: func(itemID string) {
-				if strings.HasPrefix(itemID, discQueueExecIDPrefix) {
-					return
-				}
 				a.recallDiscQueueItem(roomKey, ds, itemID)
 			},
 			OnRemove: func(itemID string) {
-				if strings.HasPrefix(itemID, discQueueExecIDPrefix) {
-					if ds.isQueueBusy(itemID) {
-						return
-					}
-					if qx, ok := execMap[itemID]; ok {
-						ds.setQueueBusy(itemID, true)
-						owner := a.windowOwner()
-						if owner == nil {
-							owner = a
-						}
-						q := owner.discussionRequest()
-						execID := qx.ID
-						go func() {
-							err := q.call("discussion.cancel", map[string]any{"execution": execID}, nil, 15*time.Second)
-							owner.update(func() {
-								ds.setQueueBusy(itemID, false)
-								if err != nil {
-									ds.composerErr = errtext.Text(err)
-									ds.bumpComp()
-								}
-							})
-							q.refresh()
-						}()
-					}
-					return
-				}
 				a.removeDiscQueueItem(roomKey, ds, itemID, "")
 			},
 		})
@@ -2744,12 +2468,11 @@ func (a *app) resolveDiscLightboxImages(roomKey string, d *discDetail, ds *discD
 		if d == nil {
 			return nil, 0
 		}
-		entries := discMergedQueueEntries(d)
-		for i, entry := range entries {
-			if entry.draft == nil || entry.draft.ID != ds.lightbox.itemID {
+		for i, dq := range d.queuedDrafts {
+			if dq.ID != ds.lightbox.itemID {
 				continue
 			}
-			for _, att := range entry.draft.Attachments {
+			for _, att := range dq.Attachments {
 				if !isDiscAttachmentImage(att.Name, att.Type) {
 					continue
 				}

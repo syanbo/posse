@@ -227,24 +227,7 @@ class DiscContextBrief {
   );
 }
 
-/// 讨论排队托盘中按服务端真实调度序归并后的单条记录：本地待发草稿或外部入队执行。
-class DiscMergedQueueEntry {
-  const DiscMergedQueueEntry({
-    this.draft,
-    this.exec,
-    this.canPreempt = false,
-  });
-
-  final DiscJson? draft;
-  final DiscJson? exec;
-  final bool canPreempt;
-
-  bool get isDraft => draft != null;
-  String get id =>
-      draft != null ? discText(draft!, 'id') : discText(exec ?? const {}, 'id');
-}
-
-/// 读取讨论消息或草稿的时间戳（毫秒），兼容 `createdAtMs` 与 RFC3339 `createdAt`。
+/// 读取讨论消息或执行的时间戳（毫秒），兼容 `createdAtMs` 与 RFC3339 `createdAt`。
 int discTimestampMs(DiscJson m) {
   final ms = discInt(m, 'createdAtMs');
   if (ms > 0) return ms;
@@ -260,102 +243,50 @@ int discExecOrderKey(DiscJson x) {
   return discTimestampMs(x);
 }
 
-/// 按服务端与桌面端 `discMergedQueueEntries` 严格同构的真实调度序归并本地排队草稿与外部飞书 `ExecQueued`：
-/// - 暂停态：外部入队执行照常派发，排在前面；已暂停的本地草稿排在后面；
-/// - 非暂停态：按时间戳与 `queueOrder` 稳定归并（严格 `<` 时本地草稿在前，否则外部执行在前）。
-List<DiscMergedQueueEntry> mergeDiscQueueEntries({
-  required List<DiscJson> queuedDrafts,
-  required List<DiscJson> executions,
-  required bool queuePaused,
-  String self = '',
+/// 返回指定成员当前处于活跃态（starting/running/waiting）的执行。
+DiscJson? discActiveExecForMember(
+  List<DiscJson> executions,
+  String memberId, {
+  String excludeExecId = '',
 }) {
-  final queuedExecs = executions
-      .where(
-        (x) =>
-            x['state'] == 'queued' && (self.isEmpty || discMine(x, self)),
-      )
-      .toList();
-  queuedExecs.sort((a, b) {
-    final cmp = discExecOrderKey(a).compareTo(discExecOrderKey(b));
-    if (cmp != 0) return cmp;
-    return discText(a, 'id').compareTo(discText(b, 'id'));
-  });
-  if (queuedDrafts.isEmpty && queuedExecs.isEmpty) return const [];
-
-  var earlierDraftAll = false;
-  final earlierDraftByMember = <String>{};
-  void recordDraft(DiscJson dq) {
-    if (queuePaused) return;
-    final target = discText(dq, 'target');
-    if (target.isEmpty) {
-      earlierDraftAll = true;
-      return;
+  if (memberId.isEmpty) return null;
+  for (final x in executions) {
+    final id = discText(x, 'id');
+    if (discText(x, 'member') == memberId &&
+        id != excludeExecId &&
+        const {'starting', 'running', 'waiting'}.contains(x['state'])) {
+      return x;
     }
-    earlierDraftByMember.add(target);
   }
+  return null;
+}
 
-  bool isFirstPendingForMember(String member, String execId) {
-    for (final qx in queuedExecs) {
-      if (discText(qx, 'member') == member) {
-        return discText(qx, 'id') == execId;
+/// 报告 `execId` 是否是该成员待执行队列（queued/held/blocked）里的最前一条，
+/// 排序键与桌面端及服务端调度一致（`queueOrder` 优先，回退 `createdAt` 毫秒）。
+bool discIsFirstPendingForMember(
+  List<DiscJson> executions,
+  String memberId,
+  String execId,
+) {
+  if (memberId.isEmpty || execId.isEmpty) return false;
+  final cur = executions.where((x) => discText(x, 'id') == execId).firstOrNull;
+  if (cur == null) return false;
+  final curKey = discExecOrderKey(cur);
+  final curTs = discTimestampMs(cur);
+  for (final x in executions) {
+    final xid = discText(x, 'id');
+    if (discText(x, 'member') != memberId || xid == execId) continue;
+    if (!const {'queued', 'held', 'blocked'}.contains(x['state'])) continue;
+    final xKey = discExecOrderKey(x);
+    if (xKey < curKey) return false;
+    if (xKey == curKey) {
+      final xTs = discTimestampMs(x);
+      if (xTs < curTs || (xTs == curTs && xid.compareTo(execId) < 0)) {
+        return false;
       }
     }
-    return false;
   }
-
-  bool execCanPreempt(DiscJson qx) {
-    final member = discText(qx, 'member');
-    final id = discText(qx, 'id');
-    if (!queuePaused &&
-        (earlierDraftAll || earlierDraftByMember.contains(member))) {
-      return false;
-    }
-    if (!isFirstPendingForMember(member, id)) return false;
-    for (final x in executions) {
-      if (discText(x, 'id') == id) continue;
-      if (discText(x, 'member') != member) continue;
-      final st = discText(x, 'state');
-      if (st == 'running' || st == 'waiting') return true;
-      if (st == 'starting') return false;
-    }
-    return false;
-  }
-
-  final out = <DiscMergedQueueEntry>[];
-  if (queuePaused) {
-    for (final qx in queuedExecs) {
-      out.add(DiscMergedQueueEntry(exec: qx, canPreempt: execCanPreempt(qx)));
-    }
-    for (final dq in queuedDrafts) {
-      out.add(DiscMergedQueueEntry(draft: dq));
-    }
-    return out;
-  }
-
-  var di = 0;
-  var ei = 0;
-  while (di < queuedDrafts.length && ei < queuedExecs.length) {
-    final dq = queuedDrafts[di];
-    final qx = queuedExecs[ei];
-    if (discTimestampMs(dq) < discExecOrderKey(qx)) {
-      recordDraft(dq);
-      out.add(DiscMergedQueueEntry(draft: dq));
-      di++;
-    } else {
-      out.add(DiscMergedQueueEntry(exec: qx, canPreempt: execCanPreempt(qx)));
-      ei++;
-    }
-  }
-  while (di < queuedDrafts.length) {
-    final dq = queuedDrafts[di++];
-    recordDraft(dq);
-    out.add(DiscMergedQueueEntry(draft: dq));
-  }
-  while (ei < queuedExecs.length) {
-    final qx = queuedExecs[ei++];
-    out.add(DiscMergedQueueEntry(exec: qx, canPreempt: execCanPreempt(qx)));
-  }
-  return out;
+  return true;
 }
 
 /// 消息窗口与讨论版本分开：读旧历史时只更新状态，不把新增消息拼到旧页后面。
