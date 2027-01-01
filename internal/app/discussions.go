@@ -4709,9 +4709,12 @@ func (a *app) discComposerWithHold(d0 *discDetail, discHold *dragHoldState, disc
 					}
 				}
 				if k.Key == ui.KeyEscape && k.Mods == 0 {
-					if strings.TrimSpace(txt) == "" && a.discActiveExec(d) != nil {
-						a.stopDiscActiveExec(roomKey, d, ds)
-						return true
+					if strings.TrimSpace(txt) == "" {
+						// 仅中断正在运行中的执行，避免 waiting 态等待用户回复或审批时误杀机器人。
+						if exec := a.discActiveExec(d); exec != nil && exec.State == "running" {
+							a.stopDiscActiveExec(roomKey, d, ds)
+							return true
+						}
 					}
 					return false
 				}

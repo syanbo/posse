@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -1771,6 +1772,19 @@ func (a *app) onPluginSurfaceCursor(cur plugin.SurfaceCursor) {
 	})
 }
 
+func isPluginDaemonNotReadyErr(err error) bool {
+	return isDialError(err) || errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "daemon is still starting")
+}
+
+// refreshPluginDevicesOnDaemonReady 在本机常驻进程首次就绪或断线重连后补刷尚未成功的设备列表。
+func (a *app) refreshPluginDevicesOnDaemonReady() {
+	owner := a.windowOwner()
+	st := &owner.pluginDev
+	if (st.lastRefresh.IsZero() || st.err != "") && !st.refreshing {
+		owner.refreshPluginDevices()
+	}
+}
+
 // refreshPluginDevices 从本机 possed 聚合所有已启用设备插件的在线与离线设备列表。
 func (a *app) refreshPluginDevices() {
 	owner := a.windowOwner()
@@ -1792,8 +1806,11 @@ func (a *app) refreshPluginDevices() {
 		err := c.Call(ctx, "plugin.devices", nil, &res)
 		owner.runOnMain(func() {
 			st.refreshing = false
-			st.lastRefresh = time.Now()
 			if err != nil {
+				// 冷启动常驻进程尚未完成首轮加载且浮层未打开时，拨号/未就绪错误不闪红点。
+				if !owner.loaded && !st.popOpen && isPluginDaemonNotReadyErr(err) {
+					return
+				}
 				nextErr := errtext.Text(err)
 				if st.err != nextErr || st.popOpen {
 					st.err = nextErr
@@ -1801,6 +1818,7 @@ func (a *app) refreshPluginDevices() {
 				}
 				return
 			}
+			st.lastRefresh = time.Now()
 			next := sortPluginDevices(res.Devices)
 			changed := st.err != "" || !reflect.DeepEqual(st.devices, next)
 			st.err = ""
@@ -3274,6 +3292,7 @@ func (a *app) pluginDeviceChip(w *workspace) {
 	b.OnClick(func() {
 		next := !st.popOpen
 		if next {
+			owner.closeSnippets()
 			owner.refreshPluginDevices()
 		}
 		popSig.Set(next)

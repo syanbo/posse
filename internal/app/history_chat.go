@@ -68,8 +68,20 @@ func (d *historyDetail) applyReload(next *historyDetail) bool {
 	if len(d.ChatMessages) == 0 || len(next.ChatMessages) == 0 {
 		return false
 	}
+	sameMsgCount := len(next.Messages) == len(d.Messages)
+	if next.MessageCount > 0 || d.MessageCount > 0 {
+		nextCount := next.MessageCount
+		if nextCount <= 0 {
+			nextCount = len(next.Messages)
+		}
+		curCount := d.MessageCount
+		if curCount <= 0 {
+			curCount = len(d.Messages)
+		}
+		sameMsgCount = nextCount == curCount
+	}
 	sameTail := next.ChatEnd == d.ChatEnd &&
-		len(next.Messages) == len(d.Messages) &&
+		sameMsgCount &&
 		next.Session.UpdatedAt.Equal(d.Session.UpdatedAt)
 	if !sameTail {
 		return false
@@ -77,6 +89,12 @@ func (d *historyDetail) applyReload(next *historyDetail) bool {
 	d.Terminal = next.Terminal
 	d.Context = next.Context
 	d.Session = next.Session
+	if next.MessageCount > 0 {
+		d.MessageCount = next.MessageCount
+	}
+	if len(next.Subagents) > 0 {
+		d.Subagents = next.Subagents
+	}
 	next.closeImages()
 	return true
 }
@@ -225,6 +243,7 @@ func (d *historyDetail) loadOlderChat(a *app, manual bool) {
 			"session":       sess.ID,
 			"path":          sess.Path,
 			"chat":          true,
+			"chatOnly":      true,
 			"chatLimit":     historyChatLoadOlderLimit,
 			"chatUnits":     historyChatLoadOlderUnits,
 			"chatMaxRaw":    historyChatLoadOlderMaxRaw,
@@ -335,9 +354,13 @@ func mapHistorySubagents(d *historyDetail, model *chatTranscriptModel) (map[stri
 	if d == nil || model == nil {
 		return nil, nil
 	}
+	source := d.Messages
+	if len(d.Subagents) > 0 {
+		source = d.Subagents
+	}
 	seenPath := map[string]bool{}
 	var subs []history.Message
-	for _, m := range d.Messages {
+	for _, m := range source {
 		if m.ChildPath == "" || seenPath[m.ChildPath] {
 			continue
 		}
@@ -657,31 +680,46 @@ func (a *app) renderHistoryChatTranscript(pane ui.Element, d *historyDetail, scr
 
 		inFocusedPane := func() bool {
 			if isWorkspaceSurface {
-				return paneIdx < 0 || paneIdx == a.pane
+				curPaneIdx, _ := a.historyChatPaneIdx(d)
+				return curPaneIdx < 0 || curPaneIdx == a.pane
 			}
 			return stage.Valid() && stage.FocusWithin()
 		}
 
 		if isWorkspaceSurface {
-			// 工作区历史标签 / 讨论室子标签 / 休眠预览对齐活跃 B 面注册窗口级 ⌘F/⌘G/⇧⌘G，打开后无需先点正文即可直按 ⌘F。
-			a.bindShortcut("editor.find", func() {
-				if inFocusedPane() && !a.focusInOtherPane() {
-					a.openChatFind(cv)
+			// 仅在当前历史/休眠预览位于焦点分屏时注册窗口级 ⌘F/⌘G/⇧⌘G，对齐 session_card.go 防止非焦点分屏劫持查找。
+			type histFindShortcutKey struct {
+				open      bool
+				focusPane bool
+				keysVer   int
+			}
+			ui.DynamicOn(func() histFindShortcutKey {
+				a.sigs.track()
+				open := cv.findOpenSig != nil && cv.findOpenSig.Get()
+				return histFindShortcutKey{
+					open:      open,
+					focusPane: inFocusedPane(),
+					keysVer:   a.keysVer,
 				}
-			})
-			ui.DynamicOn(func() bool {
-				return cv.findOpenSig != nil && cv.findOpenSig.Get()
-			}, func(open bool) {
-				if !open {
+			}, func(k histFindShortcutKey) {
+				if !k.focusPane {
+					return
+				}
+				a.bindShortcut("editor.find", func() {
+					if !a.focusInOtherPane() {
+						a.openChatFind(cv)
+					}
+				})
+				if !k.open {
 					return
 				}
 				a.bindShortcut("editor.findNext", func() {
-					if inFocusedPane() && !a.focusInOtherPane() {
+					if !a.focusInOtherPane() {
 						a.stepChatFind(cv, 1)
 					}
 				})
 				a.bindShortcut("editor.findPrevious", func() {
-					if inFocusedPane() && !a.focusInOtherPane() {
+					if !a.focusInOtherPane() {
 						a.stepChatFind(cv, -1)
 					}
 				})
@@ -945,6 +983,7 @@ func historyChatParams(s history.Session, hitSeq int) map[string]any {
 		"session":   s.ID,
 		"context":   true,
 		"chat":      true,
+		"chatOnly":  true,
 		"chatLimit": limit,
 	}
 	if units > 0 {

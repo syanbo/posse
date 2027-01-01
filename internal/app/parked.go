@@ -76,6 +76,7 @@ func (a *app) previewParked(wsID string, term terminalInfo) {
 			"session":   sid,
 			"context":   true,
 			"chat":      true,
+			"chatOnly":  true,
 			"chatLimit": historyChatInitialLimit,
 		}, &d)
 		cancel()

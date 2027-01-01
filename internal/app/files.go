@@ -1110,16 +1110,9 @@ type imageTooLarge struct{ w, h int }
 func (e imageTooLarge) Error() string { return fmt.Sprintf("image is %dx%d pixels", e.w, e.h) }
 
 // decodeDocImage 解码文件标签里预览的图片；动图另外给出播放器，pi.Img 是它的第一帧。
-// 先流式读文件头校验尺寸，超限时直接拒解而不把整份大文件读入 Go 堆；只有系统认得的格式照旧解码。
+// 先非阻塞校验文件大小与文件头像素/单边上限，再单次限长读盘，防止超大文件或超高像素图打爆堆内存。
 func decodeDocImage(path string) (media.PreviewImage, *animPlayer, error) {
-	if f, err := os.Open(path); err == nil {
-		cfg, _, cfgErr := image.DecodeConfig(f)
-		f.Close()
-		if cfgErr == nil && (cfg.Width*cfg.Height > docImageMaxPixels || cfg.Width > docImageMaxSide || cfg.Height > docImageMaxSide) {
-			return media.PreviewImage{}, nil, imageTooLarge{cfg.Width, cfg.Height}
-		}
-	}
-	b, err := os.ReadFile(path)
+	b, _, err := readBoundedImageFile(path, mediaMaxFileBytes, docImageMaxPixels, docImageMaxSide)
 	if err != nil {
 		return media.PreviewImage{}, nil, err
 	}
@@ -1128,7 +1121,7 @@ func decodeDocImage(path string) (media.PreviewImage, *animPlayer, error) {
 
 func decodeDocImageBytes(b []byte) (media.PreviewImage, *animPlayer, error) {
 	if cfg, _, err := image.DecodeConfig(bytes.NewReader(b)); err == nil &&
-		(cfg.Width*cfg.Height > docImageMaxPixels || cfg.Width > docImageMaxSide || cfg.Height > docImageMaxSide) {
+		(int64(cfg.Width)*int64(cfg.Height) > docImageMaxPixels || cfg.Width > docImageMaxSide || cfg.Height > docImageMaxSide) {
 		return media.PreviewImage{}, nil, imageTooLarge{cfg.Width, cfg.Height}
 	}
 	if anim, a, err := newAnimPlayer(b, 0); anim != nil && err == nil {

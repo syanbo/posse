@@ -2523,6 +2523,9 @@ func (a *app) openChangedChatFileFor(termID string, cv *sessionCardView, absPath
 		a.openLocalMediaLightbox(absPath, func() {
 			a.openChatFileTab(termID, cv, absPath, 0)
 		})
+		if termID != "" && a.discView.open {
+			a.discView.ownerKey = "term:" + termID
+		}
 		return
 	}
 	a.openChatFileTab(termID, cv, absPath, line)

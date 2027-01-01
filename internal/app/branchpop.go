@@ -53,6 +53,7 @@ type branchInfo struct {
 
 // openBranches 打开工作区的分支弹窗，并在后台读分支。
 func (a *app) openBranches(w *workspace) {
+	a.closeSnippets()
 	v := a.filesFor(w)
 	a.branchPop = &branchPopup{ws: w.ID, hl: -1}
 	a.withRepos(v, func() { a.loadBranches(v.git) })

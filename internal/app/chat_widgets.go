@@ -1377,8 +1377,13 @@ func chatTodoBarView(cfg chatTodoBarConfig) {
 	slotKey := cmp.Or(cfg.SlotKey, "chat-todo-bar-slot")
 	if cfg.Read != nil {
 		c := ui.Current()
+		// 单次响应式周期只求值一次 cfg.Read，消除 7 个子块重复加锁、过滤与 FNV 哈希。
+		snapMemo := ui.NewMemoFunc(cfg.Read, func(a, b chatTodoBarSnapshot) bool {
+			return !a.Visible && !b.Visible
+		})
+		read := snapMemo.Get
 		ui.Show(func() bool {
-			return cfg.Read().Visible
+			return read().Visible
 		}, func() {
 			slot := ui.Box().Key(slotKey).Style(
 				style.Width(style.Fill),
@@ -1386,7 +1391,7 @@ func chatTodoBarView(cfg chatTodoBarConfig) {
 				style.NoShrink(true),
 				style.Overflow(style.Clip),
 				style.Dynamic(func() style.Attr {
-					if cfg.Read().MaxWidth > 0 {
+					if read().MaxWidth > 0 {
 						return style.Padding(0, 24)
 					}
 					return style.Padding(0)
@@ -1400,7 +1405,7 @@ func chatTodoBarView(cfg chatTodoBarConfig) {
 					style.Width(style.Fill),
 					style.MinWidth(0),
 					style.Dynamic(func() style.Attr {
-						if mw := cfg.Read().MaxWidth; mw > 0 {
+						if mw := read().MaxWidth; mw > 0 {
 							return style.MaxWidth(mw)
 						}
 						return style.Of()
@@ -1409,7 +1414,7 @@ func chatTodoBarView(cfg chatTodoBarConfig) {
 				inner.Children(func() {
 					box := ui.Column().Key("chat-todo-bar").Style(
 						style.Dynamic(func() style.Attr {
-							th := cfg.Read().Theme
+							th := read().Theme
 							if th == nil {
 								th = currentTheme(c)
 							}
@@ -1436,7 +1441,7 @@ func chatTodoBarView(cfg chatTodoBarConfig) {
 						var lastHK headKey
 						var headSnap chatTodoBarSnapshot
 						ui.DynamicOn(func() headKey {
-							s := cfg.Read()
+							s := read()
 							if !s.Visible {
 								// 退场动画期间保持最后可见快照不清空，避免 240ms 退场过程变空白。
 								return lastHK
@@ -1459,7 +1464,7 @@ func chatTodoBarView(cfg chatTodoBarConfig) {
 						})
 
 						ui.Show(func() bool {
-							s := cfg.Read()
+							s := read()
 							return s.Visible && !s.Collapsed
 						}, func() {
 							listWrap := ui.Column().Key("chat-todo-list").Style(
@@ -1480,7 +1485,7 @@ func chatTodoBarView(cfg chatTodoBarConfig) {
 								var lastLK listKey
 								var listSnap chatTodoBarSnapshot
 								ui.DynamicOn(func() listKey {
-									s := cfg.Read()
+									s := read()
 									if !s.Visible || s.Collapsed {
 										return lastLK
 									}
@@ -1935,8 +1940,13 @@ func chatTasksBarView(cfg chatTasksBarConfig) {
 	slotKey := cmp.Or(cfg.SlotKey, "chat-tasks-bar-slot")
 	if cfg.Read != nil {
 		c := ui.Current()
+		// 单次响应式周期只求值一次 cfg.Read，消除 7 个子块重复加锁、过滤与 FNV 哈希。
+		snapMemo := ui.NewMemoFunc(cfg.Read, func(a, b chatTasksBarSnapshot) bool {
+			return !a.Visible && !b.Visible
+		})
+		read := snapMemo.Get
 		ui.Show(func() bool {
-			return cfg.Read().Visible
+			return read().Visible
 		}, func() {
 			slot := ui.Box().Key(slotKey).Style(
 				style.Width(style.Fill),
@@ -1944,7 +1954,7 @@ func chatTasksBarView(cfg chatTasksBarConfig) {
 				style.NoShrink(true),
 				style.Overflow(style.Clip),
 				style.Dynamic(func() style.Attr {
-					if cfg.Read().MaxWidth > 0 {
+					if read().MaxWidth > 0 {
 						return style.Padding(0, 24)
 					}
 					return style.Padding(0)
@@ -1958,7 +1968,7 @@ func chatTasksBarView(cfg chatTasksBarConfig) {
 					style.Width(style.Fill),
 					style.MinWidth(0),
 					style.Dynamic(func() style.Attr {
-						if mw := cfg.Read().MaxWidth; mw > 0 {
+						if mw := read().MaxWidth; mw > 0 {
 							return style.MaxWidth(mw)
 						}
 						return style.Of()
@@ -1967,7 +1977,7 @@ func chatTasksBarView(cfg chatTasksBarConfig) {
 				inner.Children(func() {
 					box := ui.Column().Key("chat-tasks-bar").Style(
 						style.Dynamic(func() style.Attr {
-							th := cfg.Read().Theme
+							th := read().Theme
 							if th == nil {
 								th = currentTheme(c)
 							}
@@ -1992,7 +2002,7 @@ func chatTasksBarView(cfg chatTasksBarConfig) {
 						var lastHK headKey
 						var headSnap chatTasksBarSnapshot
 						ui.DynamicOn(func() headKey {
-							s := cfg.Read()
+							s := read()
 							if !s.Visible {
 								return lastHK
 							}
@@ -2012,7 +2022,7 @@ func chatTasksBarView(cfg chatTasksBarConfig) {
 						})
 
 						ui.Show(func() bool {
-							s := cfg.Read()
+							s := read()
 							return s.Visible && !s.Collapsed
 						}, func() {
 							listWrap := ui.Column().Key("chat-tasks-list").Style(
@@ -2031,7 +2041,7 @@ func chatTasksBarView(cfg chatTasksBarConfig) {
 								var lastLK listKey
 								var listSnap chatTasksBarSnapshot
 								ui.DynamicOn(func() listKey {
-									s := cfg.Read()
+									s := read()
 									if !s.Visible || s.Collapsed {
 										return lastLK
 									}

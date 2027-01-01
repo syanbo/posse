@@ -1065,6 +1065,7 @@ func (a *app) startPluginSubscription() {
 				}
 			}
 			backoff = 500 * time.Millisecond
+			owner.runOnMainQuiet(owner.refreshPluginDevicesOnDaemonReady)
 			owner.readPluginEvents(ctx, conn, r)
 			_ = conn.Close()
 		}

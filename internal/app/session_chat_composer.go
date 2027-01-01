@@ -406,22 +406,22 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 						return true
 					}
 				}
-				if items := a.chatSlashItems(c, termID, cv, txt); len(items) > 0 {
-					switch k.Key {
-					case ui.KeyUp:
-						if cv.comp.slashHot > 0 {
-							cv.comp.slashHot--
-						} else {
-							cv.comp.slashHot = len(items) - 1
-						}
-						cv.setSlashHot(cv.comp.slashHot)
-						return true
-					case ui.KeyDown:
-						cv.comp.slashHot = (cv.comp.slashHot + 1) % len(items)
-						cv.setSlashHot(cv.comp.slashHot)
-						return true
-					case ui.KeyTab, ui.KeyEnter:
-						if k.Mods == 0 {
+				if k.Mods == 0 {
+					if items := a.chatSlashItems(c, termID, cv, txt); len(items) > 0 {
+						switch k.Key {
+						case ui.KeyUp:
+							if cv.comp.slashHot > 0 {
+								cv.comp.slashHot--
+							} else {
+								cv.comp.slashHot = len(items) - 1
+							}
+							cv.setSlashHot(cv.comp.slashHot)
+							return true
+						case ui.KeyDown:
+							cv.comp.slashHot = (cv.comp.slashHot + 1) % len(items)
+							cv.setSlashHot(cv.comp.slashHot)
+							return true
+						case ui.KeyTab, ui.KeyEnter:
 							idx := min(max(cv.comp.slashHot, 0), len(items)-1)
 							item := items[idx]
 							// 用 TextKey.Replace 直接替换全文，保证光标自动落在新命令末尾而非卡在词中。
@@ -432,11 +432,11 @@ func (a *app) chatComposerDock(c *ui.Context, termID string, cv *sessionCardView
 							cv.bumpComp()
 							a.scheduleChatDraftSave(termID, cv)
 							return true
+						case ui.KeyEscape:
+							cv.comp.slashSkipText = txt
+							cv.bumpComp()
+							return true
 						}
-					case ui.KeyEscape:
-						cv.comp.slashSkipText = txt
-						cv.bumpComp()
-						return true
 					}
 				}
 				// 输入框为空且存在挂起权限审批卡时，优先承接 ↑/↓/←/→/Enter 与 1–4 快捷审批。
@@ -887,7 +887,7 @@ func (a *app) chatSlashItems(c *ui.Context, termID string, cv *sessionCardView, 
 
 func (a *app) applyChatSlashItem(termID string, cv *sessionCardView, item chatSlashItem) {
 	setChatComposerTextAtEnd(cv, item.Insert)
-	cv.comp.slashHot = 0
+	cv.setSlashHot(0)
 	cv.comp.slashSkipText = item.Insert
 	if in := cv.comp.inputEl; in != nil && in.Valid() {
 		in.Focus()

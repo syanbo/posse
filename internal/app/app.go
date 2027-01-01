@@ -1156,6 +1156,7 @@ func (a *app) refreshRequest(q appRequest) {
 			if a == a.windowOwner() {
 				a.onLocalDaemonPid(info.Pid)
 				a.syncScreenSaverDeskViewerFromPoll(info.DeskViewer, info.DeskSeq)
+				a.refreshPluginDevicesOnDaemonReady()
 			}
 		}
 	})

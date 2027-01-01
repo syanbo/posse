@@ -179,6 +179,9 @@ func (a *app) withMDPreviewHooks(mv mdView, termID string, cv *sessionCardView) 
 				openTab = func() { a.openChatFileTab(termID, cv, absPath, 0) }
 			}
 			a.openInlineImageLightbox(src, label, info, absPath, openTab)
+			if termID != "" && a.discView.open {
+				a.discView.ownerKey = "term:" + termID
+			}
 		}
 	}
 	return mv

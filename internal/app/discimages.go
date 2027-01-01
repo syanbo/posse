@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"syscall"
 	"time"
 
 	"posse/internal/errtext"
@@ -33,7 +34,8 @@ const (
 	// 解码要先把整张原图解出来：原图超过这个像素数、文件超过这个大小就不解，显示成文件标签。
 	// 一张 24M 像素的图解出来约 96 MB，同时最多解两张
 	discThumbMaxSource = 24 << 20
-	discThumbMaxBytes  = 50 << 20
+	mediaMaxFileBytes  = 50 << 20
+	discThumbMaxBytes  = mediaMaxFileBytes
 	// 最多留几张解好的缩略图：看不见的先被挤掉，滚回来再解（尺寸留着，占位块和原来一样大）
 	discThumbKeep = 24
 	discThumbBusy = 2 // 同时在后台解几张
@@ -138,24 +140,93 @@ func decodeDiscThumb(path string) (*image.RGBA, error) {
 	return pi.Img, nil
 }
 
+// readBoundedMediaFile 非阻塞打开普通文件，先按 Stat 检查上限再以 io.LimitReader 读取，防止超大文件撑爆内存。
+func readBoundedMediaFile(path string, maxBytes int64) ([]byte, int64, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, 0, errors.New("not a regular file")
+	}
+	if st.Size() > maxBytes {
+		return nil, st.Size(), errImageTooLarge
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, st.Size(), err
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, int64(len(b)), errImageTooLarge
+	}
+	return b, st.Size(), nil
+}
+
+// readBoundedImageFile 在读入整文件前先校验文件大小、总像素与单边上限，且单次读盘完成避免重复读取。
+func readBoundedImageFile(path string, maxBytes, maxPixels int64, maxSide int) ([]byte, imageInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, imageInfo{}, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, imageInfo{}, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, imageInfo{}, errors.New("not a regular file")
+	}
+	if st.Size() > maxBytes {
+		return nil, imageInfo{bytes: st.Size()}, errImageTooLarge
+	}
+	info := imageInfo{bytes: st.Size()}
+	if cfg, format, cfgErr := image.DecodeConfig(f); cfgErr == nil {
+		info.w, info.h, info.format = cfg.Width, cfg.Height, format
+		if int64(cfg.Width)*int64(cfg.Height) > maxPixels || (maxSide > 0 && (cfg.Width > maxSide || cfg.Height > maxSide)) {
+			return nil, info, imageTooLarge{cfg.Width, cfg.Height}
+		}
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, info, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, info, err
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, info, errImageTooLarge
+	}
+	return b, info, nil
+}
+
 // checkDiscSource 只读文件头：文件或原图像素超过上限就报 errImageTooLarge。解码要先把整张原图解出来，
 // 缩略图和大图都先过这一关。
 func checkDiscSource(path string) error {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil {
+	st, err := f.Stat()
+	if err != nil {
 		return err
-	} else if st.Size() > discThumbMaxBytes {
+	}
+	if !st.Mode().IsRegular() {
+		return errors.New("not a regular file")
+	}
+	if st.Size() > discThumbMaxBytes {
 		return errImageTooLarge
 	}
 	cfg, _, err := image.DecodeConfig(f)
 	if err != nil {
 		return err
 	}
-	if int64(cfg.Width)*int64(cfg.Height) > discThumbMaxSource {
+	if int64(cfg.Width)*int64(cfg.Height) > discThumbMaxSource || cfg.Width > docImageMaxSide || cfg.Height > docImageMaxSide {
 		return errImageTooLarge
 	}
 	return nil
@@ -355,6 +426,7 @@ func copyFileTo(src, dst string) error {
 type discViewer struct {
 	open       bool
 	seq        uint64
+	ownerKey   string // 打开该浮层的归属视图标识（如 "term:<id>"），用于分屏切换时避免误关其他分屏正在看的灯箱
 	path       string // 非空时为本机文件，底部展示复制/另存/Finder/预览或新标签打开
 	label      string
 	loading    bool
@@ -457,6 +529,14 @@ func (a *app) closeDiscImage() {
 	}
 }
 
+// closeDiscImageOwnedBy 仅在当前打开的灯箱归属指定视图（如某个对话卡片）时关闭，避免分屏切换误关另一分屏灯箱。
+func (a *app) closeDiscImageOwnedBy(ownerKey string) {
+	if a == nil || ownerKey == "" || !a.discView.open || a.discView.ownerKey != ownerKey {
+		return
+	}
+	a.closeDiscImage()
+}
+
 // openDiscImage 打开讨论区本地大图，在后台按原图解码（超过上限才缩小）；解不开的用系统默认程序打开。
 func (a *app) openDiscImage(abs string) {
 	a.openLocalMediaLightbox(abs, nil)
@@ -531,7 +611,7 @@ func (a *app) openLocalMediaLightbox(abs string, openTab func()) {
 	if isSVG(abs) {
 		go func() {
 			defer cancel()
-			raw, err := os.ReadFile(abs)
+			raw, _, err := readBoundedMediaFile(abs, mediaMaxFileBytes)
 			if err != nil {
 				a.updateScoped(v.bump, func() {
 					if v.seq != seq || !v.open {
@@ -562,11 +642,8 @@ func (a *app) openLocalMediaLightbox(abs string, openTab func()) {
 
 	go func() {
 		defer cancel()
-		info := imageFileInfo(abs)
-		if b, rerr := os.ReadFile(abs); rerr == nil {
-			if info.bytes == 0 {
-				info.bytes = int64(len(b))
-			}
+		b, info, err := readBoundedImageFile(abs, mediaMaxFileBytes, discThumbMaxSource, docImageMaxSide)
+		if err == nil {
 			if anim, _, aerr := newAnimPlayer(b, 1600); anim != nil && aerr == nil {
 				if info.w == 0 || info.h == 0 {
 					info.w, info.h = anim.cur.Bounds().Dx(), anim.cur.Bounds().Dy()
@@ -582,7 +659,13 @@ func (a *app) openLocalMediaLightbox(abs string, openTab func()) {
 				return
 			}
 		}
-		pi, err := decodeDiscFull(abs)
+		var pi media.PreviewImage
+		if err == nil {
+			pi, err = media.DecodeLargePreviewBytes(b, discViewerMaxPixels, imageBigPixels)
+			if err == nil && pi.Size.X*pi.Size.Y > imageBigPixels {
+				debug.FreeOSMemory()
+			}
+		}
 		a.updateScoped(v.bump, func() {
 			if v.seq != seq || v.path != abs || !v.open {
 				return

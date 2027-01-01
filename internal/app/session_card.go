@@ -810,7 +810,7 @@ func (a *app) pauseCardView(termID string) {
 	cv.clearOverlayTimers()
 	cv.resetQueueUIState(false)
 	cv.closeChatImages()
-	a.closeDiscImage()
+	a.closeDiscImageOwnedBy("term:" + termID)
 	if a.linkCard != nil && (a.linkCard.term == "" || a.linkCard.term == termID) {
 		a.linkCard = nil
 	}

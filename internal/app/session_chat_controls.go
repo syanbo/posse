@@ -287,8 +287,38 @@ func (a *app) sendChatSlashControl(termID string, cv *sessionCardView, cmd strin
 
 // --- 1. 模型选择器芯片与可搜索浮层
 
+// chatAnchoredFooterPop 用稳定外层行承接浮层锚点，避免芯片因流式状态或 token 变化重建时销毁已展开浮层。
+func chatAnchoredFooterPop(visible func() bool, anchorAttr style.Attr, chip func(), open func() bool, mount func(ui.Element)) {
+	ui.Show(visible, func() {
+		anchor := ui.Row().Style(anchorAttr)
+		anchor.Children(chip)
+		ui.DynamicOn(open, func(on bool) {
+			if on {
+				mount(anchor)
+			}
+		})
+	})
+}
+
 func (a *app) chatModelPicker(c *ui.Context, termID string, cv *sessionCardView) {
 	cv.ensureFooterSignals()
+	anchor := ui.Row().Style(style.Shrink(1), style.MinWidth(0))
+	anchor.Children(func() { a.chatModelChip(c, termID, cv) })
+	type popKey struct {
+		open   bool
+		theme  *ui.Theme
+		locale string
+	}
+	ui.DynamicOn(func() popKey {
+		return popKey{cv.comp.popSig.Get() == chatPopModel, currentTheme(c), c.Locale()}
+	}, func(k popKey) {
+		if k.open {
+			a.mountChatModelPopover(c, anchor, termID, cv, k.theme, locales.In(k.locale))
+		}
+	})
+}
+
+func (a *app) chatModelChip(c *ui.Context, termID string, cv *sessionCardView) {
 	type modelChipKey struct {
 		ag         string
 		modelID    string
@@ -317,8 +347,8 @@ func (a *app) chatModelPicker(c *ui.Context, termID string, cv *sessionCardView)
 			locale:     c.Locale(),
 		}
 	}, func(k modelChipKey) {
-		_, p := curPalette()
-		m := L()
+		p := colors(k.theme)
+		m := locales.In(k.locale)
 		label := cmp.Or(k.modelLabel, m.ChatModelChipUnknown())
 		disabled := !k.canWrite || k.busy || k.sending
 
@@ -359,24 +389,20 @@ func (a *app) chatModelPicker(c *ui.Context, termID string, cv *sessionCardView)
 			styledIcon(iconDown, fsSmall, p.faint)
 		})
 		btn.OnClick(func() {
-			if cv.toggleFooterPop(chatPopModel) && k.ag != "" {
-				a.ensureAgentModels(k.ag, false)
+			if cv.toggleFooterPop(chatPopModel) {
+				a.closeSnippets()
+				if k.ag != "" {
+					a.ensureAgentModels(k.ag, false)
+				}
 			}
-		})
-
-		ui.DynamicOn(cv.comp.popSig.Get, func(pop chatFooterPopKind) {
-			if pop != chatPopModel {
-				return
-			}
-			a.mountChatModelPopover(c, btn, termID, cv)
 		})
 	})
 }
 
-func (a *app) mountChatModelPopover(c *ui.Context, anchor ui.Element, termID string, cv *sessionCardView) {
+func (a *app) mountChatModelPopover(c *ui.Context, anchor ui.Element, termID string, cv *sessionCardView, th *ui.Theme, m locales.Messages) {
 	ui.AttachTo(anchor, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: 4}, func(panel ui.Element) {
 		panel.Key("chat-model-popover").Role(ui.RolePopup).Style(style.Cursor(style.CursorDefault))
-		floatingOnce(panel, &cv.comp.popAnimated).Style(
+		floatingOnceReactive(panel, &cv.comp.popAnimated).Style(
 			style.Width(chatModelPopoverWidth()),
 			style.Padding(6),
 			style.Gap(6),
@@ -392,7 +418,7 @@ func (a *app) mountChatModelPopover(c *ui.Context, anchor ui.Element, termID str
 
 		ag := a.chatSessionAgent(termID, cv)
 		spec, _ := agent.SwitchSpecFor(ag)
-		m := L()
+		p := colors(th)
 
 		pickModel := func(optID, optLabel string) {
 			if optID == "" || !spec.SupportsModel || spec.ModelCommand == nil {
@@ -559,7 +585,6 @@ func (a *app) mountChatModelPopover(c *ui.Context, anchor ui.Element, termID str
 
 			// 3. 底部快捷入口：切回终端自行切换
 			hline()
-			_, p := curPalette()
 			termBtn := ui.Row().Key("chat-model-open-term").Style(
 				style.Padding(6, 8),
 				style.Gap(6),
@@ -601,6 +626,19 @@ func filterChatModels(list agent.ModelList, rawQuery string) (filtered []agent.M
 
 func (a *app) chatEffortPicker(c *ui.Context, termID string, cv *sessionCardView) {
 	cv.ensureFooterSignals()
+	chatAnchoredFooterPop(func() bool {
+		a.sigs.track()
+		a.sigs.cardViewSig().Get()
+		cv.compSig.Get()
+		ag, mid, _, _, _, efforts := a.resolveChatModelAndEffort(termID, cv)
+		spec, ok := agent.SwitchSpecFor(ag)
+		return ok && spec.SupportsEffort && len(efforts) > 0 && (!spec.CombinedEffort || mid != "")
+	}, style.NoShrink(true), func() { a.chatEffortChip(c, termID, cv) }, func() bool {
+		return cv.comp.popSig.Get() == chatPopEffort
+	}, func(anchor ui.Element) { a.mountChatEffortPopover(anchor, termID, cv) })
+}
+
+func (a *app) chatEffortChip(c *ui.Context, termID string, cv *sessionCardView) {
 	type effortKey struct {
 		ag       string
 		modelID  string
@@ -636,8 +674,8 @@ func (a *app) chatEffortPicker(c *ui.Context, termID string, cv *sessionCardView
 		if !k.hasOpts {
 			return
 		}
-		_, p := curPalette()
-		m := L()
+		p := colors(k.theme)
+		m := locales.In(k.locale)
 		label := chatEffortDisplay(m, k.effort)
 		disabled := !k.canWrite || k.busy || k.sending
 
@@ -673,14 +711,9 @@ func (a *app) chatEffortPicker(c *ui.Context, termID string, cv *sessionCardView
 			styledIcon(iconDown, fsSmall, p.faint)
 		})
 		btn.OnClick(func() {
-			cv.toggleFooterPop(chatPopEffort)
-		})
-
-		ui.DynamicOn(cv.comp.popSig.Get, func(pop chatFooterPopKind) {
-			if pop != chatPopEffort {
-				return
+			if cv.toggleFooterPop(chatPopEffort) {
+				a.closeSnippets()
 			}
-			a.mountChatEffortPopover(btn, termID, cv)
 		})
 	})
 }
@@ -688,7 +721,7 @@ func (a *app) chatEffortPicker(c *ui.Context, termID string, cv *sessionCardView
 func (a *app) mountChatEffortPopover(anchor ui.Element, termID string, cv *sessionCardView) {
 	ui.AttachTo(anchor, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: 4}, func(panel ui.Element) {
 		panel.Key("chat-effort-popover").Role(ui.RolePopup).Style(style.Cursor(style.CursorDefault))
-		floatingOnce(panel, &cv.comp.popAnimated).Style(
+		floatingOnceReactive(panel, &cv.comp.popAnimated).Style(
 			style.Width(chatEffortPopoverWidth()),
 			style.Padding(6),
 			style.Gap(2),
@@ -823,6 +856,21 @@ func chatPermLockNote(m locales.Messages, reason string) string {
 
 func (a *app) chatPermissionChip(c *ui.Context, termID string, cv *sessionCardView) {
 	cv.ensureFooterSignals()
+	chatAnchoredFooterPop(func() bool {
+		a.sigs.track()
+		a.sigs.cardViewSig().Get()
+		cv.compSig.Get()
+		if a.chatSessionAgent(termID, cv) == "" || !cv.usingChatStore() {
+			return false
+		}
+		meta := cv.store.State().Meta
+		return meta != nil && meta.Permission != ""
+	}, style.NoShrink(true), func() { a.chatPermChipButton(c, termID, cv) }, func() bool {
+		return cv.comp.popSig.Get() == chatPopPerm
+	}, func(anchor ui.Element) { a.mountChatPermPopover(anchor, termID, cv) })
+}
+
+func (a *app) chatPermChipButton(c *ui.Context, termID string, cv *sessionCardView) {
 	type permKey struct {
 		ag         string
 		perm       string
@@ -862,8 +910,8 @@ func (a *app) chatPermissionChip(c *ui.Context, termID string, cv *sessionCardVi
 		if k.ag == "" || k.perm == "" {
 			return
 		}
-		_, p := curPalette()
-		m := L()
+		p := colors(k.theme)
+		m := locales.In(k.locale)
 		displayMode := k.perm
 		if k.perm == agent.PermissionAsk && strings.EqualFold(k.observed, "auto") {
 			displayMode = "auto"
@@ -904,14 +952,9 @@ func (a *app) chatPermissionChip(c *ui.Context, termID string, cv *sessionCardVi
 			if k.switching {
 				return
 			}
-			cv.toggleFooterPop(chatPopPerm)
-		})
-
-		ui.DynamicOn(cv.comp.popSig.Get, func(pop chatFooterPopKind) {
-			if pop != chatPopPerm {
-				return
+			if cv.toggleFooterPop(chatPopPerm) {
+				a.closeSnippets()
 			}
-			a.mountChatPermPopover(btn, termID, cv)
 		})
 	})
 }
@@ -919,7 +962,7 @@ func (a *app) chatPermissionChip(c *ui.Context, termID string, cv *sessionCardVi
 func (a *app) mountChatPermPopover(anchor ui.Element, termID string, cv *sessionCardView) {
 	ui.AttachTo(anchor, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: 4}, func(panel ui.Element) {
 		panel.Key("chat-perm-popover").Role(ui.RolePopup).Style(style.Cursor(style.CursorDefault))
-		floatingOnce(panel, &cv.comp.popAnimated).Style(
+		floatingOnceReactive(panel, &cv.comp.popAnimated).Style(
 			style.Width(chatPermPopoverWidth()),
 			style.Padding(8),
 			style.Gap(6),
@@ -1251,8 +1294,7 @@ func (a *app) fetchChatContextBreakdown(termID string, cv *sessionCardView, refr
 	}()
 }
 
-func (a *app) chatContextControl(c *ui.Context, termID string, cv *sessionCardView) {
-	cv.ensureFooterSignals()
+func (a *app) chatContextChip(c *ui.Context, termID string, cv *sessionCardView) {
 	type ctxChipKey struct {
 		ag       string
 		ctxKnown bool
@@ -1298,20 +1340,44 @@ func (a *app) chatContextControl(c *ui.Context, termID string, cv *sessionCardVi
 		}
 		m := locales.In(k.locale)
 		chatContextGaugeControl(chatContextGaugeConfig{
-			Known:    k.ctxKnown,
-			Used:     k.ctxUsed,
-			Window:   k.ctxWin,
-			Pct:      k.ctxPct,
-			HasPct:   k.hasPct,
-			Open:     k.open,
-			Animated: &cv.comp.popAnimated,
-			Theme:    k.theme,
-			Msg:      &m,
+			Known:  k.ctxKnown,
+			Used:   k.ctxUsed,
+			Window: k.ctxWin,
+			Pct:    k.ctxPct,
+			HasPct: k.hasPct,
+			Open:   k.open,
+			Theme:  k.theme,
+			Msg:    &m,
 			OnToggle: func() {
 				if cv.toggleFooterPop(chatPopContext) {
+					a.closeSnippets()
 					a.fetchChatContextBreakdown(termID, cv, false)
 				}
 			},
+		})
+	})
+}
+
+func (a *app) chatContextControl(c *ui.Context, termID string, cv *sessionCardView) {
+	cv.ensureFooterSignals()
+	chatAnchoredFooterPop(func() bool {
+		a.sigs.track()
+		a.sigs.cardViewSig().Get()
+		cv.compSig.Get()
+		if cv.usingChatStore() {
+			if meta := cv.store.State().Meta; meta != nil && meta.Context != nil && meta.Context.Known {
+				return true
+			}
+		}
+		spec, ok := agent.SwitchSpecFor(a.chatSessionAgent(termID, cv))
+		return ok && spec.SupportsCompact
+	}, style.Align(style.Center), func() {
+		a.chatContextChip(c, termID, cv)
+	}, func() bool {
+		return cv.comp.popSig.Get() == chatPopContext
+	}, func(anchor ui.Element) {
+		chatContextBreakdownPopover(anchor, chatContextGaugeConfig{
+			Animated: &cv.comp.popAnimated,
 			OnDismiss: func() {
 				if cv.comp.openPop == chatPopContext {
 					cv.closeFooterPop()
@@ -1319,9 +1385,6 @@ func (a *app) chatContextControl(c *ui.Context, termID string, cv *sessionCardVi
 			},
 			OnPressOutside: func() {
 				cv.dismissFooterPopOutside(chatPopContext)
-			},
-			PopoverOpen: func() bool {
-				return cv.comp.popSig.Get() == chatPopContext
 			},
 			ReadBreakdown: func() chatContextBreakdownState {
 				return a.readChatContextBreakdown(termID, cv)

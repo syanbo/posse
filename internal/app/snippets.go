@@ -265,11 +265,33 @@ func (a *app) toggleSnippets() {
 		a.markDirty()
 		return
 	}
-	// 与分支弹窗和右侧抽屉互斥
+	// 与分支弹窗、右侧抽屉、活跃会话底栏浮层、设备浮层及讨论室上下文浮层互斥
 	a.branchPop = nil
 	if a.state.RightPanel != "" {
 		a.state.RightPanel = ""
 		a.saveState()
+	}
+	for _, cv := range a.cardViews {
+		if cv != nil && cv.comp.openPop != chatPopNone {
+			cv.closeFooterPop()
+		}
+	}
+	owner := a.windowOwner()
+	if owner.pluginDev.popOpen {
+		owner.pluginDev.popOpen = false
+		owner.markDeviceDirty()
+	}
+	for _, ds := range owner.disc.dockStates {
+		if ds != nil && ds.ctxOpen {
+			ds.closeContextPop()
+		}
+	}
+	if a != owner {
+		for _, ds := range a.disc.dockStates {
+			if ds != nil && ds.ctxOpen {
+				ds.closeContextPop()
+			}
+		}
 	}
 	if st.corrupt {
 		st.loaded = false
@@ -1113,6 +1135,9 @@ func (a *app) snippetsListView(st *snippetsState) {
 		}
 	}
 	applySelected := func(send bool) {
+		if st.managing || st.confirmDeleteID != "" {
+			return
+		}
 		l := L()
 		a.ensureSnippetsLoaded(l)
 		if !a.resolveSnippetTarget().canDeliver(a.request()) {

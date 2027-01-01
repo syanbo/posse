@@ -2310,7 +2310,7 @@ func (a *app) readDiscContextBreakdown(roomKey string, fallback *discDetail, ds 
 	return out
 }
 
-func (a *app) discContextControl(c *ui.Context, roomKey string, fallback *discDetail, ds *discDockState) {
+func (a *app) discContextChip(c *ui.Context, roomKey string, fallback *discDetail, ds *discDockState) {
 	type ctxChipKey struct {
 		memID    string
 		workerID string
@@ -2359,36 +2359,57 @@ func (a *app) discContextControl(c *ui.Context, roomKey string, fallback *discDe
 		}
 		m := locales.In(k.locale)
 		chatContextGaugeControl(chatContextGaugeConfig{
-			Key:        "disc-ctx-meter-" + roomKey,
-			PopoverKey: "disc-ctx-popover-" + roomKey,
-			Known:      k.ctxKnown,
-			Used:       k.ctxUsed,
-			Window:     k.ctxWin,
-			Pct:        k.ctxPct,
-			HasPct:     k.hasPct,
-			Open:       k.open,
-			Animated:   &ds.ctxAnimated,
-			Theme:      k.theme,
-			Msg:        &m,
+			Key:    "disc-ctx-meter-" + roomKey,
+			Known:  k.ctxKnown,
+			Used:   k.ctxUsed,
+			Window: k.ctxWin,
+			Pct:    k.ctxPct,
+			HasPct: k.hasPct,
+			Open:   k.open,
+			Theme:  k.theme,
+			Msg:    &m,
 			OnToggle: func() {
 				if ds.toggleContextPop() {
+					a.closeSnippets()
 					a.fetchDiscContextBreakdown(roomKey, k.memID, k.workerID, ds, false)
 				}
 			},
+		})
+	})
+}
+
+func (a *app) discContextControl(c *ui.Context, roomKey string, fallback *discDetail, ds *discDockState) {
+	chatAnchoredFooterPop(func() bool {
+		a.sigs.discSig().Get()
+		d := a.discDetailFor(roomKey)
+		if d == nil {
+			d = fallback
+		}
+		_, brief := discPrimaryContextMember(d)
+		return brief != nil && brief.Known
+	}, style.Align(style.Center), func() {
+		a.discContextChip(c, roomKey, fallback, ds)
+	}, ds.ctxOpenSig.Get, func(anchor ui.Element) {
+		chatContextBreakdownPopover(anchor, chatContextGaugeConfig{
+			PopoverKey: "disc-ctx-popover-" + roomKey,
+			Animated:   &ds.ctxAnimated,
 			OnDismiss: func() {
 				ds.closeContextPop()
 			},
 			OnPressOutside: func() {
 				ds.dismissContextPopOutside()
 			},
-			PopoverOpen: func() bool {
-				return ds.ctxOpenSig.Get()
-			},
 			ReadBreakdown: func() chatContextBreakdownState {
 				return a.readDiscContextBreakdown(roomKey, fallback, ds)
 			},
 			OnRefresh: func() {
-				a.fetchDiscContextBreakdown(roomKey, k.memID, k.workerID, ds, true)
+				d := a.discDetailFor(roomKey)
+				if d == nil {
+					d = fallback
+				}
+				if mem, _ := discPrimaryContextMember(d); mem != nil {
+					a.fetchDiscContextBreakdown(roomKey, mem.ID, mem.Worker, ds, true)
+				}
 			},
 			OnToggleSection: func(secID string) {
 				if ds.ctxExpanded == nil {

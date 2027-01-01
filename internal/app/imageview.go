@@ -62,8 +62,15 @@ const (
 )
 
 // ensureSVG 按编辑器缓冲区版本号懒解析 SVG 源码，避免每帧重复解析 XML。
+// 灯箱等无编辑器缓冲区的场景在构造 fileDoc 时已预先解析并置 svgParsed=true，此处直接复用结果。
 func (d *fileDoc) ensureSVG() (pic *ui.SVG, errMsg string, unsup []string) {
-	if d == nil || d.ed.Buffer == nil {
+	if d == nil {
+		return nil, "", nil
+	}
+	if d.ed.Buffer == nil {
+		if d.svgParsed {
+			return d.svgPic, d.svgErr, d.svgUnsup
+		}
 		return nil, "", nil
 	}
 	ver := d.ed.Buffer.Version()

@@ -271,8 +271,8 @@ func (a *app) historyMicroHeader(spec historyChromeSpec) {
 						a.cwdLinkText(spec.cwd, historyCompactDir(spec.cwd))()
 					}
 					var stats []string
-					if spec.detail != nil && s.Messages > 0 {
-						stats = append(stats, m.HistoryMessageCount(s.Messages))
+					if msgCount := historyDetailMessageCount(spec.detail, s); spec.detail != nil && msgCount > 0 {
+						stats = append(stats, m.HistoryMessageCount(msgCount))
 					}
 					if ctxText := historyContextSummary(m, spec.detail); ctxText != "" {
 						stats = append(stats, ctxText)
@@ -443,7 +443,7 @@ func (a *app) historyInfoPopover(spec historyChromeSpec) {
 			}
 			if spec.detail != nil {
 				historyInfoRow(m.HistoryInfoMessages(), func() {
-					smallText(m.HistoryMessageCount(s.Messages), style.Palette.Text, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+					smallText(m.HistoryMessageCount(historyDetailMessageCount(spec.detail, s)), style.Palette.Text, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 				})
 			}
 			if spec.detail != nil && spec.detail.Context != nil {
@@ -560,8 +560,8 @@ func (a *app) historyResumeDock(spec historyChromeSpec) {
 				subParts = append(subParts, model)
 			}
 		}
-		if s.Messages > 0 {
-			subParts = append(subParts, m.HistoryMessageCount(s.Messages))
+		if msgCount := historyDetailMessageCount(spec.detail, s); msgCount > 0 {
+			subParts = append(subParts, m.HistoryMessageCount(msgCount))
 		}
 		if ctxText := historyContextSummary(m, spec.detail); ctxText != "" {
 			subParts = append(subParts, ctxText)
@@ -661,6 +661,19 @@ func (a *app) historyResumeDock(spec historyChromeSpec) {
 			})
 		})
 	})
+}
+
+func historyDetailMessageCount(d *historyDetail, s history.Session) int {
+	if d != nil && d.MessageCount > 0 {
+		return d.MessageCount
+	}
+	if s.Messages > 0 {
+		return s.Messages
+	}
+	if d != nil {
+		return len(d.Messages)
+	}
+	return 0
 }
 
 func historyDockGhostPill(ic *ui.SVG, label string, fg style.Color, p palette) ui.Element {

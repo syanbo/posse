@@ -526,4 +526,7 @@ func (a *app) openChatImageLightbox(termID string, cv *sessionCardView, spec cha
 		info := imageBytesMeta(data, name, origW, origH)
 		return imgSrc, info, nil
 	})
+	if termID != "" && a.discView.open {
+		a.discView.ownerKey = "term:" + termID
+	}
 }

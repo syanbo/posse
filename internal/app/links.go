@@ -579,6 +579,29 @@ func (a *app) newLinkCard(path string, line int) *linkCard {
 	return &linkCard{path: path, line: line, isDir: fi != nil && fi.IsDir()}
 }
 
+// decodeLocalLinkPreviewImage 在读入前按 50MB / 24MP / 单边上限拦截，再从已读字节缩放解码，避免重复读盘和内存峰值。
+func decodeLocalLinkPreviewImage(path string, maxW, maxH int) (*image.RGBA, imageInfo, error) {
+	b, info, err := readBoundedImageFile(path, mediaMaxFileBytes, discThumbMaxSource, docImageMaxSide)
+	if err != nil {
+		return nil, info, err
+	}
+	pi, err := media.FittedPreviewBytes(b, maxW, maxH)
+	if err != nil {
+		return nil, info, err
+	}
+	if info.w <= 0 {
+		info.w = pi.Size.X
+	}
+	if info.h <= 0 {
+		info.h = pi.Size.Y
+	}
+	if info.format == "" {
+		info.format = pi.Format
+	}
+	info.alpha = !pi.Img.Opaque()
+	return pi.Img, info, nil
+}
+
 func (a *app) showLinkCard(card *linkCard) {
 	path := card.path
 	a.linkCard = card
@@ -593,7 +616,7 @@ func (a *app) showLinkCard(card *linkCard) {
 				src, _, err = parseSVGPreviewFile(path)
 			} else {
 				var img *image.RGBA
-				img, err = media.FittedImage(path, linkPreviewWidth, linkPreviewMaxPx)
+				img, _, err = decodeLocalLinkPreviewImage(path, linkPreviewWidth, linkPreviewMaxPx)
 				if err == nil {
 					src = ui.NewBitmap(img)
 				}
@@ -906,8 +929,7 @@ func (a *app) onHoverLink(v *termView, link string) {
 			src, info, err = parseSVGPreviewFile(path)
 		} else {
 			var img *image.RGBA
-			img, err = media.FittedImage(path, hoverPreviewMaxPx, hoverPreviewMaxPx)
-			info = imageFileInfo(path)
+			img, info, err = decodeLocalLinkPreviewImage(path, hoverPreviewMaxPx, hoverPreviewMaxPx)
 			if err == nil {
 				src = ui.NewBitmap(img)
 			}

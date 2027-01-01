@@ -64,6 +64,8 @@ type historyStatus struct {
 type historyDetail struct {
 	Session      history.Session       `json:"session"`
 	Messages     []history.Message     `json:"messages"`
+	MessageCount int                   `json:"messageCount,omitempty"`
+	Subagents    []history.Message     `json:"subagents,omitempty"`
 	ChatMessages []history.ChatMessage `json:"chatMessages,omitempty"`
 	ChatBefore   int64                 `json:"chatBeforeOffset,omitempty"`
 	ChatEnd      int64                 `json:"chatEndOffset,omitempty"`
