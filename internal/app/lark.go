@@ -994,11 +994,17 @@ func (a *app) larkBotEditor() {
 			strings.TrimSpace(d.Profile) != "" && !a.lark.saving && !a.lark.botWSPicking, m.LarkSave(), func() {
 				addAllowlistIDs(&d.AllowedUsers, a.lark.botAllowInput)
 				a.lark.botAllowInput = ""
-				out := *d
+				out := lark.CloneBot(*d)
 				out.AllowedUsers = append([]string(nil), d.AllowedUsers...)
-				if out.IsUserMode() && out.TargetBotID != "" {
-					// 个人分身连接层不承接默认单聊：清空连接级角色，存量未指定角色的子会话由服务端 larkBotSave 原子下沉。
+				if out.IsUserMode() {
+					// 个人分身连接层不承接默认单聊：清空连接级角色与 OwnerDM 镜像，存量未指定角色的子会话由服务端 larkBotSave 原子下沉。
 					out.TargetBotID = ""
+					if out.OwnerDM != nil {
+						out.OwnerDM.TargetBotID = ""
+					}
+				} else if out.OwnerDM != nil && out.OwnerDM.TargetBotID != out.TargetBotID {
+					// 桌面端表单无独立 OwnerDM 角色项，改绑或清空默认角色时同步更新 OwnerDM，避免旧角色残留阻断删除。
+					out.OwnerDM.TargetBotID = out.TargetBotID
 				}
 				if !a.lark.botModelDirty && !a.lark.botEffortDirty {
 					out.Model, out.Effort = a.lark.botOrigModel, a.lark.botOrigEffort

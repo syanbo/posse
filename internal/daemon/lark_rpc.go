@@ -108,22 +108,16 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 		}
 	}
 	bot := lark.NormalizeBot(p.Bot)
+	if bot.IsUserMode() && bot.OwnerDM != nil {
+		bot.OwnerDM.TargetBotID = ""
+	}
 	if bot.TargetBotID != "" {
 		if len(bot.ReadOnlyHosts) > 0 || len(bot.TrustedScripts) > 0 {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "read-only hosts and trusted scripts are managed on the bound global bot")
 		}
-		if d.store != nil {
-			if _, rerr := d.store.FindBot(bot.TargetBotID); rerr != nil {
-				return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", bot.TargetBotID)
-			}
-		}
 	}
-	for _, ch := range bot.Chats {
-		if ch.TargetBotID != "" && d.store != nil {
-			if _, rerr := d.store.FindBot(ch.TargetBotID); rerr != nil {
-				return nil, rpc.Errorf(rpc.CodeNotFound, "bot %q not found", ch.TargetBotID)
-			}
-		}
+	if err := d.normalizeLarkBotRefs(&bot); err != nil {
+		return nil, err
 	}
 	if bot.Profile == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "lark bot profile is required")
@@ -628,6 +622,13 @@ func (d *Daemon) mutateLarkChatOverrideOpts(botID, chatID string, createOnly boo
 		mutate(&cur)
 		cur.ChatID = chatID
 		cur = lark.NormalizeChatOverride(cur)
+		if cur.TargetBotID != "" && d.store != nil {
+			found, rerr := d.store.FindBot(cur.TargetBotID)
+			if rerr != nil {
+				return rpc.Errorf(rpc.CodeNotFound, "bot %q not found", cur.TargetBotID)
+			}
+			cur.TargetBotID = found.ID
+		}
 		if err := lark.ValidateChatOverride(cur); err != nil {
 			return rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
 		}
@@ -1031,6 +1032,49 @@ func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
 	return d.validateEffectiveLarkBotWithRoleOverride(bot, nil)
 }
 
+// normalizeLarkBotRefs 校验飞书连接全部 5 处 TargetBotID 引用均存在，并将名称匹配统一归一化为规范 Bot ID，
+// 防止名称落盘导致 bot.usage / bot.delete / bot.save 的 ID 比对失配。
+func (d *Daemon) normalizeLarkBotRefs(bot *lark.BotConfig) error {
+	if d.store == nil || bot == nil {
+		return nil
+	}
+	resolve := func(ref *string) error {
+		if ref == nil || strings.TrimSpace(*ref) == "" {
+			return nil
+		}
+		found, err := d.store.FindBot(*ref)
+		if err != nil {
+			return rpc.Errorf(rpc.CodeNotFound, "bot %q not found", *ref)
+		}
+		*ref = found.ID
+		return nil
+	}
+	if err := resolve(&bot.TargetBotID); err != nil {
+		return err
+	}
+	if bot.OwnerDM != nil {
+		if err := resolve(&bot.OwnerDM.TargetBotID); err != nil {
+			return err
+		}
+	}
+	if bot.ExternalDM != nil {
+		if err := resolve(&bot.ExternalDM.TargetBotID); err != nil {
+			return err
+		}
+	}
+	if bot.TaskAgent != nil {
+		if err := resolve(&bot.TaskAgent.TargetBotID); err != nil {
+			return err
+		}
+	}
+	for i := range bot.Chats {
+		if err := resolve(&bot.Chats[i].TargetBotID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (d *Daemon) validateEffectiveLarkBotWithRoleOverride(bot lark.BotConfig, roleOverride *store.Bot) error {
 	if err := lark.ValidateEffectiveBot(bot); err != nil {
 		return err
@@ -1045,9 +1089,27 @@ func (d *Daemon) validateEffectiveLarkBotWithRoleOverride(bot lark.BotConfig, ro
 		return d.store.FindBot(id)
 	}
 	norm := lark.NormalizeBot(bot)
-	if norm.TaskAgent != nil && norm.TaskAgent.Enabled && norm.TaskAgent.TargetBotID != "" && (d.store != nil || roleOverride != nil) {
-		if _, err := lookupRole(norm.TaskAgent.TargetBotID); err != nil {
-			return fmt.Errorf("taskAgent.targetBotId %q not found", norm.TaskAgent.TargetBotID)
+	if norm.TaskAgent != nil && norm.TaskAgent.Enabled {
+		if norm.TaskAgent.TargetBotID != "" && (d.store != nil || roleOverride != nil) {
+			if _, err := lookupRole(norm.TaskAgent.TargetBotID); err != nil {
+				return fmt.Errorf("taskAgent.targetBotId %q not found", norm.TaskAgent.TargetBotID)
+			}
+		}
+		ownerTaskEff := norm.EffectiveForTask(true)
+		if ag, pol := d.effectiveLarkAgentAndPolicy(ownerTaskEff, roleOverride); (pol.Permission == lark.PermReadOnly || pol.Sandbox == lark.SandboxReadOnly) && ag != "" && !agent.SupportsHardReadOnly(ag) {
+			return fmt.Errorf("taskAgent: %s does not support strict read-only mode", ag)
+		}
+		if norm.TaskAgent.TrustPolicy == lark.TaskTrustAllowlist {
+			taskEff := norm.EffectiveForTask(false)
+			ag, pol := d.effectiveLarkAgentAndPolicy(taskEff, roleOverride)
+			if pol.Permission == lark.PermReadOnly || pol.Sandbox == lark.SandboxReadOnly {
+				if taskEff.TargetBotID != "" && ag == "" {
+					return errors.New("taskAgent: bound bot must specify an agent supporting external read-only mode")
+				}
+				if ag != "" && !agent.SupportsExternalReadOnly(ag) {
+					return fmt.Errorf("taskAgent: %s does not support external read-only mode", ag)
+				}
+			}
 		}
 	}
 	if norm.ExternalDM != nil && norm.ExternalDM.Policy == lark.ExternalDMAllowlist && (d.store != nil || roleOverride != nil) {

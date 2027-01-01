@@ -346,7 +346,8 @@ func (d *Daemon) botSave(ctx context.Context, raw json.RawMessage) (any, error) 
 			for _, lb := range lcfg.Bots {
 				refs := lb.TargetBotID == bot.ID ||
 					(lb.OwnerDM != nil && lb.OwnerDM.TargetBotID == bot.ID) ||
-					(lb.ExternalDM != nil && lb.ExternalDM.TargetBotID == bot.ID)
+					(lb.ExternalDM != nil && lb.ExternalDM.TargetBotID == bot.ID) ||
+					(lb.TaskAgent != nil && lb.TaskAgent.TargetBotID == bot.ID)
 				if !refs {
 					for _, ch := range lb.Chats {
 						if ch.TargetBotID == bot.ID {
@@ -589,12 +590,36 @@ func (d *Daemon) larkBotUsages(botID string) []botLarkUsage {
 	var out []botLarkUsage
 	for _, b := range cfg.Bots {
 		botName := cmp.Or(strings.TrimSpace(b.Name), strings.TrimSpace(b.Profile), b.ID)
-		if b.TargetBotID == botID {
-			out = append(out, botLarkUsage{
-				BotID:   b.ID,
-				BotName: botName,
-				Label:   botName,
-			})
+		if !b.IsUserMode() {
+			if b.TargetBotID == botID {
+				out = append(out, botLarkUsage{
+					BotID:   b.ID,
+					BotName: botName,
+					Label:   botName,
+				})
+			}
+			// NormalizeBot / v5 迁移会使 OwnerDM.TargetBotID 与顶层 TargetBotID 同值，仅在指向不同角色时单独计入，避免双计引用。
+			if b.OwnerDM != nil && b.OwnerDM.TargetBotID == botID && b.OwnerDM.TargetBotID != b.TargetBotID {
+				out = append(out, botLarkUsage{
+					BotID:   b.ID,
+					BotName: botName,
+					Label:   botName + " / Owner DM",
+				})
+			}
+			if b.ExternalDM != nil && b.ExternalDM.TargetBotID == botID {
+				out = append(out, botLarkUsage{
+					BotID:   b.ID,
+					BotName: botName,
+					Label:   botName + " / External DM",
+				})
+			}
+			if b.TaskAgent != nil && b.TaskAgent.TargetBotID == botID {
+				out = append(out, botLarkUsage{
+					BotID:   b.ID,
+					BotName: botName,
+					Label:   botName + " / Task Agent",
+				})
+			}
 		}
 		for _, ch := range b.Chats {
 			if ch.TargetBotID == botID {

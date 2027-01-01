@@ -430,6 +430,123 @@ func TestGrokRoleTerminalInjectsSoulAndMemoryRulesAndClaudeCompactReinjects(t *t
 	}
 }
 
+func TestBotLarkSubEntryReferencesAndSaveValidation(t *testing.T) {
+	d, w := newTestDaemon(t)
+	ctx := context.Background()
+
+	saveBot := func(name, ag string) store.Bot {
+		t.Helper()
+		res, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
+			Name:       name,
+			Agent:      ag,
+			Permission: store.BotPermReadOnly,
+		}))
+		if err != nil {
+			t.Fatalf("save bot %s: %v", name, err)
+		}
+		return res.(botSaveResult).Bot
+	}
+
+	ownerBot := saveBot("OwnerBot", "claude")
+	dmOwnerBot := saveBot("OwnerDMBot", "claude")
+	extBot := saveBot("ExternalDMBot", "claude")
+	taskBot := saveBot("TaskAgentBot", "claude")
+
+	if err := lark.SaveConfig(d.cfg.Home, lark.Config{
+		SchemaVersion: lark.CurrentSchemaVersion,
+		Bots: []lark.BotConfig{{
+			ID:          "lbot_subrefs",
+			Name:        "FeishuApp",
+			Profile:     "prof_subrefs",
+			Enabled:     true,
+			TargetBotID: ownerBot.ID,
+			WorkspaceID: w.ID,
+			OwnerDM:     &lark.OwnerDMConfig{TargetBotID: dmOwnerBot.ID},
+			ExternalDM:  &lark.ExternalDMConfig{Policy: lark.ExternalDMOff, TargetBotID: extBot.ID, MaxPermission: lark.PermReadOnly},
+			TaskAgent: &lark.TaskAgentConfig{
+				Enabled:       true,
+				TargetBotID:   taskBot.ID,
+				TrustPolicy:   lark.TaskTrustAllowlist,
+				AllowedUsers:  []string{"ou_colleague"},
+				MaxPermission: lark.PermReadOnly,
+			},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		bot       store.Bot
+		wantLabel string
+	}{
+		{dmOwnerBot, "FeishuApp / Owner DM"},
+		{extBot, "FeishuApp / External DM"},
+		{taskBot, "FeishuApp / Task Agent"},
+	} {
+		usage, err := d.collectBotUsage(tc.bot.ID)
+		if err != nil {
+			t.Fatalf("collectBotUsage(%s): %v", tc.bot.Name, err)
+		}
+		if len(usage.LarkBots) != 1 || usage.LarkBots[0].Label != tc.wantLabel {
+			t.Fatalf("%s usage.LarkBots = %+v, want label %q", tc.bot.Name, usage.LarkBots, tc.wantLabel)
+		}
+		if _, err := d.botDelete(ctx, roleStage1JSON(t, map[string]string{"id": tc.bot.ID})); err == nil || !strings.Contains(err.Error(), tc.wantLabel) {
+			t.Fatalf("botDelete(%s) = %v, want conflict naming %q", tc.bot.Name, err, tc.wantLabel)
+		}
+	}
+
+	// 修改仅绑定在 TaskAgent（allowlist）上的机器人为不支持外部只读的 agent（如 codex）或空 agent，必须被 botSave 拦截。
+	if _, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
+		ID:         taskBot.ID,
+		Name:       taskBot.Name,
+		Agent:      "codex",
+		Permission: store.BotPermReadOnly,
+	})); err == nil || !strings.Contains(err.Error(), "does not support external read-only mode") {
+		t.Fatalf("botSave switching TaskAgent allowlist bot to codex = %v, want external read-only rejection", err)
+	}
+	if _, err := d.botSave(ctx, roleStage1JSON(t, botSaveParams{
+		ID:         taskBot.ID,
+		Name:       taskBot.Name,
+		Agent:      "",
+		Permission: store.BotPermReadOnly,
+	})); err == nil || !strings.Contains(err.Error(), "must specify an agent") {
+		t.Fatalf("botSave clearing TaskAgent allowlist bot agent = %v, want empty-agent rejection", err)
+	}
+
+	// OwnerDM.TargetBotID 与顶层 TargetBotID 同值时，larkBotUsages 不应双计引用；且 larkBotSave 按名称绑定时应归一化为规范 Bot ID。
+	savedAny, err := d.larkBotSave(ctx, roleStage1JSON(t, map[string]any{
+		"bot": lark.BotConfig{
+			ID:          "lbot_same_owner",
+			Name:        "SameOwnerApp",
+			Profile:     "prof_same_owner",
+			Enabled:     true,
+			TargetBotID: ownerBot.Name,
+			WorkspaceID: w.ID,
+			OwnerDM:     &lark.OwnerDMConfig{TargetBotID: ownerBot.Name},
+		},
+	}))
+	if err != nil {
+		t.Fatalf("larkBotSave with bot name: %v", err)
+	}
+	savedBot := savedAny.(lark.BotConfig)
+	if savedBot.TargetBotID != ownerBot.ID || savedBot.OwnerDM == nil || savedBot.OwnerDM.TargetBotID != ownerBot.ID {
+		t.Fatalf("larkBotSave did not normalize bot names to IDs: target=%q ownerDM=%+v", savedBot.TargetBotID, savedBot.OwnerDM)
+	}
+	ownerUsage, err := d.collectBotUsage(ownerBot.ID)
+	if err != nil {
+		t.Fatalf("collectBotUsage(ownerBot): %v", err)
+	}
+	sameCount := 0
+	for _, u := range ownerUsage.LarkBots {
+		if u.BotID == "lbot_same_owner" {
+			sameCount++
+		}
+	}
+	if sameCount != 1 {
+		t.Fatalf("expected 1 usage entry for lbot_same_owner when TargetBotID == OwnerDM.TargetBotID, got %d: %+v", sameCount, ownerUsage.LarkBots)
+	}
+}
+
 func roleStage1JSON(t *testing.T, v any) []byte {
 	t.Helper()
 	b, err := json.Marshal(v)

@@ -365,6 +365,9 @@ func (a *app) resetBotDirectChat(roleID, discKey string) {
 func (a *app) unbindRoleFromLarkDM(bot lark.BotConfig) {
 	next := lark.CloneBot(bot)
 	next.TargetBotID = ""
+	if next.OwnerDM != nil {
+		next.OwnerDM.TargetBotID = ""
+	}
 	a.saveLarkBot(next)
 }
 
