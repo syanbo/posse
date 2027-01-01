@@ -352,6 +352,229 @@ void main() {
       expect(resolveGhostBottomOffset(dockTop: 200, visibleHeight: 48), 208);
       expect(resolveGhostBottomOffset(dockTop: 200, visibleHeight: 0), 200);
     });
+
+    test('evaluateBeeFlapPose 起止归零、中段完整上下扑翼且尾段平滑衰减', () {
+      for (final edge in [-0.2, 0.0, 1.0, 1.5]) {
+        final p = evaluateBeeFlapPose(edge);
+        expect(p.frontScaleX, 1.0);
+        expect(p.frontScaleY, 1.0);
+        expect(p.frontAngle, 0.0);
+        expect(p.backScaleX, 1.0);
+        expect(p.backScaleY, 1.0);
+        expect(p.backAngle, 0.0);
+        expect(p.bodyOffsetY, 0.0);
+      }
+
+      // 5 周期下 t=0.25 处于全幅上扬峰、t=0.35 处于全幅下压谷
+      final up = evaluateBeeFlapPose(0.25);
+      final down = evaluateBeeFlapPose(0.35);
+      expect(up.frontScaleY, greaterThan(1.2));
+      expect(up.frontAngle, greaterThan(0.1));
+      expect(down.frontScaleY, lessThan(0.4));
+      expect(down.frontAngle, lessThan(-0.15));
+      // 后翼存在相位滞后，同刻与前翼姿态不同
+      expect((up.frontScaleY - up.backScaleY).abs(), greaterThan(0.01));
+
+      // 尾段 t=0.85 相对中段 t=0.25 显著衰减
+      final tail = evaluateBeeFlapPose(0.85);
+      expect(
+        (tail.frontScaleY - 1.0).abs(),
+        lessThan((up.frontScaleY - 1.0).abs() * 0.5),
+      );
+    });
+
+    testWidgets('小蜜蜂亮起前段扑翼、亮起后段静稳，淡隐唤醒重播，亮起期重复唤醒不重播', (tester) async {
+      final wake = ValueNotifier<int>(0);
+      addTearDown(wake.dispose);
+
+      Matrix4 frontMatrix() => tester
+          .widget<Transform>(
+            find.byKey(const Key('terminal-ghost-bee-front-wing')),
+          )
+          .transform;
+      Matrix4 backMatrix() => tester
+          .widget<Transform>(
+            find.byKey(const Key('terminal-ghost-bee-back-wing')),
+          )
+          .transform;
+      double handleOpacity() =>
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity;
+
+      await tester.pumpWidget(
+        _wrap(
+          TerminalGhostHandle(
+            agent: 'claude',
+            showMedia: true,
+            canAttach: true,
+            bottomOffset: 80,
+            rightOffset: 12,
+            wakeSignal: wake,
+            onSwitchSession: () {},
+            onDeskPip: () {},
+            onAttach: () {},
+            onMedia: () {},
+            onGit: () {},
+            onRadialKey: (_) {},
+          ),
+        ),
+      );
+
+      // 1. 首次亮起前段（225ms，对应上扬波峰）翅膀明显扑动
+      await tester.pump(const Duration(milliseconds: 225));
+      expect(handleOpacity(), 1.0);
+      expect(frontMatrix(), isNot(Matrix4.identity()));
+      expect(backMatrix(), isNot(Matrix4.identity()));
+
+      // 2. 离开前段（1000ms > flapDuration 900ms）后翅膀收平归位，但本体仍保持亮起
+      await tester.pump(const Duration(milliseconds: 775));
+      expect(handleOpacity(), 1.0);
+      expect(frontMatrix(), Matrix4.identity());
+      expect(backMatrix(), Matrix4.identity());
+
+      // 3. 仍在亮起窗口内再次触发 wakeSignal：仅顺延淡隐倒计时，不重播扑翼
+      wake.value++;
+      await tester.pump(const Duration(milliseconds: 225));
+      expect(handleOpacity(), 1.0);
+      expect(frontMatrix(), Matrix4.identity());
+
+      // 4. 满 idleDelay（3s）后淡隐，再触发 wakeSignal 唤醒亮起时重新在前段扑翼
+      await tester.pump(const Duration(milliseconds: 3000));
+      expect(handleOpacity(), closeTo(0.34, 0.01));
+      expect(frontMatrix(), Matrix4.identity());
+
+      wake.value++;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 225));
+      expect(handleOpacity(), 1.0);
+      expect(frontMatrix(), isNot(Matrix4.identity()));
+
+      // 前段结束后再次静稳
+      await tester.pump(const Duration(milliseconds: 775));
+      expect(frontMatrix(), Matrix4.identity());
+
+      // 5. 展开快捷轨切为关闭钮，收起切回小蜜蜂后重新触发前段扑翼
+      await tester.tap(find.byKey(const Key('terminal-ghost-handle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('terminal-ghost-close')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('terminal-ghost-scrim')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 225));
+      expect(find.byKey(const Key('terminal-ghost-bee')), findsOneWidget);
+      expect(frontMatrix(), isNot(Matrix4.identity()));
+      await tester.pumpAndSettle();
+      expect(frontMatrix(), Matrix4.identity());
+    });
+
+    testWidgets('减弱动态效果与 TickerMode 关闭时不播放小蜜蜂扑翼动画', (tester) async {
+      final wake = ValueNotifier<int>(0);
+      addTearDown(wake.dispose);
+
+      Widget buildHandle({
+        required bool disableAnimations,
+        required bool tickerEnabled,
+      }) => MediaQuery(
+        data: MediaQueryData(disableAnimations: disableAnimations),
+        child: TickerMode(
+          enabled: tickerEnabled,
+          child: _wrap(
+            TerminalGhostHandle(
+              agent: 'claude',
+              showMedia: true,
+              canAttach: true,
+              bottomOffset: 80,
+              rightOffset: 12,
+              wakeSignal: wake,
+              onSwitchSession: () {},
+              onDeskPip: () {},
+              onAttach: () {},
+              onMedia: () {},
+              onGit: () {},
+              onRadialKey: (_) {},
+            ),
+          ),
+        ),
+      );
+
+      Matrix4 frontMatrix() => tester
+          .widget<Transform>(
+            find.byKey(const Key('terminal-ghost-bee-front-wing')),
+          )
+          .transform;
+
+      // 1. 系统开启减弱动态效果：挂载及淡隐唤醒后均保持静止
+      await tester.pumpWidget(
+        buildHandle(disableAnimations: true, tickerEnabled: true),
+      );
+      await tester.pump(const Duration(milliseconds: 225));
+      expect(frontMatrix(), Matrix4.identity());
+      await tester.pump(const Duration(milliseconds: 3000));
+      wake.value++;
+      await tester.pump(const Duration(milliseconds: 225));
+      expect(frontMatrix(), Matrix4.identity());
+
+      // 2. 路由压在后台（TickerMode=false）：不启动扑翼动画
+      await tester.pumpWidget(
+        buildHandle(disableAnimations: false, tickerEnabled: false),
+      );
+      await tester.pump(const Duration(milliseconds: 225));
+      expect(frontMatrix(), Matrix4.identity());
+    });
+
+    testWidgets('页面推入转场完成后再播放首轮扑翼，转场中途不消耗前段拍数', (tester) async {
+      Matrix4 frontMatrix() => tester
+          .widget<Transform>(
+            find.byKey(const Key('terminal-ghost-bee-front-wing')),
+          )
+          .transform;
+
+      await tester.pumpWidget(
+        _wrap(
+          Builder(
+            builder: (context) => Center(
+              child: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  PageRouteBuilder<void>(
+                    transitionDuration: const Duration(milliseconds: 300),
+                    pageBuilder: (_, _, _) => Scaffold(
+                      body: TerminalGhostHandle(
+                        agent: 'claude',
+                        showMedia: true,
+                        canAttach: true,
+                        bottomOffset: 80,
+                        rightOffset: 12,
+                        onSwitchSession: () {},
+                        onDeskPip: () {},
+                        onAttach: () {},
+                        onMedia: () {},
+                        onGit: () {},
+                        onRadialKey: (_) {},
+                      ),
+                    ),
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open'));
+      // 推入中段（150ms < 300ms）：转场尚未结束，小蜜蜂尚未起振
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(frontMatrix(), Matrix4.identity());
+
+      // 转场完成（累计 320ms）后进入亮起前段扑翼
+      await tester.pump(const Duration(milliseconds: 170));
+      await tester.pump(const Duration(milliseconds: 225));
+      expect(frontMatrix(), isNot(Matrix4.identity()));
+
+      // 扑翼前段结束后收翅归位
+      await tester.pumpAndSettle();
+      expect(frontMatrix(), Matrix4.identity());
+    });
   });
 
   group('TerminalCursorAnchorTracker 跨全 Agent 锚点根本解', () {
@@ -400,9 +623,7 @@ void main() {
       expect(tracker.anchorRow, 33);
     });
 
-    testWidgets('进页即处于 Working 态时使用安全默认偏移，流式增长打断过期校准，稳定后自动校准', (
-      tester,
-    ) async {
+    testWidgets('进页即处于 Working 态时使用安全默认偏移，流式增长打断过期校准，稳定后自动校准', (tester) async {
       final emitted = <int>[];
       final tracker = TerminalCursorAnchorTracker(onAnchorRow: emitted.add);
       addTearDown(tracker.dispose);

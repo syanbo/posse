@@ -46,8 +46,81 @@ String radialHintLabel(AppLocalizations l, String hintId) {
   };
 }
 
+/// 单帧像素小蜜蜂扑翼姿态（相对静止态的增量参数）。
+class BeeFlapPose {
+  const BeeFlapPose({
+    required this.frontScaleX,
+    required this.frontScaleY,
+    required this.frontAngle,
+    required this.backScaleX,
+    required this.backScaleY,
+    required this.backAngle,
+    required this.bodyOffsetY,
+  });
+
+  static const rest = BeeFlapPose(
+    frontScaleX: 1.0,
+    frontScaleY: 1.0,
+    frontAngle: 0.0,
+    backScaleX: 1.0,
+    backScaleY: 1.0,
+    backAngle: 0.0,
+    bodyOffsetY: 0.0,
+  );
+
+  final double frontScaleX;
+  final double frontScaleY;
+  final double frontAngle;
+  final double backScaleX;
+  final double backScaleY;
+  final double backAngle;
+  final double bodyOffsetY;
+}
+
+/// 按归一化进度 [progress]（0..1）计算像素小蜜蜂在亮起前段的翅膀扑翼姿态：
+/// - 前 10% 快速起振，中段全幅扑动，尾段 40% 平滑衰减收翅；
+/// - 两片翅膀绕各自翼根做对称开合缩放与摆角，后翼略微滞后形成错相立体感；
+/// - 起止点（0 与 1）精确归零，回到与静止像素图一致的原位。
+BeeFlapPose evaluateBeeFlapPose(double progress) {
+  final t = progress.clamp(0.0, 1.0);
+  if (t <= 0.0 || t >= 1.0) return BeeFlapPose.rest;
+
+  final double env;
+  if (t < 0.10) {
+    env = Curves.easeOut.transform(t / 0.10);
+  } else if (t <= 0.60) {
+    env = 1.0;
+  } else {
+    env = 1.0 - Curves.easeInOut.transform((t - 0.60) / 0.40);
+  }
+
+  const cycles = 5.0;
+  const backPhaseLag = 0.42;
+  final phase = t * cycles * 2 * math.pi;
+  final frontWave = env * math.sin(phase);
+  final backWave = env * math.sin(phase - backPhaseLag);
+
+  final frontScaleY = frontWave >= 0
+      ? 1.0 + 0.26 * frontWave
+      : 1.0 + 0.68 * frontWave;
+  final backScaleY = backWave >= 0
+      ? 1.0 + 0.26 * backWave
+      : 1.0 + 0.68 * backWave;
+
+  return BeeFlapPose(
+    frontScaleX: 1.0 - 0.07 * frontWave,
+    frontScaleY: frontScaleY,
+    frontAngle: frontWave >= 0 ? 0.12 * frontWave : 0.20 * frontWave,
+    backScaleX: 1.0 - 0.07 * backWave,
+    backScaleY: backScaleY,
+    backAngle: backWave >= 0 ? -0.12 * backWave : -0.24 * backWave,
+    // 下压产生轻微升力反作用，整段扑翼间身体微幅悬停浮起后平落回原位。
+    bodyOffsetY: -1.2 * env + 0.45 * frontWave,
+  );
+}
+
 /// 终端右侧「小幽灵」双模单手手柄：
-/// - 静止 3 秒后自动淡隐，交互或外部 [wakeSignal] 触发时立刻唤醒；
+/// - 静止 3 秒后自动淡隐，交互或外部 [wakeSignal] 触发时立刻唤醒并在亮起前段播放翅膀扑翼动画；
 /// - 短按：在手柄上方展开 Posse 专属 5 项纵向快捷轨（切换会话 / 桌面小窗[长按直进全屏] / 发图文件 / 看图 / Git 改动）；
 /// - 按住（≥300ms）或按住向左滑出：在全屏 Overlay 展开 7 键上下文弧环，滑回中心安全区松手取消。
 class TerminalGhostHandle extends StatefulWidget {
@@ -96,14 +169,23 @@ class TerminalGhostHandle extends StatefulWidget {
   static const holdDelay = Duration(milliseconds: 300);
   static const idleDelay = Duration(seconds: 3);
 
+  /// 亮起前段的翅膀扑翼时长（占 3 秒亮起窗口的前段，收翅后安静悬停直至淡隐）。
+  static const flapDuration = Duration(milliseconds: 900);
+
   @override
   State<TerminalGhostHandle> createState() => _TerminalGhostHandleState();
 }
 
-class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
+class _TerminalGhostHandleState extends State<TerminalGhostHandle>
+    with SingleTickerProviderStateMixin {
   final _anchorKey = GlobalKey();
+  late final AnimationController _flapController = AnimationController(
+    vsync: this,
+    duration: TerminalGhostHandle.flapDuration,
+  );
   Timer? _idleTimer;
   Timer? _holdTimer;
+  var _didInitialFlap = false;
   var _dimmed = false;
   var _railOpen = false;
   var _radialOpen = false;
@@ -118,11 +200,56 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
   List<RadialShortcutKey> get _radialKeys =>
       radialShortcutsForAgent(widget.agent);
 
+  bool get _canFlap =>
+      mounted &&
+      !reduceMotionOf(context) &&
+      TickerMode.valuesOf(context).enabled;
+
   @override
   void initState() {
     super.initState();
     widget.wakeSignal?.addListener(_wake);
     _armIdle();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_canFlap) {
+      _stopFlap();
+      _didInitialFlap = true;
+      return;
+    }
+    if (!_didInitialFlap) {
+      _didInitialFlap = true;
+      _scheduleInitialFlap();
+    }
+  }
+
+  void _scheduleInitialFlap({bool allowOffstageDefer = true}) {
+    if (!mounted) return;
+    final route = ModalRoute.of(context);
+    if (allowOffstageDefer && route != null && route.offstage) {
+      // HeroController 在推入首帧会把目标路由临时置 offstage 并将 animation 代理为 completed；
+      // 延到本帧 post-frame 回调（晚于 HeroController 恢复 onstage）再读取真实转场状态。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scheduleInitialFlap(allowOffstageDefer: false);
+      });
+      return;
+    }
+    final routeAnim = route?.animation;
+    if (routeAnim != null && routeAnim.status == AnimationStatus.forward) {
+      // 推入转场完成后再开播，避免滑入途中消耗前几拍。
+      unawaited(
+        routeSettled(context).then((_) {
+          if (!mounted || routeAnim.status != AnimationStatus.completed) return;
+          _startFlap();
+          _armIdle();
+        }),
+      );
+      return;
+    }
+    _startFlap();
   }
 
   @override
@@ -139,8 +266,23 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
     widget.wakeSignal?.removeListener(_wake);
     _idleTimer?.cancel();
     _holdTimer?.cancel();
+    _flapController.dispose();
     _removeRadialOverlay();
     super.dispose();
+  }
+
+  void _startFlap() {
+    if (!_canFlap || _dimmed || _railOpen || _radialOpen) return;
+    _flapController.forward(from: 0);
+  }
+
+  void _stopFlap() {
+    if (!_flapController.isAnimating &&
+        (_flapController.value == 0 || _flapController.value == 1)) {
+      return;
+    }
+    _flapController.stop();
+    _flapController.value = 0;
   }
 
   void _armIdle() {
@@ -148,6 +290,7 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
     if (_railOpen || _radialOpen) return;
     _idleTimer = Timer(TerminalGhostHandle.idleDelay, () {
       if (mounted && !_railOpen && !_radialOpen && !_dimmed) {
+        _stopFlap();
         setState(() => _dimmed = true);
       }
     });
@@ -155,13 +298,18 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
 
   void _wake() {
     if (!mounted) return;
-    if (_dimmed) setState(() => _dimmed = false);
+    final wasDimmed = _dimmed;
+    if (wasDimmed) {
+      setState(() => _dimmed = false);
+      if (!_railOpen && !_radialOpen) _startFlap();
+    }
     _armIdle();
   }
 
   void _closeRail() {
     if (!_railOpen) return;
     setState(() => _railOpen = false);
+    _startFlap();
     _armIdle();
   }
 
@@ -193,6 +341,7 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
     if (!mounted || _radialOpen) return;
     _holdTimer?.cancel();
     _idleTimer?.cancel();
+    _stopFlap();
     // 绘制中心与命中计算共用同一个 clamp 后的 _ringCenter，确保手指所指即高亮与松手所发按键。
     _ringCenter = _resolveClampedRingCenter(pointerGlobal);
     final keys = _radialKeys;
@@ -235,12 +384,18 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
   void _toggleRail() {
     HapticFeedback.selectionClick();
     final next = !_railOpen;
-    if (next) widget.onRailOpening?.call();
+    if (next) {
+      widget.onRailOpening?.call();
+      _stopFlap();
+    }
     setState(() {
       _dimmed = false;
       _railOpen = next;
     });
-    if (!next) _armIdle();
+    if (!next) {
+      _startFlap();
+      _armIdle();
+    }
   }
 
   void _onPointerDown(PointerDownEvent e) {
@@ -300,6 +455,7 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
         _hoveredIdx = -1;
       });
       if (idx >= 0 && idx < keys.length) {
+        _startFlap();
         _armIdle();
         HapticFeedback.mediumImpact();
         widget.onRadialKey(keys[idx]);
@@ -307,6 +463,7 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
         // 刚刚越过阈值但手指从未离开圆心，仍按短按处理展开快捷轨，避免真机轻点失灵。
         _toggleRail();
       } else {
+        _startFlap();
         _armIdle();
       }
       return;
@@ -326,6 +483,7 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
         _radialOpen = false;
         _hoveredIdx = -1;
       });
+      _startFlap();
     }
     _armIdle();
   }
@@ -482,10 +640,7 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
                           // 收起态去掉外层圆形底框让像素小蜜蜂自由悬浮；仅铺无边界径向柔影，防止与底层终端文字粘连。
                           decoration: BoxDecoration(
                             gradient: RadialGradient(
-                              colors: [
-                                c.shadow,
-                                c.shadow.withValues(alpha: 0),
-                              ],
+                              colors: [c.shadow, c.shadow.withValues(alpha: 0)],
                               stops: const [0.22, 1.0],
                             ),
                           ),
@@ -504,15 +659,17 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
                                 child: child,
                               ),
                             ),
-                            child: ReiconView(
-                              _railOpen ? Reicons.hexClose : Reicons.pixelBee,
-                              key: ValueKey(
-                                _railOpen
-                                    ? 'terminal-ghost-close'
-                                    : 'terminal-ghost-bee',
-                              ),
-                              size: Ic.hero,
-                            ),
+                            child: _railOpen
+                                ? const ReiconView(
+                                    Reicons.hexClose,
+                                    key: ValueKey('terminal-ghost-close'),
+                                    size: Ic.hero,
+                                  )
+                                : _PixelBeeGlyph(
+                                    key: const ValueKey('terminal-ghost-bee'),
+                                    size: Ic.hero,
+                                    flap: _flapController,
+                                  ),
                           ),
                         ),
                       ),
@@ -524,6 +681,101 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
           ],
         );
       },
+    );
+  }
+}
+
+/// 像素小蜜蜂三层组合视图（后翼、前翼、身体）：
+/// 静止态与 [Reicons.pixelBee] 像素对齐；[flap] 推进时只更新 GPU 侧两翼矩阵与轻微悬停位移，
+/// 不重建底层 SVG 且用 RepaintBoundary 隔离重绘范围。
+class _PixelBeeGlyph extends StatelessWidget {
+  const _PixelBeeGlyph({super.key, required this.size, required this.flap});
+
+  final double size;
+  final Animation<double> flap;
+
+  // 基于 18×18 viewBox 换算的翼根锚点：前翼 (7.5, 7.0)、后翼 (11.8, 7.2)。
+  static const _frontWingPivot = Alignment(-1.5 / 9.0, -2.0 / 9.0);
+  static const _backWingPivot = Alignment(2.8 / 9.0, -1.8 / 9.0);
+
+  // 默认尺寸直接复用编译期常量节点，父组件重建时 O(1) 跳过三棵 SVG 子树 diff。
+  static const _heroBackWing = ReiconView(
+    Reicons.pixelBeeBackWing,
+    size: Ic.hero,
+  );
+  static const _heroFrontWing = ReiconView(
+    Reicons.pixelBeeFrontWing,
+    size: Ic.hero,
+  );
+  static const _heroBody = ReiconView(Reicons.pixelBeeBody, size: Ic.hero);
+  static final _identity = Matrix4.identity();
+
+  @override
+  Widget build(BuildContext context) {
+    final backWing = size == Ic.hero
+        ? _heroBackWing
+        : ReiconView(Reicons.pixelBeeBackWing, size: size);
+    final frontWing = size == Ic.hero
+        ? _heroFrontWing
+        : ReiconView(Reicons.pixelBeeFrontWing, size: size);
+    final body = size == Ic.hero
+        ? _heroBody
+        : ReiconView(Reicons.pixelBeeBody, size: size);
+    final scale = size / Ic.hero;
+    return RepaintBoundary(
+      child: SizedBox.square(
+        dimension: size,
+        child: AnimatedBuilder(
+          animation: flap,
+          builder: (context, _) {
+            final pose = evaluateBeeFlapPose(flap.value);
+            final resting = identical(pose, BeeFlapPose.rest);
+            return Transform.translate(
+              key: const Key('terminal-ghost-bee-body'),
+              offset: resting
+                  ? Offset.zero
+                  : Offset(0, pose.bodyOffsetY * scale),
+              child: Stack(
+                fit: StackFit.expand,
+                clipBehavior: Clip.none,
+                children: [
+                  Transform(
+                    key: const Key('terminal-ghost-bee-back-wing'),
+                    alignment: _backWingPivot,
+                    transform: resting
+                        ? _identity
+                        : (Matrix4.identity()
+                            ..rotateZ(pose.backAngle)
+                            ..scaleByDouble(
+                              pose.backScaleX,
+                              pose.backScaleY,
+                              1,
+                              1,
+                            )),
+                    child: backWing,
+                  ),
+                  Transform(
+                    key: const Key('terminal-ghost-bee-front-wing'),
+                    alignment: _frontWingPivot,
+                    transform: resting
+                        ? _identity
+                        : (Matrix4.identity()
+                            ..rotateZ(pose.frontAngle)
+                            ..scaleByDouble(
+                              pose.frontScaleX,
+                              pose.frontScaleY,
+                              1,
+                              1,
+                            )),
+                    child: frontWing,
+                  ),
+                  body,
+                ],
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 }
@@ -643,7 +895,8 @@ class _RadialRingOverlay extends StatelessWidget {
             onRightEdge: true,
           )
         : null;
-    final activeColor = (hoveredIndex >= 0 &&
+    final activeColor =
+        (hoveredIndex >= 0 &&
             hoveredIndex < keys.length &&
             keys[hoveredIndex].hintId == 'interrupt')
         ? c.danger
@@ -787,8 +1040,10 @@ class _RadialRingOverlay extends StatelessWidget {
                   Text(
                     item.keyLabel,
                     maxLines: 1,
-                    style: mono(Fs.small, color: fg)
-                        .copyWith(fontWeight: Fw.bold),
+                    style: mono(
+                      Fs.small,
+                      color: fg,
+                    ).copyWith(fontWeight: Fw.bold),
                   ),
                   Text(
                     radialHintLabel(l, item.hintId),
@@ -1052,9 +1307,7 @@ class TerminalGitScreen extends StatelessWidget {
     final title = row == null ? l.terminalGhostGit : _worktreeTitle(row, l);
     final path = row == null ? null : tildePath(row.path);
     return Scaffold(
-      appBar: AppBar(
-        title: Text(l.terminalGhostGit),
-      ),
+      appBar: AppBar(title: Text(l.terminalGhostGit)),
       body: SideSafe(
         child: GitPane(
           active: true,
@@ -1063,15 +1316,10 @@ class TerminalGitScreen extends StatelessWidget {
           loadStatus: () => _git((rpc) => loadGitStatus(rpc, worktreeId)),
           loadDiff: (file) => _git((rpc) => loadGitDiff(rpc, worktreeId, file)),
           branches: GitBranchActions(
-            load: (repo) => _git((rpc) => loadGitBranches(rpc, worktreeId, repo)),
+            load: (repo) =>
+                _git((rpc) => loadGitBranches(rpc, worktreeId, repo)),
             checkout: (repo, branch, force) => _git(
-              (rpc) => gitCheckout(
-                rpc,
-                worktreeId,
-                repo,
-                branch,
-                force: force,
-              ),
+              (rpc) => gitCheckout(rpc, worktreeId, repo, branch, force: force),
             ),
             workspaceName: (id) {
               for (final w in model.worktrees) {
