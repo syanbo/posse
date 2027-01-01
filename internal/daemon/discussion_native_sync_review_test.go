@@ -411,6 +411,146 @@ func TestNativeBotGrokHookToHistoryBridgeAndStopSlotIdempotency(t *testing.T) {
 			t.Fatalf("unexpected FIFO/truncated synced bodies: %+v", synced)
 		}
 	})
+
+	t.Run("hook_only_soft_stop_does_not_lock_in_posse_turn_and_preserves_out_of_window_events", func(t *testing.T) {
+		oldGrace := discIdleInterruptGrace
+		discIdleInterruptGrace = 20 * time.Millisecond
+		t.Cleanup(func() { discIdleInterruptGrace = oldGrace })
+
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		const sid = "grok-softstop-window-sid"
+		d, w, disc, m, s := setupNativeBotTestEnv(t, "grok", sid, "")
+		d.syncNativeBotSessionFor(m, s, true)
+
+		// 挂一条归属其他轮次的在途子任务，使 Grok 在 stopActiveExecution 时命中软停分支（hasOtherRunningOrigins=true）。
+		bgSub := store.Task{
+			ID: "k_other_round_bg", Title: "bg", Spec: "bg",
+			Coordinator: s.ID, WorkspaceID: w.ID, Worker: "t_bg_other",
+			Agent: "claude", Status: store.TaskRunning, CreatedAt: time.Now(),
+		}
+		if err := d.store.AddTaskWithOrigin(bgSub, &store.TaskOrigin{
+			TaskID: bgSub.ID, DiscussionKey: disc.Key, MemberID: m.ID,
+			OriginExec: "x_earlier_round", Trust: store.TrustOwner, LocalOnly: true, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 轮前到达且尚未被同步的终端直输事件（时间戳早于下一轮 Posse roundStart）必须被保留
+		preAt := time.Now()
+		s.mu.Lock()
+		s.noteGrokPromptLocked("轮前直输提问", preAt)
+		s.noteStopReplyLocked("轮前直输答复", false, preAt.Add(time.Millisecond))
+		s.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+
+		// 2. 派发一轮 Posse 请求，在轮内收到带 prompt 的 UserPromptSubmit 与截断 Stop 后被用户软停（stopActiveExecution）
+		_ = s.Send([]byte(" "))
+		_, xs, _, err := d.store.PostMessageMulti(store.PostInput{
+			Discussion: disc.Key, Body: "Posse 注入后被软停", Target: m.ID, Targets: []string{m.ID},
+			ClientID: "grok-p1r1-stop-1", At: time.Now(),
+		})
+		if err != nil || len(xs) != 1 {
+			t.Fatal(err)
+		}
+		d.dispatchAll()
+		xActive, _ := d.store.Execution(xs[0].ID)
+		if pending, _ := d.store.Inbox(store.Inbox{TaskID: xActive.TaskID, Unread: true, Unnudged: true}); len(pending) > 0 {
+			ids := make([]string, len(pending))
+			for i, pm := range pending {
+				ids[i] = pm.ID
+			}
+			d.store.MarkNudged(ids, time.Now())
+		}
+		inRoundAt := time.Now()
+		s.noteBusy(inRoundAt)
+		s.mu.Lock()
+		s.noteGrokPromptLocked("Posse 注入后被软停", inRoundAt)
+		s.noteStopReplyLocked("软停前截断半截回复", true, inRoundAt.Add(time.Millisecond))
+		s.mu.Unlock()
+		time.Sleep(2 * time.Millisecond)
+
+		if err := d.stopActiveExecution(context.Background(), xActive, stopExecOptions{mode: stopExecUser, skipKick: true}); err != nil {
+			t.Fatalf("stopActiveExecution soft-stop: %v", err)
+		}
+		if xAfter, _ := d.store.Execution(xActive.ID); xAfter.State != store.ExecStopped {
+			t.Fatalf("expected ExecStopped, got %+v", xAfter)
+		}
+		if !s.Running() {
+			t.Fatal("expected soft-stop to keep worker alive")
+		}
+		// 本轮 user 摘要必须已被清理
+		if digs, _ := d.store.ListNativeSyncDigests(m.ID, time.Now()); len(digs) != 0 {
+			t.Fatalf("expected Grok hook-only user digest cleared on soft-stop, got %+v", digs)
+		}
+
+		// 同步一次：仅同步轮前未同步的直输回合；本轮 Posse prompt 与截断 Stop 已被双队列裁剪，entry.inPosseTurn 不锁死
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, SessionID: sid, At: time.Now()})
+		d.syncNativeBotSessionFor(m, s, true)
+		msgsMid, _ := d.store.DiscMessages(disc.Key, 0, 50)
+		syncedMid := filterSyncedMsgs(msgsMid)
+		if len(syncedMid) != 2 || syncedMid[0].Body != "轮前直输提问" || syncedMid[1].Body != "轮前直输答复" {
+			t.Fatalf("expected only pre-round manual turn preserved and soft-stopped round events pruned, got %+v", syncedMid)
+		}
+
+		// 3. 紧接着用户在终端直接输入且 Grok UserPromptSubmit 不带 prompt 字段，仅回报 Stop 回复 -> 绝不能被残留 inPosseTurn 误吞
+		postAt := time.Now()
+		s.mu.Lock()
+		s.noteStopReplyLocked("软停后的无 prompt 终端直输回复", false, postAt)
+		s.mu.Unlock()
+		d.syncNativeBotSessionFor(m, s, true)
+
+		msgsAfter, _ := d.store.DiscMessages(disc.Key, 0, 50)
+		syncedAfter := filterSyncedMsgs(msgsAfter)
+		if len(syncedAfter) != 3 || syncedAfter[2].Body != "软停后的无 prompt 终端直输回复" {
+			t.Fatalf("post-stop manual Stop reply without prompt must NOT be swallowed by inPosseTurn, got %+v", syncedAfter)
+		}
+
+		// 4. 再覆盖一次中断分支（checkDiscWorkerIdle）双队列裁剪，确保后续无 prompt Stop 同样不被误吞
+		_ = s.Send([]byte(" "))
+		_, xs2, _, err := d.store.PostMessageMulti(store.PostInput{
+			Discussion: disc.Key, Body: "Posse 注入后被中断", Target: m.ID, Targets: []string{m.ID},
+			ClientID: "grok-p1r1-intr-2", At: time.Now(),
+		})
+		if err != nil || len(xs2) != 1 {
+			t.Fatal(err)
+		}
+		d.dispatchAll()
+		x2, _ := d.store.Execution(xs2[0].ID)
+		if pending, _ := d.store.Inbox(store.Inbox{TaskID: x2.TaskID, Unread: true, Unnudged: true}); len(pending) > 0 {
+			ids := make([]string, len(pending))
+			for i, pm := range pending {
+				ids[i] = pm.ID
+			}
+			d.store.MarkNudged(ids, time.Now())
+		}
+		intrInRoundAt := time.Now()
+		s.noteBusy(intrInRoundAt)
+		s.mu.Lock()
+		s.noteGrokPromptLocked("Posse 注入后被中断", intrInRoundAt)
+		s.mu.Unlock()
+		time.Sleep(2 * time.Millisecond)
+		s.noteInterrupt(time.Now())
+		s.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "Interrupt", SessionID: sid, At: time.Now()})
+		idleAt := s.noteIdle(time.Now())
+		time.Sleep(discIdleInterruptGrace + 15*time.Millisecond)
+		d.checkDiscWorkerIdle(s, 0, idleAt)
+		if x2After, _ := d.store.Execution(x2.ID); x2After.State != store.ExecInterrupted {
+			t.Fatalf("expected ExecInterrupted, got %+v", x2After)
+		}
+		d.syncNativeBotSessionFor(m, s, true)
+
+		s.mu.Lock()
+		s.noteStopReplyLocked("中断后的无 prompt 终端直输回复", false, time.Now())
+		s.mu.Unlock()
+		d.syncNativeBotSessionFor(m, s, true)
+
+		msgsFinal, _ := d.store.DiscMessages(disc.Key, 0, 50)
+		syncedFinal := filterSyncedMsgs(msgsFinal)
+		if len(syncedFinal) != 4 || syncedFinal[3].Body != "中断后的无 prompt 终端直输回复" {
+			t.Fatalf("post-interrupt manual Stop reply without prompt must NOT be swallowed, got %+v", syncedFinal)
+		}
+	})
 }
 
 // TestNativeBotLocalOriginTaskAskNudgeDedupAndRotationRecovery 回归 P1-3：

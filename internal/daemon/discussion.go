@@ -1147,9 +1147,9 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 		if ierr != nil || !ok {
 			continue
 		}
-		// 确认结算成功后再重置 Codex 回合状态、冻结模型与固化过程账本，防止并发 task ask 被提前固化，也避免 Codex 队列永久死锁。
+		// 确认结算成功后再重置 Codex 回合状态、裁剪本轮同步 hook 队列、冻结模型与固化过程账本，防止并发 task ask 被提前固化，也避免 Codex 队列永久死锁。
 		s.resetDiscussionTurn()
-		s.discardSyncStopReply()
+		s.discardRoundSyncHookEvents(roundStartFor(s, x), time.Now())
 		d.cleanupGrokHookOnlyUserDigest(x.Member, updated.ID, s)
 		d.freezeExecModel(updated.ID, updated.Agent, updated.Worker)
 		d.finalizeTraceAsync(updated.ID, updated.Worker)

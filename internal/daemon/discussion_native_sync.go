@@ -320,8 +320,8 @@ func (d *Daemon) cleanupUndeliveredNativeSyncDigests(x store.Execution, s *sessi
 	}
 }
 
-// cleanupGrokHookOnlyUserDigest 在 Grok 2.x 无 chat_history.jsonl 且未收到 UserPromptSubmit 正文的纯 Stop hook 模式下，
-// 轮次结算时清理不会再被消费的 user 摘要（保留 assistant 摘要供 Stop 快照去重）。
+// cleanupGrokHookOnlyUserDigest 在 Grok 2.x 无 chat_history.jsonl 的纯 hook 模式下，
+// 轮次结算并按时间窗裁剪本轮 hook 队列后，清理不会再被消费的 user 摘要（保留 assistant 摘要供迟到 Stop 快照去重）。
 func (d *Daemon) cleanupGrokHookOnlyUserDigest(memberID, execID string, s *session) {
 	if d.store == nil || memberID == "" || execID == "" {
 		return
@@ -338,17 +338,12 @@ func (d *Daemon) cleanupGrokHookOnlyUserDigest(memberID, execID string, s *sessi
 		return
 	}
 	var reported, sid string
-	var promptSeq uint64
 	if s != nil {
 		st := s.Agent()
 		sid = strings.TrimSpace(cmp.Or(st.SessionID, m.NativeSessionID))
 		reported = st.TranscriptPath
-		_, promptSeq = s.latestSyncHookSeqs()
 	} else {
 		sid = strings.TrimSpace(m.NativeSessionID)
-	}
-	if promptSeq > 0 {
-		return
 	}
 	if resolveGrokChatHistoryPath(d.agentDataHome(), sid, reported, m.NativeTranscriptPath) != "" {
 		return

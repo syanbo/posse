@@ -942,6 +942,8 @@ func TestNativeBotGrokStopHookAndFallback(t *testing.T) {
 	})
 	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
 	d.sweepIdleRunningExecutions()
+	// 显式触发同步反向扫描，验证本轮 Stop hook 已被裁剪，绝不产生重复回复。
+	d.syncNativeBotSessions()
 
 	msgs, _ = d.store.DiscMessages(disc.Key, 0, 20)
 	replies = nil
@@ -1023,6 +1025,8 @@ func TestNativeBotGrokStopHookAndFallback(t *testing.T) {
 	})
 	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
 	d.sweepIdleRunningExecutions()
+	// 显式触发同步反向扫描，验证本轮 Stop hook 已被裁剪，绝不产生重复回复。
+	d.syncNativeBotSessions()
 
 	msgs, _ = d.store.DiscMessages(disc.Key, 0, 20)
 	replies = nil
@@ -1068,6 +1072,8 @@ func TestNativeBotGrokStopHookAndFallback(t *testing.T) {
 	})
 	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
 	d.sweepIdleRunningExecutions()
+	// 显式触发同步反向扫描，验证本轮 Stop hook 已被裁剪，绝不产生重复回复。
+	d.syncNativeBotSessions()
 
 	msgs, _ = d.store.DiscMessages(disc.Key, 0, 20)
 	replies = nil
@@ -1118,6 +1124,8 @@ func TestNativeBotGrokStopHookAndFallback(t *testing.T) {
 	})
 	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
 	d.sweepIdleRunningExecutions()
+	// 显式触发同步反向扫描，验证本轮 Stop hook 已被裁剪，绝不产生重复回复。
+	d.syncNativeBotSessions()
 
 	msgs, _ = d.store.DiscMessages(disc.Key, 0, 20)
 	replies = nil

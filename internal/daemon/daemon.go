@@ -462,10 +462,42 @@ func (s *session) grokPromptSnapshot() (prompt string, seq uint64, at time.Time)
 	return "", s.lastGrokPromptSeq, time.Time{}
 }
 
-func (s *session) discardSyncStopReply() {
+// discardRoundSyncHookEvents 按轮次时间窗 [roundStart, settleAt] 双队列裁剪同步用 Stop 与 Grok UserPromptSubmit 快照：
+// 剔除归属当前 Posse 轮次的 hook 快照（防 >32KB 截断回退双写与残留单边 prompt 锁死 inPosseTurn），
+// 同时保留轮前尚未同步与轮后新到达的终端直输事件。
+func (s *session) discardRoundSyncHookEvents(roundStart, settleAt time.Time) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
-	s.syncStopEvents = nil
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	inRound := func(at time.Time) bool {
+		if !roundStart.IsZero() && at.Before(roundStart) {
+			return false
+		}
+		if !settleAt.IsZero() && at.After(settleAt) {
+			return false
+		}
+		return true
+	}
+	if len(s.syncStopEvents) > 0 {
+		kept := s.syncStopEvents[:0]
+		for _, ev := range s.syncStopEvents {
+			if !inRound(ev.at) {
+				kept = append(kept, ev)
+			}
+		}
+		s.syncStopEvents = kept
+	}
+	if len(s.grokPromptEvents) > 0 {
+		kept := s.grokPromptEvents[:0]
+		for _, ev := range s.grokPromptEvents {
+			if !inRound(ev.at) {
+				kept = append(kept, ev)
+			}
+		}
+		s.grokPromptEvents = kept
+	}
 }
 
 func (s *session) clearSyncHookBuffersLocked() {

@@ -2796,6 +2796,7 @@ func (d *Daemon) failUnacceptedDelivery(cur *session, spec deliverConfirmSpec) {
 		aborted++
 		_ = d.store.DeleteNativeSyncDigestsByExec(updated.ID)
 		cur.resetDiscussionTurn()
+		cur.discardRoundSyncHookEvents(roundStartFor(cur, x), time.Now())
 		cur.restoreOSCTurn(spec.prevOSCTurn)
 		d.freezeExecModel(updated.ID, updated.Agent, updated.Worker)
 		d.finalizeTraceAsync(updated.ID, updated.Worker)

@@ -667,6 +667,7 @@ func (d *Daemon) finalizeNativeBotRound(s *session, disc store.Discussion, t sto
 		return false
 	}
 	s.resetDiscussionTurn()
+	s.discardRoundSyncHookEvents(roundStartFor(s, x), time.Now())
 	d.cleanupGrokHookOnlyUserDigest(x.Member, x.ID, s)
 	d.dropNativeDrafter(x.ID)
 	d.freezeExecModel(x.ID, x.Agent, s.ID)
